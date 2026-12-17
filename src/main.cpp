@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace {
-constexpr auto usage = "Usage: gxputils info|validate|bindings|disasm|cfg FILE.gxp\n"
+constexpr auto usage = "Usage: gxputils info|validate|bindings|values|disasm|cfg FILE.gxp\n"
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
@@ -61,9 +61,16 @@ struct References {
     }
 };
 
-void print_binding(const GxpBinding* b, void* context) {
-    constexpr const char* names[] = {"unknown", "POSITION", "COLOR", "FOG", "TEXCOORD",
+constexpr const char* varying_names[] = {"unknown", "POSITION", "COLOR", "FOG", "TEXCOORD",
                                      "PSIZE", "POINTCOORD", "CLIP"};
+
+void print_varying(const GxpBinding& b) {
+    std::cout << varying_names[b.varying];
+    if (b.varying == GXP_VARYING_COLOR || b.varying == GXP_VARYING_TEXCOORD ||
+        b.varying == GXP_VARYING_CLIP) std::cout << b.varying_index;
+}
+
+void print_binding(const GxpBinding* b, void* context) {
     if (b->kind == GXP_BIND_PARAMETER) {
         const auto& p = b->parameter;
         std::cout << (p.category < std::size(categories) ? categories[p.category] : "unknown") << " ";
@@ -87,14 +94,14 @@ void print_binding(const GxpBinding* b, void* context) {
             return;
         }
         if (b->access & 2) std::cout << " memory";
+    } else if (b->kind == GXP_BIND_LITERAL) {
+        std::cout << "literal 0x" << std::hex << b->literal_bits << std::dec;
     } else if (b->kind == GXP_BIND_SAMPLER_WORD) {
         std::cout << "sampler unit=" << b->resource << " word=" << unsigned(b->layout_word);
     } else {
         if (b->kind == GXP_BIND_TEXTURE_QUERY) std::cout << "texture query unit=" << b->resource << " via ";
         else std::cout << (b->kind == GXP_BIND_INPUT ? "input " : "output ");
-        std::cout << names[b->varying];
-        if (b->varying == GXP_VARYING_COLOR || b->varying == GXP_VARYING_TEXCOORD ||
-            b->varying == GXP_VARYING_CLIP) std::cout << b->varying_index;
+        print_varying(*b);
     }
     if (b->bank == GXP_BANK_NONE) {
         std::cout << " -> unresolved\n";
@@ -134,6 +141,100 @@ bool bindings(const GxpProgram& program) {
     std::cout << (program.stage == GXP_STAGE_VERTEX ? "Vertex" : "Fragment")
               << " bindings (encoded register references)\n";
     return gxp_visit_bindings(&program, print_binding, &refs) == GXP_SUCCESS;
+}
+
+const char* expression(const GxpValue& v) {
+    if (v.kind == GXP_VALUE_ABS) return "abs";
+    if (v.kind == GXP_VALUE_NEGATE) return "neg";
+    switch (v.opcode) {
+    case GXP_OP_VPCK: return v.format == GXP_FMT_F16 ? "half" : "float";
+    case GXP_OP_VMUL: case GXP_OP_FMUL: return "mul";
+    case GXP_OP_VADD: case GXP_OP_FADD: return "add";
+    case GXP_OP_VMAD: case GXP_OP_FMAD: case GXP_OP_VMAD2:
+    case GXP_OP_VMAD3: case GXP_OP_VMAD4: return "mad";
+    case GXP_OP_VDP: case GXP_OP_VDP3: case GXP_OP_VDP4: case GXP_OP_VSSQ:
+        return v.argument_count == 6 ? "dot3" : "dot4";
+    case GXP_OP_VMIN: return "min";
+    case GXP_OP_VMAX: return "max";
+    case GXP_OP_VFRC: return "fract";
+    case GXP_OP_VRCP: case GXP_OP_FRCP: return "rcp";
+    case GXP_OP_VRSQ: case GXP_OP_FRSQ: return "rsqrt";
+    case GXP_OP_VLOG: case GXP_OP_FLOG: return "log2";
+    case GXP_OP_VEXP: case GXP_OP_FEXP: return "exp2";
+    default: return "unknown";
+    }
+}
+
+bool values(const GxpProgram& program) {
+    std::size_t count = 0;
+    if (gxp_reconstruct(&program, nullptr, 0, &count) != GXP_SUCCESS ||
+        count > 128 * 1024 * 1024 / sizeof(GxpValue)) {
+        std::cerr << "Unable to size value graph or graph exceeds 128 MiB\n";
+        return false;
+    }
+    std::vector<GxpValue> nodes(count);
+    if (gxp_reconstruct(&program, nodes.data(), count, &count) != GXP_SUCCESS) return false;
+    std::vector<GxpBinding> resources;
+    if (gxp_visit_bindings(&program, [](const GxpBinding* row, void* context) {
+        static_cast<std::vector<GxpBinding>*>(context)->push_back(*row);
+    }, &resources) != GXP_SUCCESS) return false;
+
+    // Follow output roots backwards without recursively duplicating expressions.
+    std::vector<bool> used(count + 1);
+    unsigned outputs = 0, gaps = 0;
+    for (auto i = count; i > 0; --i) {
+        const auto& v = nodes[i - 1];
+        if (v.kind == GXP_VALUE_OUTPUT) { used[i] = true; ++outputs; }
+        if (v.kind == GXP_VALUE_GAP) {
+            GxpInstruction inst{};
+            auto code = v.stream == GXP_PRIMARY ? program.primary : program.secondary;
+            if (gxp_disasm(code, v.stream, v.instruction, &inst) != GXP_SUCCESS) return false;
+            std::cout << "Unresolved " << (v.stream == GXP_PRIMARY ? "primary" : "secondary")
+                      << "[" << v.instruction << "] " << inst.mnemonic << '\n';
+            ++gaps;
+        }
+        if (used[i])
+            for (unsigned j = 0; j < v.argument_count; ++j) used[v.arguments[j]] = true;
+    }
+    const auto reference = [&](std::uint32_t id) {
+        if (!id) { std::cout << "?"; return; }
+        const auto& v = nodes[id - 1];
+        if (v.kind == GXP_VALUE_CONSTANT) std::cout << std::setprecision(9) << v.constant;
+        else if (v.kind == GXP_VALUE_INPUT) {
+            const auto& b = resources[v.binding];
+            if (b.kind == GXP_BIND_PARAMETER) {
+                print_name(b.parameter.name);
+                if (b.parameter.array_size > 1) std::cout << "[" << v.element << "]";
+            } else {
+                if (b.kind == GXP_BIND_TEXTURE_QUERY) std::cout << "sample(unit" << b.resource << ", ";
+                else std::cout << "in.";
+                print_varying(b);
+                if (b.kind == GXP_BIND_TEXTURE_QUERY) std::cout << ")";
+            }
+            if (b.components > 1) std::cout << "." << "xyzw"[v.component];
+        } else std::cout << "%" << id;
+    };
+    for (std::size_t i = 1; i <= count; ++i) {
+        const auto& v = nodes[i - 1];
+        if (!used[i] || v.kind == GXP_VALUE_INPUT || v.kind == GXP_VALUE_CONSTANT) continue;
+        if (v.kind == GXP_VALUE_OUTPUT) {
+            std::cout << "out.";
+            print_varying(resources[v.binding]);
+            std::cout << "." << "xyzw"[v.component] << " = ";
+            reference(v.arguments[0]);
+            std::cout << '\n';
+            continue;
+        }
+        std::cout << "%" << i << " = " << expression(v) << "(";
+        for (unsigned j = 0; j < v.argument_count; ++j) {
+            if (j) std::cout << ", ";
+            reference(v.arguments[j]);
+        }
+        std::cout << ")" << (v.format == GXP_FMT_F16 ? " : f16" : " : f32") << '\n';
+    }
+    if (!outputs) std::cout << "No reflected output components\n";
+    if (gaps || used[0]) std::cout << "Partial reconstruction\n";
+    return true;
 }
 
 void disasm(const GxpProgram& program, GxpStream stream, bool expand) {
@@ -264,7 +365,8 @@ int main(int argc, char** argv) {
     const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
     if ((argc != 3 && !expand && !deps) ||
-        (command != "info" && command != "validate" && command != "disasm" && command != "cfg" && command != "bindings")) {
+        (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
+         command != "bindings" && command != "values")) {
         std::cerr << usage;
         return 2;
     }
@@ -286,6 +388,7 @@ int main(int argc, char** argv) {
     }
     if (command == "info") info(program);
     else if (command == "bindings") return bindings(program) ? 0 : 1;
+    else if (command == "values") return values(program) ? 0 : 1;
     else if (command == "cfg") {
         if (!cfg(program.primary, GXP_PRIMARY, deps) || !cfg(program.secondary, GXP_SECONDARY, deps)) return 1;
     }

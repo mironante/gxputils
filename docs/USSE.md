@@ -103,6 +103,20 @@ int internal_inputs(GxpBytes code, GxpStream stream, size_t index) {
 
 This representation describes instruction operands. A later translation pass must resolve control flow, register dependencies, shader bindings and execution semantics.
 
+## Shader value reconstruction
+
+`gxputils values FILE.gxp` prints a scalar expression graph for the reflected outputs. It starts with parameters, embedded literals, interpolated inputs and non-dependent texture queries. The secondary stream runs first in this model. Its secondary attribute writes survive into the primary stream. Temporary and internal registers start fresh in the primary stream.
+
+Call `gxp_reconstruct(program, NULL, 0, &count)` to size the result. Provide that many `GxpValue` entries on a second call. The caller owns the records. If storage is too small, the API returns `GXP_INSUFFICIENT_STORAGE` and the required count. Discard the incomplete result. The CLI limits the graph to 128 MiB.
+
+- Record `i` has ID `i + 1`. References always point to earlier records. ID zero means unknown. Input and output records use zero-based binding indices in `gxp_visit_bindings` order, array element numbers and component indices. The graph contains no borrowed pointers.
+- A move or same-format pack can reuse an existing ID. Arithmetic creates a new ID. For a dot product, the first half of the arguments is the left vector and the second half is the right vector. The CLI omits intermediates that have no path to an output, so numbering can skip IDs.
+- Supported operations include floating moves and packs, add, multiply, multiply-add, min/max, dot products, sums of squares, fraction, reciprocal, reciprocal square root, log and exp. An OR with immediate zero can forward an existing full word. Source swizzles and modifiers apply before writes. Each repeat reads the preceding iteration's results. VDUAL evaluates both operations before publishing either destination.
+- External F32 lanes advance by one word. F16 components share a word in pairs. Internal registers use four component slots. The pass models [paired half write masks](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_decode_helpers.cpp#L379) for VMAD2 and non-multiply-add vector arithmetic. It recognizes the low/high F32 pairs of [constant registers 0–3](https://github.com/TheLostPantheon/nativ/blob/main/docs/usse-isa.md#27-fpconstant-the-constant-rom).
+- A gap records the stream and instruction index. Missing sources invalidate affected calculations. Branches, predication, unknown instructions and unsupported control changes stop the pass and invalidate outputs. A reflected component may also have no writer. The CLI prints `?` for these components. A successful API call can still contain gaps or unknowns.
+
+The graph describes symbolic dependencies. It does not simulate GPU rounding, arbitrary bit reinterpretation, interpolation, texture filtering or dynamic flow. The separate CFG analysis below can inspect shaders that need control-flow joins.
+
 ## Control-flow analysis
 
 Run `gxputils cfg shader.gxp` or call `gxp_control_flow` separately for each stream. Provide an array of `code.size / 8` basic blocks as scratch and result storage. The first `count` entries describe the blocks in program order. The library uses no heap allocation or recursive traversal.

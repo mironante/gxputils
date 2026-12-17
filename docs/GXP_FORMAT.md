@@ -13,6 +13,7 @@ All offsets below are hexadecimal byte positions. The current reader uses a 0x9c
 | 2c | Field-relative varying metadata offset, zero if absent |
 | 3c / 40 | Primary instruction count and relative start |
 | 44 / 48 / 4c | Secondary instruction count, relative start and relative end |
+| 70 / 74 | Literal count and relative table offset, eight bytes per record |
 | 80 / 84 | Dependent sampler word count and table offset, four bytes per record |
 | 90 / 94 | Parameter container count and table offset, eight bytes per record |
 
@@ -39,6 +40,7 @@ The mapping follows [Vita3K's parameter parser](https://github.com/Vita3K/Vita3K
 - Vertex attributes start at the primary attribute register (`pa`) given by the resource index. The CLI uses [VitaSDK semantic names](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h#L1186).
 - Uniforms use the container ID from the parameter. Container fields at offsets 0, 4 and 6 are the ID, first secondary attribute register (`sa`) and mapped word count, all little-endian u16. Add the uniform resource index to the base and limit the span to the mapped portion. Array elements align to words, with floating vectors aligned to pairs of words. C10 and aggregates have unresolved lengths. Uniform buffer parameters use their resource index as the container ID. Access bits 0 and 1 indicate register and memory access respectively.
 - A sampler resource index identifies a texture unit. Access bits 0 and 1 indicate non-dependent and dependent reads. A dependent sampler record contains two u16 fields. The first encodes four layout words per unit. The second locates the word within container 19.
+- [Literal records](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/gxp_parser.cpp#L321) contain a u32 word offset and the raw bits of a binary32 value. Use container 16 if present and container 19 otherwise. The visitor emits these records after dependent sampler words and before stage interfaces.
 - [Vertex output flags](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/src/gxp.cpp#L129) occupy the varying record at offsets 0x10 and 0x14. The reader estimates consecutive `o` registers in [stage output order](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L1596). It leaves clip-plane locations and offsets from the first packed texture coordinate onward unresolved.
 - [Fragment descriptors](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L389) use a u16 count at 0x0c and a field-relative offset at 0x10 within the varying record. Each 16-byte descriptor can supply an interpolated input, a texture query or both. They consume consecutive PA ranges. [Fragment color](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L1476) normally uses PA registers. Native color uses the output bank.
 

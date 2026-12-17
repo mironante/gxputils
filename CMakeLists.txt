@@ -15,7 +15,7 @@ if(GXP_BUILD_CLI OR GXP_BUILD_TESTS OR GXP_BUILD_VITA_SAMPLE)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
-add_library(gxp STATIC src/program.c src/usse.c src/flow.c src/dependencies.c)
+add_library(gxp STATIC src/program.c src/usse.c src/flow.c src/dependencies.c src/values.c)
 add_library(gxp::core ALIAS gxp)
 target_include_directories(gxp PUBLIC include)
 target_compile_features(gxp PUBLIC c_std_99)
@@ -59,6 +59,10 @@ if(GXP_BUILD_TESTS)
     if(GXP_BUILD_CLI)
         add_test(NAME info COMMAND gxputils info synthetic.gxp)
         add_test(NAME bindings COMMAND gxputils bindings bindings.gxp)
+        add_test(NAME values COMMAND gxputils values values.gxp)
+        set_tests_properties(values PROPERTIES FIXTURES_REQUIRED synthetic_gxp
+                             PASS_REGULAR_EXPRESSION "half[(]testTint.w[)].*out.COLOR0.w = %8"
+                             FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
         set_tests_properties(bindings PROPERTIES FIXTURES_REQUIRED synthetic_gxp
                              PASS_REGULAR_EXPRESSION "uniform testTint buffer=0 offset=0 -> sa8[.][.]sa11")
         set_tests_properties(info PROPERTIES PASS_REGULAR_EXPRESSION "uniform float4 testTint")

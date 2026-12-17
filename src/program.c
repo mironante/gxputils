@@ -53,14 +53,15 @@ static uint16_t halfword(const uint8_t *p) {
 }
 
 typedef struct {
-    GxpBytes containers, samplers;
+    GxpBytes containers, samplers, literals;
     const uint8_t *varyings, *descriptors;
     uint16_t count;
 } BindingTables;
 
 static int binding_tables(const GxpProgram *program, BindingTables *tables) {
     GxpBytes bytes = program->bytes;
-    if (!section(bytes, 0x94, 8, &tables->containers) ||
+    if (!section(bytes, 0x74, 8, &tables->literals) ||
+        !section(bytes, 0x94, 8, &tables->containers) ||
         !section(bytes, 0x84, 4, &tables->samplers)) return 0;
     uint32_t delta = word(bytes.data + 0x2c);
     if (!delta) return 1;
@@ -198,6 +199,10 @@ static void fragment_interface(const BindingTables *t, int native, GxpBindingVis
             b.first = pa;
             b.words = ((size >> 4) & 3) + 1;
             b.components = (uint8_t)(((info >> 22) & 3) + 1);
+            uint32_t fmt = info & 0x30100000u;
+            int color = id == 10 || id == 11;
+            b.type = fmt == 0x20000000 ? 1 : fmt == 0x10000000 ? 2 :
+                ((fmt == 0x100000 && color) || (!fmt && !color)) ? 0 : UINT8_MAX;
             if (info & 0x40000000) b.varying = GXP_VARYING_POINT_COORD;
             else if (id < 10) {
                 b.varying = GXP_VARYING_TEXCOORD;
@@ -218,6 +223,9 @@ static void fragment_interface(const BindingTables *t, int native, GxpBindingVis
             b.bank = GXP_BANK_PRIMARY;
             b.first = pa;
             b.words = ((size >> 6) & 3) + 1;
+            unsigned fmt = (word(row + 12) >> 4) & 3;
+            b.type = fmt == 3 ? 0 : fmt == 2 ? 1 : UINT8_MAX;
+            b.components = 4;
             if (coord == 0x400) b.varying = GXP_VARYING_POINT_COORD;
             else if (coord < 10) {
                 b.varying = GXP_VARYING_TEXCOORD;
@@ -231,6 +239,7 @@ static void fragment_interface(const BindingTables *t, int native, GxpBindingVis
     color.kind = GXP_BIND_OUTPUT;
     color.varying = GXP_VARYING_COLOR;
     color.components = t->varyings[11];
+    color.type = t->varyings[10];
     color.bank = native ? GXP_BANK_OUTPUT : GXP_BANK_PRIMARY;
     if (!native && t->varyings[10] == 1) color.first = t->varyings[8];
     GxpParameter shape = {0};
@@ -260,6 +269,7 @@ GxpResult gxp_visit_bindings(const GxpProgram *program, GxpBindingVisitor visit,
         GxpResult result = gxp_get_parameter(program, i, p);
         if (result != GXP_SUCCESS) return result;
         b.resource = p->resource_index;
+        b.type = p->type;
         b.components = p->components;
         if (p->category == GXP_CATEGORY_ATTRIBUTE) {
             b.bank = GXP_BANK_PRIMARY;
@@ -282,9 +292,20 @@ GxpResult gxp_visit_bindings(const GxpProgram *program, GxpBindingVisitor visit,
         const uint8_t *row = t.samplers.data + i;
         GxpBinding b = {0};
         b.kind = GXP_BIND_SAMPLER_WORD;
+        b.type = UINT8_MAX;
         b.resource = halfword(row) / 4;
         b.layout_word = halfword(row) % 4;
         map_container(&b, containers[19], halfword(row + 2), 1);
+        visit(&b, context);
+    }
+    for (size_t i = 0; i < t.literals.size; i += 8) {
+        const uint8_t *row = t.literals.data + i;
+        GxpBinding b = {0};
+        b.kind = GXP_BIND_LITERAL;
+        b.components = 1;
+        b.resource = word(row);
+        b.literal_bits = word(row + 4);
+        map_container(&b, containers[16] ? containers[16] : containers[19], b.resource, 1);
         visit(&b, context);
     }
     if (t.varyings) {
@@ -309,6 +330,7 @@ const char *gxp_result_string(GxpResult result) {
     case GXP_INVALID_NAME: return "invalid parameter name";
     case GXP_OUT_OF_RANGE: return "parameter index out of range";
     case GXP_INVALID_BINDINGS: return "invalid binding table or varying range";
+    case GXP_INSUFFICIENT_STORAGE: return "insufficient storage for reconstructed values";
     default: return "unknown GXP error";
     }
 }

@@ -1,0 +1,295 @@
+#include <gxp.h>
+#include <string.h>
+
+/* External vector operands name a base word. Internal registers instead
+ * name a complete four-component vector. No implicit bit reinterpretation. */
+typedef struct {
+    uint32_t id[2]; /* UINT32_MAX in slot 1 marks a single full word. */
+} Word;
+
+typedef struct {
+    Word regs[4][256];
+    uint32_t internal[4][4];
+    uint8_t pa_written[256];
+    GxpValue *values;
+    size_t capacity;
+    uint32_t count, binding, pc;
+    GxpStream stream;
+    int outputs, overflow;
+} Builder;
+
+static uint32_t emit(Builder *b, GxpValue v) {
+    if (b->count >= UINT32_MAX - 1) {
+        b->overflow = 1;
+        return 0;
+    }
+    v.stream = b->stream;
+    v.instruction = b->pc;
+    if (b->count < b->capacity) b->values[b->count] = v;
+    return ++b->count;
+}
+
+static Word *address(Builder *b, GxpBank bank, uint32_t base, unsigned lane, int half) {
+    unsigned offset = lane >> half;
+    if (bank < GXP_BANK_TEMP || bank > GXP_BANK_SECONDARY || base >= 256 ||
+        offset >= 256 - base) return NULL;
+    return &b->regs[bank - GXP_BANK_TEMP][base + offset];
+}
+
+static void write_lane(Builder *b, GxpOperand dst, unsigned lane, uint32_t id) {
+    if (dst.bank == GXP_BANK_INTERNAL && dst.value < 4) {
+        b->internal[dst.value][lane] = id;
+        return;
+    }
+    int half = dst.format == GXP_FMT_F16;
+    Word *w = address(b, dst.bank, dst.value, lane, half);
+    if (!w) return;
+    if (dst.bank == GXP_BANK_PRIMARY && b->pc != UINT32_MAX)
+        b->pa_written[dst.value + (lane >> half)] |= (uint8_t)(half ? 1u << (lane & 1) : 3u);
+    if (!half) {
+        w->id[0] = id;
+        w->id[1] = UINT32_MAX;
+    } else {
+        if (w->id[1] == UINT32_MAX) *w = (Word){0};
+        w->id[lane & 1] = id;
+    }
+}
+
+static uint32_t read_lane(Builder *b, GxpOperand src, unsigned lane) {
+    if (src.bank == GXP_BANK_INTERNAL && src.value < 4) return b->internal[src.value][lane];
+    int half = src.format == GXP_FMT_F16;
+    Word *w = address(b, src.bank, src.value, lane, half);
+    if (!w || (half && w->id[1] == UINT32_MAX) || (!half && w->id[1] != UINT32_MAX)) return 0;
+    if (b->outputs && src.bank == GXP_BANK_PRIMARY &&
+        !(b->pa_written[src.value + (lane >> half)] & (1u << (lane & 1)))) return 0;
+    return w->id[half ? lane & 1 : 0];
+}
+
+static void binding(const GxpBinding *row, void *context) {
+    Builder *b = context;
+    uint32_t index = b->binding++;
+    int output = row->kind == GXP_BIND_OUTPUT;
+    if (output != b->outputs || row->components > 4) return;
+    if (!output && (row->bank == GXP_BANK_NONE || row->type > 1 || !row->words)) return;
+    if (row->kind == GXP_BIND_PARAMETER && row->parameter.category != GXP_CATEGORY_ATTRIBUTE &&
+        row->parameter.category != GXP_CATEGORY_UNIFORM) return;
+    GxpOperand reg = {0};
+    reg.bank = row->bank;
+    reg.format = row->type == 0 ? GXP_FMT_F32 : row->type == 1 ? GXP_FMT_F16 : GXP_FMT_NONE;
+    uint32_t elements = row->kind == GXP_BIND_PARAMETER ? row->parameter.array_size : 1;
+    unsigned stride = row->type == 1 ? (row->components + 1u) / 2 : row->components;
+    if (elements > 1 && row->components > 1) stride = (stride + 1u) & ~1u;
+    if (!stride) return;
+    for (uint32_t e = 0; e < elements; ++e) {
+        if (!output && (row->first >= 256 || e * stride >= 256 - row->first)) break;
+        reg.value = row->first + e * stride;
+        for (unsigned lane = 0; lane < row->components; ++lane) {
+            if (!output && e * stride + (lane >> (row->type == 1)) >= row->words) break;
+            GxpValue v = {0};
+            v.kind = output ? GXP_VALUE_OUTPUT : GXP_VALUE_INPUT;
+            v.binding = index;
+            v.format = reg.format;
+            v.element = e;
+            v.component = (uint8_t)lane;
+            if (row->kind == GXP_BIND_LITERAL) {
+                if (sizeof v.constant != sizeof row->literal_bits) return;
+                v.kind = GXP_VALUE_CONSTANT;
+                memcpy(&v.constant, &row->literal_bits, sizeof row->literal_bits);
+            }
+            if (output) {
+                v.argument_count = 1;
+                if (reg.format != GXP_FMT_NONE) v.arguments[0] = read_lane(b, reg, lane);
+                emit(b, v);
+            } else write_lane(b, reg, lane, emit(b, v));
+        }
+    }
+}
+
+static uint32_t source(Builder *b, const GxpOperation *op, unsigned j, unsigned lane) {
+    const GxpOperand *src = &op->sources[j];
+    const char *swz = src->swizzle;
+    char c = !*swz ? "xyzw"[lane] : swz[1] ? swz[lane] : swz[0];
+    GxpValue v = {0};
+    v.format = src->format;
+    v.kind = GXP_VALUE_CONSTANT;
+    uint32_t id;
+    if (c == '0' || c == '1' || c == '2' || c == 'h') {
+        v.constant = c == 'h' ? 0.5f : (float)(c - '0');
+        id = emit(b, v);
+    } else {
+        unsigned n = c == 'x' ? 0 : c == 'y' ? 1 : c == 'z' ? 2 : c == 'w' ? 3 : 4;
+        if (n == 4) return 0;
+        if (op->opcode == GXP_OP_VPCK && op->source_count == 2 && n >= 2 &&
+            op->sources[1].bank != GXP_BANK_IMMEDIATE) {
+            const GxpOperand *other = &op->sources[1];
+            unsigned mask = op->write_mask;
+            int contiguous = !(mask & (mask + 1));
+            if (src->bank != other->bank || src->value != other->value ||
+                !contiguous || strncmp(swz, "xyzw", mask == 7 ? 3 : 4)) {
+                src = other;
+                n -= 2;
+            }
+        }
+        if (src->bank == GXP_BANK_CONSTANT && src->format == GXP_FMT_F32 &&
+            src->value < 4 && n < 2) {
+            v.constant = (float)((src->value >> (1 - n)) & 1);
+            id = emit(b, v);
+        } else id = read_lane(b, *src, n);
+    }
+    if (!id) return 0;
+    v.argument_count = 1;
+    if (src->absolute) {
+        v.kind = GXP_VALUE_ABS;
+        v.arguments[0] = id;
+        id = emit(b, v);
+    }
+    if (src->negate) {
+        v.kind = GXP_VALUE_NEGATE;
+        v.arguments[0] = id;
+        id = emit(b, v);
+    }
+    return id;
+}
+
+static uint32_t calculate(Builder *b, const GxpOperation *op, unsigned lane, unsigned width) {
+    GxpValue v = {0};
+    v.kind = GXP_VALUE_OPERATION;
+    v.opcode = op->opcode;
+    v.format = op->destination.format;
+    v.component = (uint8_t)lane;
+    if (op->opcode == GXP_OP_OR && op->sources[1].bank == GXP_BANK_IMMEDIATE &&
+        !op->sources[1].value && v.format == GXP_FMT_U32)
+        return read_lane(b, op->sources[0], 0);
+    if (v.format != GXP_FMT_F32 && v.format != GXP_FMT_F16) return 0;
+    switch (op->opcode) {
+    case GXP_OP_VMOV: case GXP_OP_VPCK:
+        if (op->scale || (op->sources[0].format != GXP_FMT_F32 && op->sources[0].format != GXP_FMT_F16))
+            return 0;
+        v.argument_count = 1;
+        v.arguments[0] = source(b, op, 0, lane);
+        if (v.format == op->sources[0].format) return v.arguments[0];
+        break;
+    case GXP_OP_VDP3: case GXP_OP_VDP4: case GXP_OP_VDP: case GXP_OP_VSSQ:
+        if (op->opcode == GXP_OP_VDP3) width = 3;
+        for (unsigned i = 0; i < width; ++i) {
+            v.arguments[i] = source(b, op, 0, i);
+            v.arguments[i + width] = op->opcode == GXP_OP_VSSQ ? v.arguments[i] : source(b, op, 1, i);
+        }
+        v.argument_count = (uint8_t)(2 * width);
+        break;
+    case GXP_OP_VMUL: case GXP_OP_VADD: case GXP_OP_VMIN: case GXP_OP_VMAX:
+    case GXP_OP_FMUL: case GXP_OP_FADD: case GXP_OP_VMAD: case GXP_OP_FMAD:
+    case GXP_OP_VMAD2: case GXP_OP_VMAD3: case GXP_OP_VMAD4:
+    case GXP_OP_VRCP: case GXP_OP_VRSQ: case GXP_OP_VLOG: case GXP_OP_VEXP:
+    case GXP_OP_FRCP: case GXP_OP_FRSQ: case GXP_OP_FLOG: case GXP_OP_FEXP:
+    case GXP_OP_VFRC:
+        v.argument_count = op->source_count;
+        for (unsigned j = 0; j < op->source_count; ++j)
+            v.arguments[j] = source(b, op, j, lane);
+        break;
+    default: return 0;
+    }
+    for (unsigned j = 0; j < v.argument_count; ++j)
+        if (!v.arguments[j]) return 0;
+    return emit(b, v);
+}
+
+static void gap(Builder *b, GxpOpcode opcode) {
+    GxpValue v = {0};
+    v.kind = GXP_VALUE_GAP;
+    v.opcode = opcode;
+    emit(b, v);
+}
+
+/* Stop on control-flow or addressing changes we cannot model. A missing
+ * operand on an otherwise known write invalidates only that result lane. */
+static int run(Builder *b, GxpBytes code) {
+    GxpRepeatState state = {0};
+    for (b->pc = 0; b->pc < code.size / 8; ++b->pc) {
+        GxpInstruction inst;
+        if (gxp_disasm(code, b->stream, b->pc, &inst) != GXP_SUCCESS) return 0;
+        GxpOpcode opcode = inst.operations[0].opcode;
+        if (inst.status != GXP_USSE_DECODED || inst.condition != GXP_PRED_ALWAYS) {
+            gap(b, opcode);
+            return 0;
+        }
+        if (opcode == GXP_OP_SMLSI) {
+            gxp_update_repeats(&state, &inst);
+            continue;
+        }
+        if (opcode == GXP_OP_PHAS) continue;
+        if (opcode == GXP_OP_NOP || opcode == GXP_OP_EMIT) {
+            if (inst.operations[0].end) break;
+            continue;
+        }
+        unsigned major = (unsigned)(inst.word >> 59);
+        if (major > 8 && opcode != GXP_OP_OR) {
+            gap(b, opcode);
+            return 0;
+        }
+        int missing = 0;
+        for (unsigned iter = 0; iter <= inst.operations[0].repeat_count; ++iter) {
+            GxpOperation expanded;
+            const GxpOperation *ops = inst.operations;
+            if (ops->repeat_count) {
+                if (!gxp_repeat_operation(&state, &inst, iter, &expanded)) {
+                    gap(b, opcode);
+                    return 0;
+                }
+                ops = &expanded;
+            }
+            uint32_t ids[2][4] = {{0}};
+            unsigned masks[2] = {0};
+            for (unsigned k = 0; k < inst.operation_count; ++k) {
+                const GxpOperation *op = &ops[k];
+                GxpBank bank = op->destination.bank;
+                if ((bank < GXP_BANK_TEMP || bank > GXP_BANK_SECONDARY) && bank != GXP_BANK_INTERNAL) {
+                    gap(b, opcode);
+                    return 0;
+                }
+                unsigned mask = opcode == GXP_OP_OR ? 1 : op->write_mask;
+                if (bank != GXP_BANK_INTERNAL && major <= 2 && op->destination.format == GXP_FMT_F16)
+                    mask = (mask & 1 ? 3u : 0u) | (mask & 4 ? 12u : 0u);
+                masks[k] = mask;
+                for (unsigned lane = 0; lane < 4; ++lane) {
+                    if (!(mask & (1u << lane))) continue;
+                    ids[k][lane] = calculate(b, op, lane, major == 4 ? 3 : 4);
+                    if (!ids[k][lane]) missing = 1;
+                }
+            }
+            /* Every source of both VDUAL operations sees the old registers. */
+            for (unsigned k = 0; k < inst.operation_count; ++k)
+                for (unsigned lane = 0; lane < 4; ++lane)
+                    if (masks[k] & (1u << lane)) write_lane(b, ops[k].destination, lane, ids[k][lane]);
+        }
+        if (missing) gap(b, opcode);
+        if (inst.operations[0].end) break;
+    }
+    return 1;
+}
+
+GxpResult gxp_reconstruct(const GxpProgram *program, GxpValue *values, size_t capacity, size_t *count) {
+    if (!count) return GXP_INVALID_ARGUMENT;
+    *count = 0;
+    if (!program || (!values && capacity)) return GXP_INVALID_ARGUMENT;
+    Builder b = {0};
+    b.values = values;
+    b.capacity = capacity;
+    b.pc = UINT32_MAX;
+    GxpResult result = gxp_visit_bindings(program, binding, &b);
+    if (result != GXP_SUCCESS) return result;
+    b.stream = GXP_SECONDARY;
+    if (run(&b, program->secondary)) {
+        memset(b.internal, 0, sizeof b.internal);
+        memset(b.regs[0], 0, sizeof b.regs[0]); /* Temporary bank. */
+        b.stream = GXP_PRIMARY;
+        if (!run(&b, program->primary)) memset(b.regs, 0, sizeof b.regs);
+    } else memset(b.regs, 0, sizeof b.regs);
+    b.binding = 0;
+    b.outputs = 1;
+    b.pc = UINT32_MAX;
+    result = gxp_visit_bindings(program, binding, &b);
+    if (result != GXP_SUCCESS || b.overflow) return b.overflow ? GXP_INVALID_SIZE : result;
+    *count = b.count;
+    return values && capacity < b.count ? GXP_INSUFFICIENT_STORAGE : GXP_SUCCESS;
+}

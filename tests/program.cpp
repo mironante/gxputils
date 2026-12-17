@@ -80,6 +80,21 @@ int main(int argc, char** argv) {
                 resources.write(reinterpret_cast<const char*>(bindings.data()), bindings.size());
                 resources.close();
                 CHECK(resources);
+                // Four F32 uniforms in sa8..sa11, converted into two packed PA words.
+                auto values = bindings;
+                values[0x2c] = static_cast<std::uint8_t>(values.size() - 0x2c);
+                values.resize(values.size() + 20);
+                values[8] += 20;
+                values[values.size() - 10] = 1;
+                values[values.size() - 9] = 4;
+                const std::uint64_t pack = (8ULL << 59) | (6ULL << 41) | (5ULL << 38) |
+                    (15ULL << 34) | (2ULL << 32) | (3ULL << 30) | (3ULL << 28) |
+                    (3ULL << 19) | (1ULL << 16) | (2ULL << 14) | (4ULL << 8) | (5ULL << 1);
+                for (unsigned i = 0; i < 8; ++i) values[0xa0 + i] = static_cast<std::uint8_t>(pack >> (8 * i));
+                std::ofstream graph_values("values.gxp", std::ios::binary);
+                graph_values.write(reinterpret_cast<const char*>(values.data()), values.size());
+                graph_values.close();
+                CHECK(graph_values);
                 auto repeated = data;
                 // VDP3 r0.x with one external repeat.
                 repeated[0xa4] = 0x80;
@@ -133,7 +148,42 @@ int main(int argc, char** argv) {
             static_cast<std::vector<GxpBinding>*>(ctx)->push_back(*b);
         }, &resources) == GXP_SUCCESS);
         CHECK(resources.size() >= s.count);
+        std::size_t node_count = 0;
+        CHECK(gxp_reconstruct(&p, nullptr, 0, &node_count) == GXP_SUCCESS);
+        std::vector<GxpValue> nodes(node_count);
+        CHECK(gxp_reconstruct(&p, nodes.data(), nodes.size(), &node_count) == GXP_SUCCESS);
+        CHECK(node_count == nodes.size());
+        unsigned outputs = 0, unknown = 0;
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            const auto& v = nodes[i];
+            CHECK(v.argument_count <= 8);
+            for (unsigned j = 0; j < v.argument_count; ++j) CHECK(v.arguments[j] <= i);
+            if (v.kind == GXP_VALUE_INPUT || v.kind == GXP_VALUE_OUTPUT) CHECK(v.binding < resources.size());
+            if (v.kind != GXP_VALUE_OUTPUT) continue;
+            ++outputs;
+            if (!v.arguments[0]) { ++unknown; continue; }
+            const auto& expr = nodes[v.arguments[0] - 1];
+            if (s.first == GXP_CATEGORY_UNIFORM) {
+                CHECK(expr.opcode == GXP_OP_VPCK && expr.format == GXP_FMT_F16 && expr.arguments[0]);
+                const auto& input = nodes[expr.arguments[0] - 1];
+                CHECK(input.kind == GXP_VALUE_INPUT && input.component == v.component);
+            } else if (s.first == GXP_CATEGORY_ATTRIBUTE && s.count == 1) {
+                CHECK(expr.opcode == GXP_OP_VMUL && expr.arguments[0] && expr.arguments[1]);
+                const auto& lhs = nodes[expr.arguments[0] - 1];
+                const auto& rhs = nodes[expr.arguments[1] - 1];
+                CHECK(rhs.kind == GXP_VALUE_CONSTANT && rhs.constant == 1);
+                if (v.component < 2) CHECK(lhs.kind == GXP_VALUE_INPUT && lhs.component == v.component);
+                else CHECK(lhs.kind == GXP_VALUE_CONSTANT && lhs.constant == 1);
+            } else if (s.first == GXP_CATEGORY_SAMPLER) {
+                CHECK(expr.opcode == GXP_OP_VMAD2 && expr.arguments[0]);
+                const auto& texel = nodes[expr.arguments[0] - 1];
+                CHECK(texel.kind == GXP_VALUE_INPUT && texel.component == v.component);
+                CHECK(resources[texel.binding].kind == GXP_BIND_TEXTURE_QUERY);
+            }
+        }
         if (use_local) {
+            CHECK(outputs == (s.count == 10 ? 14u : 4u));
+            CHECK(unknown == (s.count == 10 ? 2u : 0u));
             CHECK(resources.back().kind == GXP_BIND_OUTPUT);
             if (s.first == GXP_CATEGORY_SAMPLER) {
                 CHECK(resources.size() == 5 && resources[2].kind == GXP_BIND_TEXTURE_QUERY);

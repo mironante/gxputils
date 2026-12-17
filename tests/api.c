@@ -15,6 +15,56 @@ static void collect(const GxpBinding *row, void *context) {
     ++bindings->count;
 }
 
+static void put_instruction(uint8_t *p, uint64_t word) {
+    for (unsigned i = 0; i < 8; ++i) p[i] = (uint8_t)(word >> (8 * i));
+}
+
+static int check_values(void) {
+    uint8_t b[248] = {0};
+    memcpy(b, "GXP", 3);
+    b[4] = 1;
+    b[5] = 5;
+    b[8] = sizeof b;
+    b[0x2c] = 0xb0 - 0x2c;
+    b[0x3c] = 2;
+    b[0x40] = 0xa0 - 0x40;
+    b[0x70] = 2;
+    b[0x74] = 0xd0 - 0x74;
+    b[0x90] = 1;
+    b[0x94] = 0xe0 - 0x94;
+    b[0xe0] = 16;
+    b[0xe6] = 2;
+    b[0xd6] = 0x80;
+    b[0xd7] = 0x3f;
+    b[0xd8] = 1;
+    b[0xdf] = 0x40;
+    /* Copy sa0.xy into o0.xy, then overwrite only x with the original y. */
+    uint64_t mov = (UINT64_C(7) << 59) | (UINT64_C(5) << 40) | (UINT64_C(1) << 32);
+    put_instruction(b + 0xa0, mov | (UINT64_C(3) << 30) | (UINT64_C(4) << 35) | (3u << 24));
+    put_instruction(b + 0xa8, mov | (UINT64_C(1) << 30) | (UINT64_C(1) << 35) | (1u << 24));
+    GxpProgram p;
+    GxpValue v[16];
+    size_t count;
+    CHECK(gxp_parse(&p, b, sizeof b) == GXP_SUCCESS);
+    CHECK(gxp_reconstruct(NULL, v, 16, &count) == GXP_INVALID_ARGUMENT);
+    CHECK(gxp_reconstruct(&p, NULL, 1, &count) == GXP_INVALID_ARGUMENT);
+    CHECK(gxp_reconstruct(&p, v, 16, NULL) == GXP_INVALID_ARGUMENT);
+    CHECK(gxp_reconstruct(&p, NULL, 0, &count) == GXP_SUCCESS && count == 6);
+    CHECK(gxp_reconstruct(&p, v, 5, &count) == GXP_INSUFFICIENT_STORAGE && count == 6);
+    CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == 6);
+    CHECK(v[0].constant == 1 && v[1].constant == 2);
+    CHECK(v[2].kind == GXP_VALUE_OUTPUT && v[2].arguments[0] == 2 && v[3].arguments[0] == 2);
+    CHECK(!v[4].arguments[0] && !v[5].arguments[0]);
+    put_instruction(b + 0xa8, UINT64_C(31) << 59);
+    CHECK(gxp_parse(&p, b, sizeof b) == GXP_SUCCESS);
+    CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == 7);
+    CHECK(v[2].kind == GXP_VALUE_GAP && v[2].instruction == 1 && v[2].opcode == GXP_OP_BA);
+    CHECK(!v[3].arguments[0] && !v[4].arguments[0]);
+    b[0x77] = 255;
+    CHECK(gxp_parse(&p, b, sizeof b) == GXP_INVALID_BINDINGS);
+    return 0;
+}
+
 static int check_bindings(void) {
     uint8_t storage[321] = {0};
     uint8_t *b = storage + 1;
@@ -104,6 +154,7 @@ static int check_bindings(void) {
 }
 
 int main(void) {
+    CHECK(!check_values());
     CHECK(!check_bindings());
     /* Deliberately unaligned input. */
     uint8_t storage[195] = {0};

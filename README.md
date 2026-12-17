@@ -31,6 +31,7 @@ Put the executable directory on your PATH and replace `shader.gxp` with your own
 ```sh
 gxputils info shader.gxp
 gxputils bindings shader.gxp
+gxputils values shader.gxp
 gxputils validate shader.gxp
 gxputils disasm shader.gxp
 gxputils disasm shader.gxp --expand-repeats
@@ -55,6 +56,15 @@ Use `--expand-repeats` to see estimated registers and destination masks for each
 After running the desktop tests on Windows, try `build/Windows/Release/gxputils.exe cfg build/Windows/dependencies.gxp --deps`. The generated shader jumps over block B1. The line `0 -> 3 op0.src0 (B0 -> B2) lanes=x` shows that instruction 3 reads the x component written by instruction 0. Supported repeats also show the iteration indices when either index is nonzero.
 
 Rebuild library clients with the updated header. The dependency analysis adds component masks and iteration indices to `GxpDependency` and changes the size of `GxpDependencyScratch`.
+
+`values` reconstructs [symbolic output expressions](docs/USSE.md#shader-value-reconstruction) for supported straight-line shaders. After running the desktop tests, try `build/Windows/Release/gxputils.exe values build/Windows/values.gxp`. The fixture converts a uniform color to half precision. Its first component produces these two lines in the listing.
+
+```text
+%5 = half(testTint.x) : f16
+out.COLOR0.x = %5
+```
+
+Each numbered value can feed several expressions. A `?` means the value could not be established. The CLI reports gaps and continues to display any known outputs. The C API now includes `gxp_reconstruct` and extends `GxpBinding` with storage type and literal data. Rebuild clients and use the current binding order when matching value IDs to resources.
 
 `validate` checks the signature, version, declared length, parameter table, names, instruction ranges and the binding tables used by the reader. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 

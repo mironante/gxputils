@@ -21,7 +21,8 @@ typedef enum {
     GXP_INVALID_SECONDARY_END,
     GXP_INVALID_NAME,
     GXP_OUT_OF_RANGE,
-    GXP_INVALID_BINDINGS
+    GXP_INVALID_BINDINGS,
+    GXP_INSUFFICIENT_STORAGE
 } GxpResult;
 
 typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
@@ -90,7 +91,7 @@ typedef enum {
 
 typedef enum {
     GXP_BIND_PARAMETER, GXP_BIND_INPUT, GXP_BIND_OUTPUT,
-    GXP_BIND_TEXTURE_QUERY, GXP_BIND_SAMPLER_WORD
+    GXP_BIND_TEXTURE_QUERY, GXP_BIND_SAMPLER_WORD, GXP_BIND_LITERAL
 } GxpBindingKind;
 
 typedef enum {
@@ -108,6 +109,8 @@ typedef struct {
     uint32_t resource; /* Parameter index in its resource space, or texture unit. */
     uint8_t layout_word, cube, components;
     uint8_t access; /* Buffer flags or texture unit flags, zero when unavailable. */
+    uint8_t type; /* GXM storage type, 0 for float, 1 for half, 255 if unknown. */
+    uint32_t literal_bits; /* Raw binary32 payload for GXP_BIND_LITERAL. */
 } GxpBinding;
 
 /* Enumerate named parameters, sampler words and stage interfaces in a parsed
@@ -119,6 +122,31 @@ typedef enum {
     GXP_FMT_NONE, GXP_FMT_F32, GXP_FMT_F16, GXP_FMT_C10, GXP_FMT_U8, GXP_FMT_S8,
     GXP_FMT_O8, GXP_FMT_U16, GXP_FMT_S16, GXP_FMT_U32, GXP_FMT_S32
 } GxpFormat;
+
+typedef enum {
+    GXP_VALUE_INPUT, GXP_VALUE_CONSTANT, GXP_VALUE_NEGATE, GXP_VALUE_ABS,
+    GXP_VALUE_OPERATION, GXP_VALUE_OUTPUT, GXP_VALUE_GAP
+} GxpValueKind;
+
+/* Scalar expression graph in definition order. IDs are one-based array
+ * positions. ID zero denotes an unresolved value. Binding indices use
+ * gxp_visit_bindings order. Instruction indices are local to stream. */
+typedef struct {
+    GxpValueKind kind;
+    GxpFormat format;
+    GxpOpcode opcode;
+    GxpStream stream;
+    uint32_t instruction, binding, element;
+    uint8_t component, argument_count;
+    uint32_t arguments[8]; /* Dot products store the two vectors consecutively. */
+    float constant;
+} GxpValue;
+
+/* Pass NULL and capacity zero to query the required number of records.
+ * Supply a parsed program and separate output storage. No borrowed pointers
+ * are retained in the graph. Check for gaps and zero IDs before lowering. */
+GxpResult gxp_reconstruct(const GxpProgram *program, GxpValue *values, size_t capacity,
+                         size_t *count);
 
 typedef enum {
     GXP_PRED_ALWAYS, GXP_PRED_P0, GXP_PRED_P1, GXP_PRED_P2, GXP_PRED_P3,
