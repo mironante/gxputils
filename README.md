@@ -88,6 +88,16 @@ This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to
 
 See the [binary format notes](docs/GXP_FORMAT.md) and [roadmap](ROADMAP.md) for coverage and references.
 
+## Commit messages
+
+Use Conventional Commits for new changes. Write `type(scope): summary` with a short imperative summary in lowercase and no trailing period. Choose the area most affected, such as `core`, `usse`, `cli`, `vita`, `build` or `repo`.
+
+- `feat(cli): add JSON reflection output`
+- `fix(usse): correct dual instruction source selection`
+- `test(core): cover truncated parameter tables`
+
+Use `docs`, `refactor`, `perf`, `build`, `ci` or `chore` for other changes. For a breaking change, add `!` before the colon and explain the migration in the commit body.
+
 ## Acknowledgments
 
 Thanks to the authors and contributors of these projects for their work on Vita shaders and tooling.

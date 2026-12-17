@@ -1,5 +1,7 @@
 # Working on gxputils
 
+- Follow the [commit message convention](README.md#commit-messages) for new commits.
+
 - Read README.md and ROADMAP.md first. Keep documented commands runnable and distinguish implemented features from proposals.
 - Write `gxp::core` in portable C99 with one public header, `include/gxp.h`. Use C++20 for the desktop CLI and Vita applications. Both call the C API directly. Keep the core free of filesystem, graphics, OS and C++ runtime dependencies.
 - Read little-endian fields explicitly. Check offsets, counts and lengths before arithmetic or slicing. Document borrowed buffer lifetimes. Report unknown instructions instead of fabricating behavior.
