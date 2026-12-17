@@ -1,0 +1,11 @@
+/samples/
+/build*/
+/out/
+.vs/
+.idea/
+.DS_Store
+*.user
+CMakeUserPresets.json
+compile_commands.json
+*.vpk
+*.self

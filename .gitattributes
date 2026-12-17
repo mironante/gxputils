@@ -1,0 +1,4 @@
+* text=auto
+*.gxp binary
+*.spv binary
+*.sh text eol=lf

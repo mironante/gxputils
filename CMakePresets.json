@@ -1,0 +1,44 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {
+      "name": "desktop",
+      "binaryDir": "${sourceDir}/build/${hostSystemName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "vita",
+      "binaryDir": "${sourceDir}/build/vita",
+      "toolchainFile": "$env{VITASDK}/share/vita.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "GXP_BUILD_CLI": "OFF",
+        "GXP_BUILD_TESTS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "desktop",
+      "configurePreset": "desktop",
+      "configuration": "Release"
+    },
+    {
+      "name": "vita",
+      "configurePreset": "vita",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "desktop",
+      "configurePreset": "desktop",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

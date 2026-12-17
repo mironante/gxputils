@@ -1,0 +1,57 @@
+# gxputils roadmap
+
+The portable library powers both the desktop CLI and future Vita applications. Each milestone needs reproducible tests. Version numbers are targets.
+
+## 0.1 — Foundation and inspection
+
+- [x] Initialize Git, C++20 static library, CMake presets and desktop CLI.
+- [x] Add Windows, Linux and macOS CI configuration and CTest coverage.
+- [x] Read GXP 1.5 stage, names, parameter records and primary/secondary streams.
+- [x] Implement `info`, structural `validate`, help and version. Test synthetic and malformed inputs in CI and four private shader binaries locally.
+- [x] Cross-compile the core using VitaSDK in WSL.
+- [ ] Check remaining sections, overlapping ranges and additional GXP versions against more fixtures.
+- [ ] Add JSON reflection, a C API and installation/export targets.
+
+## 0.2 — USSE disassembly
+
+- [ ] Implement `disasm` with offsets, raw words, registers, swizzles, masks and predicates.
+- [ ] Cover arithmetic, control flow, texture operations and both instruction streams. Preserve unknown words and diagnose unsupported operations.
+- [ ] Track instruction coverage for each sample. Start with clear_f and clear_v, then fragmentShader and vertexShader.
+
+## 0.3 — SPIR-V and GLSL output
+
+- [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.
+- [ ] Implement `decompile --target spirv`, validate with SPIRV-Tools and emit GLSL via SPIRV-Cross.
+- [ ] Compare clear color, position expansion, texture lighting and matrix/specular calculations with the paired Cg sources.
+
+## 0.4 — Cg output
+
+- [ ] Emit readable Cg, recover semantics and surviving names, simplify temporaries and reconstruct expressions where supported.
+- [ ] Compare behavior and interfaces. Optimization can erase macros, functions and local names.
+
+## 0.5–0.6 — Compilation
+
+- [ ] Evaluate open-shacccg for SPIR-V lowering, register allocation, USSE encoding and GXP writing. Document supported operations and licenses before integration.
+- [ ] Add `compile --stage vertex|fragment` with SPIR-V input, then GLSL via glslang and a documented Cg subset.
+- [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
+
+## Vita integration
+
+- [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
+- [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
+- [ ] Build a VitaSDK VPK in WSL. Render both desktop-compiled pairs, toggle paths and verify pixels on hardware.
+- [ ] Add separate runtime GLSL and Cg compilation examples with source, build instructions, logs, cache invalidation and memory measurements. Keep heavy dependencies optional.
+- [ ] Record hardware and emulator results separately from cross-build results.
+
+## 1.0 — Round trips and distribution
+
+- [ ] Add `compare`, batch conversion and GXP → SPIR-V/Cg → GXP regression tests. Distinguish byte equality from rendering equivalence.
+- [ ] Package tested desktop binaries and library headers. Document supported shaders, attribution and limitations.
+- [ ] Explore USSE assembly input, HLSL and MSL after core conversions stabilize.
+
+## Technical references
+
+- [Vita3K shader recompiler](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp) for USSE translation and SPIR-V generation.
+- [psp2spvc](https://github.com/1whatleytay/psp2spvc) for SPIR-V to GXP compilation.
+- [open-shacccg](https://github.com/frangarcj/open-shacccg) for compiler and VitaSDK integration research.
+- [VitaSDK GXM declarations](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h) for native interfaces.
