@@ -15,9 +15,11 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 ## 0.2 — USSE disassembly
 
-- [ ] Implement `disasm` with offsets, raw words, registers, swizzles, masks and predicates.
+- [x] Implement `disasm` with offsets, raw words, registers, swizzles, masks and predicates for [supported formats](docs/USSE.md).
+- [x] List both streams and report decoded, partial and unknown counts for each.
+- [ ] Resolve dual-issue operands, repeat state, bitwise operations and remaining special instructions.
 - [ ] Cover arithmetic, control flow, texture operations and both instruction streams. Preserve unknown words and diagnose unsupported operations.
-- [ ] Track instruction coverage for each sample. Start with clear_f and clear_v, then fragmentShader and vertexShader.
+- [x] Measure instruction coverage for all four local samples using the listing summaries.
 
 ## 0.3 — SPIR-V and GLSL output
 

@@ -2,7 +2,7 @@
 
 Inspect PlayStation Vita GXP 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures and access raw USSE instruction streams. Compilation, decompilation and native GXM rendering are [planned](ROADMAP.md).
+**Current scope** — read shader metadata, check selected binary structures and disassemble a subset of USSE instructions. Compilation, decompilation and native GXM rendering are [planned](ROADMAP.md).
 
 ## Build and test
 
@@ -31,9 +31,12 @@ Put the executable directory on your PATH and replace `shader.gxp` with your own
 ```sh
 gxputils info shader.gxp
 gxputils validate shader.gxp
+gxputils disasm shader.gxp
 ```
 
 `info` lists the shader stage, instruction counts and parameters. A matrix can appear as `float4[4]` and a padded attribute can have more components than its source declaration.
+
+`disasm` prints file offsets, raw 64-bit words and assembly for each nonempty instruction stream. It counts partial and unknown words separately. Redirect stdout to save a listing with `gxputils disasm shader.gxp > shader.asm`. See [USSE coverage](docs/USSE.md) for limitations.
 
 `validate` checks the signature, version, declared length, parameter table, names and instruction ranges. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 

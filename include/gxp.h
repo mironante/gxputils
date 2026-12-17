@@ -60,6 +60,21 @@ GxpResult gxp_parse(GxpProgram *out, const void *data, size_t size);
 GxpResult gxp_get_parameter(const GxpProgram *program, size_t index, GxpParameter *out);
 const char *gxp_result_string(GxpResult result);
 
+typedef enum { GXP_USSE_UNKNOWN, GXP_USSE_PARTIAL, GXP_USSE_DECODED } GxpDecodeStatus;
+typedef enum { GXP_PRIMARY, GXP_SECONDARY } GxpStream;
+
+typedef struct {
+    uint64_t word;
+    GxpDecodeStatus status;
+    const char *predicate; /* Static string, empty for unconditional instructions. */
+    const char *mnemonic;
+    char operands[192];
+} GxpInstruction;
+
+/* Decode one little-endian word by instruction index, retaining unknown words.
+ * The result does not borrow storage from the input. */
+GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstruction *out);
+
 #ifdef __cplusplus
 }
 #endif

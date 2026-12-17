@@ -4,10 +4,11 @@
 #include <string_view>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
 #include <vector>
 
 namespace {
-constexpr auto usage = "Usage: gxputils info|validate FILE.gxp\n"
+constexpr auto usage = "Usage: gxputils info|validate|disasm FILE.gxp\n"
                        "       gxputils --help | --version\n";
 
 void info(const GxpProgram& program) {
@@ -35,6 +36,34 @@ void info(const GxpProgram& program) {
         std::cout << " (resource " << p.resource_index << ")\n";
     }
 }
+
+void disasm(const GxpProgram& program, GxpStream stream) {
+    const bool primary = stream == GXP_PRIMARY;
+    const auto code = primary ? program.primary : program.secondary;
+    if (!code.size) return;
+    const auto start = code.data - program.bytes.data;
+    std::cout << (primary ? "Primary" : "Secondary") << " (" << code.size / 8 << ")\n";
+    std::size_t partial = 0, unknown = 0;
+    for (std::size_t i = 0; i < code.size / 8; ++i) {
+        GxpInstruction inst{};
+        if (gxp_disasm(code, stream, i, &inst) != GXP_SUCCESS) return;
+        std::cout << std::hex << std::setfill('0') << std::setw(8) << start + 8 * i
+                  << "  " << std::setw(16) << inst.word << std::dec << "  ";
+        if (*inst.predicate) std::cout << '(' << inst.predicate << ") ";
+        std::cout << inst.mnemonic;
+        if (*inst.operands) std::cout << ' ' << inst.operands;
+        if (inst.status == GXP_USSE_PARTIAL) {
+            ++partial;
+            std::cout << " ; partial";
+        } else if (inst.status == GXP_USSE_UNKNOWN) {
+            ++unknown;
+            std::cout << " ; unknown";
+        }
+        std::cout << '\n';
+    }
+    std::cout << "Decoded " << code.size / 8 - partial - unknown << ", partial " << partial
+              << ", unknown " << unknown << '\n';
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -47,7 +76,7 @@ int main(int argc, char** argv) {
         std::cout << "gxputils " GXP_VERSION "\n";
         return 0;
     }
-    if (argc != 3 || (command != "info" && command != "validate")) {
+    if (argc != 3 || (command != "info" && command != "validate" && command != "disasm")) {
         std::cerr << usage;
         return 2;
     }
@@ -68,5 +97,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (command == "info") info(program);
+    else if (command == "disasm") {
+        disasm(program, GXP_PRIMARY);
+        disasm(program, GXP_SECONDARY);
+    }
     else std::cout << "GXP structure OK\n";
 }
