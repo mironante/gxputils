@@ -2,7 +2,7 @@
 
 Inspect PlayStation Vita GXP 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures and disassemble a subset of USSE instructions. Compilation, decompilation and native GXM rendering are [planned](ROADMAP.md).
+**Current scope** — read shader metadata, check selected binary structures and disassemble USSE instructions. The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. Compilation, decompilation and native GXM rendering are [planned](ROADMAP.md).
 
 ## Build and test
 
@@ -88,6 +88,8 @@ See the [binary format notes](docs/GXP_FORMAT.md) and [roadmap](ROADMAP.md) for 
 ## Acknowledgments
 
 Thanks to the authors and contributors of these projects for their work on Vita shaders and tooling.
+
+- [Vita Development Wiki](https://wiki.henkaku.xyz/vita/SGX543) — SGX543 instructions, registers and swizzle tables.
 
 - [Vita3K](https://github.com/Vita3K/Vita3K) — GXP structures, USSE decoding and the [SPIR-V recompiler](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp).
 - [psp2spvc](https://github.com/1whatleytay/psp2spvc) — experimental SPIR-V to GXP compilation.

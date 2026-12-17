@@ -8,7 +8,121 @@ static void encode(uint8_t *p, uint64_t word) {
     for (unsigned i = 0; i < 8; ++i) p[i] = (uint8_t)(word >> (i * 8));
 }
 
+/* Build test words from isolated fields, independently of the library. */
+#define F(n, offset) ((uint64_t)(n) << (offset))
+#define MAJOR(n) F(n, 59)
+#define SPECIAL(op, cat) (MAJOR(31) | F(op, 56) | F(cat, 52))
+
+static int check_formats(void) {
+    static const struct {
+        uint64_t word;
+        GxpDecodeStatus status;
+        const char *name, *operand;
+    } cases[] = {
+        {MAJOR(0), GXP_USSE_DECODED, "VMAD2.F32", "r0"},
+        {MAJOR(1), GXP_USSE_DECODED, "VMUL", "F32"},
+        {MAJOR(2) | F(6,12), GXP_USSE_DECODED, "VMAX", "F16"},
+        {MAJOR(3) | F(1,54) | F(5,34), GXP_USSE_DECODED, "VDP3", "clip=5"},
+        {MAJOR(4) | F(5,44) | F(5,18), GXP_USSE_DECODED, "VDUAL", "|| VMOV"},
+        {MAJOR(5) | F(5,44) | F(5,18), GXP_USSE_DECODED, "VDUAL", "xxxx"},
+        {MAJOR(6) | F(3,41), GXP_USSE_DECODED, "VEXP", "F32"},
+        {MAJOR(7) | F(1,46) | F(1,54) | F(3,12), GXP_USSE_DECODED, "VMOVC", "r3.x < 0"},
+        {MAJOR(7) | F(2,46) | F(1,39) | F(1,50), GXP_USSE_DECODED, "VMOVCU8", "o0.x != 0"},
+        {MAJOR(7) | F(3,46), GXP_USSE_UNKNOWN, ".word", ""},
+        {MAJOR(7) | F(6,40), GXP_USSE_PARTIAL, "VMOV", "U8"},
+        {MAJOR(8) | F(2,7), GXP_USSE_DECODED, "VPCK", "U8 r2."},
+        {MAJOR(8) | F(7,41), GXP_USSE_PARTIAL, "VPCK", "C10"},
+        {MAJOR(9) | F(1,47) | F(14,14) | F(2,34), GXP_USSE_DECODED, "VTST", "VSUB.F32 p2"},
+        {MAJOR(9) | F(1,18) | F(15,14), GXP_USSE_DECODED, "VTST", "ISUBU32"},
+        {MAJOR(9) | F(14,14) | F(1,42) | F(2,40), GXP_USSE_DECODED, "VTST", "test=lt"},
+        {MAJOR(9), GXP_USSE_PARTIAL, "VTST", "alu=0:0"},
+        {MAJOR(10), GXP_USSE_DECODED, "AND", "U32"},
+        {MAJOR(11), GXP_USSE_DECODED, "XOR", "U32"},
+        {MAJOR(12), GXP_USSE_DECODED, "SHL", "U32"},
+        {MAJOR(13), GXP_USSE_DECODED, "SHR", "U32"},
+        {MAJOR(14), GXP_USSE_PARTIAL, "RLP", "U32"},
+        {MAJOR(15) | F(3,18) | F(2,14), GXP_USSE_DECODED, "VTSTMSK", "XOR r0"},
+        {MAJOR(15) | F(2,18) | F(3,36), GXP_USSE_PARTIAL, "VTSTMSK", "alu="},
+        {MAJOR(16) | F(3,18), GXP_USSE_DECODED, "SOP2", "color=max"},
+        {MAJOR(17) | F(1,52) | F(1,34), GXP_USSE_DECODED, "SOP3", "pa0, r0, r0 color=sub"},
+        {MAJOR(17) | F(2,52), GXP_USSE_PARTIAL, "SOP3", "color=min"},
+        {MAJOR(18) | F(1,40), GXP_USSE_PARTIAL, "SOP2M", "sel="},
+        {MAJOR(18) | F(5,43), GXP_USSE_DECODED, "SOP2M", "r0.xz"},
+        {MAJOR(19) | F(1,43) | F(1,35), GXP_USSE_DECODED, "I8MAD", "U8.sat r0, -r0"},
+        {MAJOR(20) | F(3,42), GXP_USSE_DECODED, "I16MAD", "S16.sat"},
+        {MAJOR(21) | F(1,43) | F(2,38), GXP_USSE_DECODED, "I32MAD", "src2_type=2"},
+        {MAJOR(22), GXP_USSE_UNKNOWN, ".word", ""},
+        {MAJOR(23), GXP_USSE_UNKNOWN, ".word", ""},
+        {MAJOR(24), GXP_USSE_UNKNOWN, ".word", ""},
+        {MAJOR(25) | F(1,43), GXP_USSE_PARTIAL, "I8MAD2", "U8.sat"},
+        {MAJOR(26) | F(1,47) | F(1,40), GXP_USSE_DECODED, "I32MAD2", "o0, -r0"},
+        {MAJOR(26) | F(1,53), GXP_USSE_PARTIAL, "I32MAD2", "sn=2"},
+        {MAJOR(27), GXP_USSE_UNKNOWN, ".word", ""},
+        {MAJOR(28) | F(1,42) | F(2,40) | F(3,30) | F(5,7), GXP_USSE_DECODED, "SMP", "sampler=sa10 lod=explicit"},
+        {MAJOR(28) | F(3,37), GXP_USSE_DECODED, "SMP", "gather4.uv"},
+        {MAJOR(28) | F(2,42) | F(3,40), GXP_USSE_DECODED, "SMP", "cube.sample"},
+        {MAJOR(28) | F(3,42), GXP_USSE_PARTIAL, "SMP", "reserved"},
+        {MAJOR(29) | F(2,42) | F(1,36), GXP_USSE_DECODED, "LDT", "16 r0"},
+        {MAJOR(29) | F(3,42), GXP_USSE_PARTIAL, "LD?", ""},
+        {MAJOR(30) | F(1,42) | F(2,36) | 7, GXP_USSE_DECODED, "STL", "8 r7"},
+        {SPECIAL(0,0) | F(1,41) | 19, GXP_USSE_DECODED, "BA", "address=19 savelink"},
+        {SPECIAL(2,0) | F(1,38) | 0xffffe, GXP_USSE_DECODED, "BR", "offset=-2"},
+        {SPECIAL(0,0) | F(2,38), GXP_USSE_DECODED, "RET", ""},
+        {SPECIAL(0,0) | F(5,38), GXP_USSE_DECODED, "NOP", ""},
+        {SPECIAL(2,4) | F(1,30), GXP_USSE_DECODED, "PHAS", "o0, r0"},
+        {SPECIAL(2,1) | 1, GXP_USSE_DECODED, "SMLSI", "src2=+1"},
+        {SPECIAL(3,1) | F(7,36), GXP_USSE_DECODED, "SMBO", "dst=7"},
+        {SPECIAL(3,2) | F(1,54) | F(2,35) | F(3,22), GXP_USSE_DECODED, "EMIT", "sideband=0x1083"},
+        {SPECIAL(4,2) | F(63,44) | F(31,36) | 0x1fffff, GXP_USSE_DECODED, "LIMM", "r0, #0xffffffff"},
+        {SPECIAL(1,3) | F(0x6f,28), GXP_USSE_DECODED, "KILL", ""},
+        {SPECIAL(3,3) | F(1,37), GXP_USSE_DECODED, "DEPTHF", "two_sided=1"},
+        {SPECIAL(0,3), GXP_USSE_PARTIAL, "PCOEFF", ""},
+        {SPECIAL(0,3) | F(1,47), GXP_USSE_PARTIAL, "PTOFF", ""},
+        /* Independent public vectors from open-shacccg/tests/test_usse.cpp. */
+        {UINT64_C(0x38800422c5000000), GXP_USSE_DECODED, "VMOV", "F16 pa0.xz, sa0.xyzw"},
+        {UINT64_C(0x48880185b007c006), GXP_USSE_DECODED, "VTST", "pa0, sa6 test=eq"},
+        {UINT64_C(0xd08180042020c001), GXP_USSE_DECODED, "I32MAD2", "r1, sa3, r0, #1"},
+        {UINT64_C(0xf804014000000000), GXP_USSE_DECODED, "NOP", "end"},
+        {UINT64_C(0xf9300406f0000408), GXP_USSE_DECODED, "KILL", ""},
+        {UINT64_C(0xf8000040000ffffa), GXP_USSE_DECODED, "BR", "offset=-6"}
+    };
+    uint8_t bytes[8];
+    uint32_t groups = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        encode(bytes, cases[i].word);
+        groups |= UINT32_C(1) << (cases[i].word >> 59);
+        GxpInstruction inst;
+        CHECK(gxp_disasm((GxpBytes){bytes, 8}, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+        if (inst.status != cases[i].status || strcmp(inst.mnemonic, cases[i].name) ||
+            !strstr(inst.operands, cases[i].operand)) {
+            fprintf(stderr, "case %u expected %s %s, got %s %s (%d)\n", (unsigned)i,
+                    cases[i].name, cases[i].operand, inst.mnemonic, inst.operands, inst.status);
+            return 1;
+        }
+    }
+    CHECK(groups == UINT32_MAX);
+    /* Sweep individual bit mutations on both streams, including reserved forms.
+     * This checks safe decoding and formatting independently of GPU legality. */
+    for (unsigned major = 0; major < 32; ++major) {
+        for (unsigned bit = 0; bit < 59; ++bit) {
+            for (unsigned fill = 0; fill < 2; ++fill) {
+                uint64_t payload = fill ? MAJOR(1) - 1 : 0;
+                uint64_t word = MAJOR(major) | (payload ^ F(1, bit));
+                encode(bytes, word);
+                for (unsigned stream = 0; stream < 2; ++stream) {
+                    GxpInstruction inst;
+                    CHECK(gxp_disasm((GxpBytes){bytes, 8}, (GxpStream)stream, 0, &inst) == GXP_SUCCESS);
+                    CHECK(inst.word == word && inst.mnemonic && inst.predicate);
+                    CHECK(strlen(inst.operands) < sizeof inst.operands - 1);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    CHECK(check_formats() == 0);
     uint8_t bytes[17] = {0};
     GxpBytes code = {bytes + 1, 16};
     GxpInstruction inst;
@@ -46,9 +160,58 @@ int main(void) {
     CHECK(!strcmp(inst.mnemonic, "PHAS") && strstr(inst.operands, "addr=0x7"));
     encode(bytes + 1, (28ULL << 59) | 1);
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
-    CHECK(inst.status == GXP_USSE_PARTIAL && !strcmp(inst.mnemonic, "SMP"));
+    CHECK(inst.status == GXP_USSE_DECODED && !strcmp(inst.mnemonic, "SMP"));
+    CHECK(strstr(inst.operands, "1D.sample") && strstr(inst.operands, "lod=implicit"));
+    uint64_t dual = (4ULL << 59) | (5ULL << 44) | (4ULL << 48) |
+                    (4ULL << 38) | (2ULL << 18) | (7ULL << 7) | 3;
+    encode(bytes + 1, dual);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(inst.status == GXP_USSE_DECODED && !strcmp(inst.mnemonic, "VDUAL"));
+    CHECK(!strcmp(inst.operands, "F32 VMOV i0.xyz, r6.xyz || VSSQ r0.x, i0.xyz"));
+    encode(bytes + 1, dual | (1ULL << 42) | (1ULL << 59) | (1ULL << 54));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(!strcmp(inst.operands, "F32 VMOV r0.xy, r6.xyzw || VSSQ i0.xyzw, i0.xyzw"));
+    encode(bytes + 1, (4ULL << 59) | (3ULL << 44) | (1ULL << 18) | (3ULL << 16));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(inst.status == GXP_USSE_PARTIAL);
+
+    uint64_t bw = (10ULL << 59) | (1ULL << 48) | (2ULL << 28) | (1ULL << 35);
+    encode(bytes + 1, bw | (31ULL << 38) | 3);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(!strcmp(inst.mnemonic, "OR") && !strcmp(inst.operands, "U32 r0, r0, #0x80000001 repeat=0"));
+    encode(bytes + 1, bw | (1ULL << 34) | (1ULL << 43) | (16ULL << 38) | (1ULL << 14));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(!strcmp(inst.operands, "U16 r0, r0, #0xff7f repeat=0"));
+    encode(bytes + 1, (13ULL << 59) | (1ULL << 35) | (1ULL << 38) | 4);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(!strcmp(inst.mnemonic, "ASR") && strstr(inst.operands, "rol(r4,1)"));
+
+    GxpRepeatState state = {0};
+    encode(bytes + 1, (0xfa1ULL << 52) | (1ULL << 32) | 0xfe01031b);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(!strcmp(inst.mnemonic, "SMLSI") && strstr(inst.operands, "dst=-2"));
+    CHECK(strstr(inst.operands, "src2=[3,2,1,0]"));
+    CHECK(!gxp_update_repeats(&state, &inst));
+    encode(bytes + 1, bw | (15ULL << 44));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_update_repeats(&state, &inst) == 16);
+    CHECK(state.offsets[1][0] == -2 && state.offsets[2][2] == 6);
+    CHECK(state.offsets[0][3] == 3 && state.offsets[3][3] == 0);
+    CHECK(state.offsets[15][0] == -30);
+
+    /* Canonical EMIT control word published by open-shacccg. */
+    encode(bytes + 1, UINT64_C(0xfb275000a0200000));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(inst.status == GXP_USSE_DECODED && !strcmp(inst.mnemonic, "EMIT"));
+    bytes[1] ^= 1;
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(inst.status == GXP_USSE_DECODED && strstr(inst.operands, "#1"));
+    bytes[6] |= 2; /* Reserved EMIT bit 41. */
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(inst.status == GXP_USSE_PARTIAL);
     encode(bytes + 1, UINT64_MAX);
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(inst.status == GXP_USSE_UNKNOWN && inst.word == UINT64_MAX);
+    CHECK(!gxp_update_repeats(&state, &inst) && !state.control);
     return 0;
 }

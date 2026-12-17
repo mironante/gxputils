@@ -17,8 +17,12 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 - [x] Implement `disasm` with offsets, raw words, registers, swizzles, masks and predicates for [supported formats](docs/USSE.md).
 - [x] List both streams and report decoded, partial and unknown counts for each.
-- [ ] Resolve dual-issue operands, repeat state, bitwise operations and remaining special instructions.
-- [ ] Cover arithmetic, control flow, texture operations and both instruction streams. Preserve unknown words and diagnose unsupported operations.
+- [x] Decode the sample VDUAL, SMLSI, bitwise and vertex EMIT instructions. Track linear SMLSI offsets per stream.
+- [ ] Verify effective register addresses, repeat swizzles and dual execution against hardware or independent traces.
+- [x] Inventory all 32 major opcode values, including reserved groups, and exercise each in C tests.
+- [x] Add conditional moves, packing, tests, packed and integer arithmetic, texture, memory and control listings. Preserve unknown words.
+- [ ] Complete unresolved RLP, I8MAD2, PCOEFF and PTOFF operand layouts when supported by field descriptions or verified examples. Keep the [coverage table](docs/USSE.md) current.
+- [ ] Verify remaining partial and conflicting encodings before starting SPIR-V translation.
 - [x] Measure instruction coverage for all four local samples using the listing summaries.
 
 ## 0.3 — SPIR-V and GLSL output

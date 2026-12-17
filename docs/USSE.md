@@ -20,14 +20,62 @@ The predicate is evaluated before execution. The destination comes first. Its su
 
 ## Coverage
 
-- **Decoded** means the decoder can display the main operands for the selected format. This includes immediate PHAS, NOP, vector arithmetic, dot products, unconditional moves, and packs from F32.
-- **Partial** marks incomplete operand decoding. Examples include VDUAL, SMLSI, SMBO, BR, SMP, selected bitwise operations, conditional moves and additional pack formats.
+- **Decoded** means the decoder can display the main operands for the selected format. Several mode and selector fields are printed as encoded numbers.
+- **Partial** marks incomplete operand decoding or a field combination with conflicting or missing documentation.
 - **Unknown** keeps the original word and prints `.word`. Unsupported instructions do not stop the listing.
 
-The listing displays encoded repeat counts and modes without applying state changes to later instructions. It omits some scheduling and control flags. Counts measure display coverage only. The decoder does not validate instruction legality, reconstruct control flow or produce reassemblable source.
+The listing omits some scheduling and control flags. Counts measure display coverage only. The decoder does not validate instruction legality, reconstruct control flow or produce reassemblable source.
+
+### Opcode map
+
+The major opcode is bits 63 through 59. The table uses decimal values. Each row has test coverage in [tests/usse.c](../tests/usse.c), including cases expected to remain partial or unknown.
+
+| Major | Instructions | Listing details |
+| --- | --- | --- |
+| 0–2 | VMAD2, V32NMAD, V16NMAD | F32 and F16 multiply-add, multiply, add, fraction, derivatives, min, max and dot |
+| 3 | VMAD3/4, VDP3/4 | Internal sources, swizzles, clip plane, repeat mode |
+| 4–5 | VDUAL | Both operations for supported layouts. Reserved pairings stay partial |
+| 6 | VRCP, VRSQ, VLOG, VEXP | Source component, source and destination formats |
+| 7 | VMOV, VMOVC, VMOVCU8 | Conditional source, comparison and both alternatives. Move selector 3 is reserved |
+| 8 | VPCK | Source and destination types, register pair for F32, encoded component selectors and scale |
+| 9, 15 | VTST, VTSTMSK | ALU operation, sign and zero tests, destination predicate or mask, channel and write enable |
+| 10–13 | AND, OR, XOR, SHL, ROL, SHR, ASR | U16/U32, immediate and register operands |
+| 14 | RLP | Partial. The wiki gives the U32 mnemonic and predicate only |
+| 16–18 | SOP2, SOP3, SOP2M | Separate color and alpha operations, selector and modifier fields, masked destination |
+| 19–21 | I8MAD, I16MAD, I32MAD | Integer multiply-add with format, saturation, source selectors and repeat fields |
+| 22–24, 27 | Reserved | Preserved as raw words |
+| 25 | I8MAD2 | Partial. The wiki identifies U8, saturation and predicate. Vita3K provides no operand layout |
+| 26 | I32MAD2 | Signedness, source negation, SN selector and repeat count |
+| 28 | SMP | 1D, 2D and cube coordinates, sampler, LOD mode, conversion, gather and info modes |
+| 29–30 | LDA, LDL, LDT, STA, STL, STT | Width, operands, address mode, fetch count and cache fields |
+| 31 | PHAS, NOP, BA, BR, RET, EMIT, SMLSI, SMBO, KILL, LIMM, DEPTHF, PCOEFF, PTOFF | PCOEFF and PTOFF are partial. Unrecognized special words retain SPEC selectors |
+
+### Reading the reference differences
+
+The [SGX543 wiki](https://wiki.henkaku.xyz/vita/SGX543) describes groups 9 and 15 as illegal. [Vita3K's comparison decoder](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/branch_cond.cpp) implements those groups and [open-shacccg's public test vectors](https://github.com/frangarcj/open-shacccg/blob/main/tests/test_usse.cpp) include VTST words. This decoder uses the more specific layouts. Unknown ALU selectors retain their group and operation numbers.
+
+The disassembler uses instruction names from the encoding where a tool might print a simplified operation. For example, a pack with identical types still prints VPCK. A relative BR uses a signed 20-bit instruction offset from the current instruction. The absolute form BA displays the unsigned address. A link save is shown as `savelink`.
+
+For texture and memory operations the printed registers describe encoded slots. A shader's external sampler metadata and execution state determine how these operands are used. For SOP instructions the modifier fields follow the encoded selector order. A numeric selector is not a reconstructed blend expression.
+
+## Dual issue, bitwise operations and repeats
+
+VDUAL prints two operations separated by `||`. Both share the encoded source slots. Read both sets of operands before considering either destination written. A dual word counts once.
+
+The bitwise family includes AND, OR, XOR, SHL, ROL, SHR and ASR. Immediate values include the encoded rotation and inversion. For register sources, `~rol(r4,1)` means rotate r4 left by one bit, then invert.
+
+SMLSI sets four address controls in destination, source 0, source 1 and source 2 order. Each control is a signed step or a four-entry swizzle. After SMLSI, compatible repeated instructions show one row of slot offsets per iteration, including the initial operation. For example, `repeat=1` gives two rows. The listing cycles swizzle entries after four iterations, an assumption still to verify on hardware. Offsets precede bank scaling and include unused slots. They are not final register numbers.
 
 ## Library API
 
 Call `gxp_disasm(program.primary, GXP_PRIMARY, index, &instruction)` or use `program.secondary` with `GXP_SECONDARY`. Each index selects eight bytes. A successful call returns a word even when its status is `GXP_USSE_UNKNOWN`. Check the return value before using the result.
 
-Field and register references include Vita3K's [instruction layouts](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_translator_entry.cpp), [register decoding](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_decode_helpers.cpp) and [vector operations](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/alu.cpp).
+For the optional repeat annotations, zero-initialize a separate `GxpRepeatState` for each stream and call `gxp_update_repeats` on every decoded word in order. Use only the returned number of rows. Branches, unknown words and SMBO invalidate the tracked SMLSI state.
+
+## References
+
+- The Vita Development Wiki's [SGX543 instruction tables](https://wiki.henkaku.xyz/vita/SGX543) describe predicates, register encodings and dual-operation swizzles.
+- Vita3K documents [instruction layouts](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_translator_entry.cpp), [register decoding](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_decode_helpers.cpp), [dual operations](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/alu.cpp), [bitwise operations](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/ialu.cpp) and [SMLSI](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/special.cpp).
+- [psp2spvc's instruction encoder](https://github.com/1whatleytay/psp2spvc/blob/master/src/gxp/src/instructions.cpp) supplies the EMIT register, target, task, sideband and partition fields.
+- [open-shacccg](https://github.com/frangarcj/open-shacccg/blob/main/src/usse/usse.cpp) provides control classification and comparison encodings.
+- Vita3K also describes [texture sampling](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/texture.cpp), [moves, packing and memory](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/data.cpp) and [branch offsets](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_program_analyzer.cpp).

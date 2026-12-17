@@ -80,6 +80,14 @@ int main(int argc, char** argv) {
         CHECK(p.parameter_count == s.count);
         CHECK(p.primary.size == s.primary * 8);
         CHECK(p.secondary.size == s.secondary * 8);
+        for (auto stream : {GXP_PRIMARY, GXP_SECONDARY}) {
+            auto code = stream == GXP_PRIMARY ? p.primary : p.secondary;
+            for (std::size_t i = 0; i < code.size / 8; ++i) {
+                GxpInstruction inst{};
+                CHECK(gxp_disasm(code, stream, i, &inst) == GXP_SUCCESS);
+                CHECK(inst.status == GXP_USSE_DECODED);
+            }
+        }
         CHECK(gxp_get_parameter(&p, 0, &param) == GXP_SUCCESS);
         CHECK(param.category == s.first);
         CHECK(std::string_view(param.name) == s.name);

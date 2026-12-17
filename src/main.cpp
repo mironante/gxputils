@@ -44,6 +44,7 @@ void disasm(const GxpProgram& program, GxpStream stream) {
     const auto start = code.data - program.bytes.data;
     std::cout << (primary ? "Primary" : "Secondary") << " (" << code.size / 8 << ")\n";
     std::size_t partial = 0, unknown = 0;
+    GxpRepeatState state{};
     for (std::size_t i = 0; i < code.size / 8; ++i) {
         GxpInstruction inst{};
         if (gxp_disasm(code, stream, i, &inst) != GXP_SUCCESS) return;
@@ -52,6 +53,12 @@ void disasm(const GxpProgram& program, GxpStream stream) {
         if (*inst.predicate) std::cout << '(' << inst.predicate << ") ";
         std::cout << inst.mnemonic;
         if (*inst.operands) std::cout << ' ' << inst.operands;
+        const auto iterations = gxp_update_repeats(&state, &inst);
+        if (iterations) std::cout << " slots(dst,src0,src1,src2)=";
+        for (unsigned j = 0; j < iterations; ++j) {
+            const auto& row = state.offsets[j];
+            std::cout << '[' << row[0] << ',' << row[1] << ',' << row[2] << ',' << row[3] << ']';
+        }
         if (inst.status == GXP_USSE_PARTIAL) {
             ++partial;
             std::cout << " ; partial";

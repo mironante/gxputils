@@ -75,6 +75,15 @@ typedef struct {
  * The result does not borrow storage from the input. */
 GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstruction *out);
 
+/* Zero-initialize once per stream and feed instructions in linear order.
+ * Returns the number of valid iteration rows (zero for non-repeating words).
+ * Columns are raw slot offsets for dst, src0, src1 and src2 before bank scaling. */
+typedef struct {
+    uint64_t control;
+    int16_t offsets[16][4];
+} GxpRepeatState;
+unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruction);
+
 #ifdef __cplusplus
 }
 #endif
