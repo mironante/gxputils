@@ -38,6 +38,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Reconstruct scalar expressions for supported straight-line operations through register reuse, secondary setup, repeats and dual issue. Expose outputs through `values` and `gxp_reconstruct`.
 - [x] Check the clear-color, position and texture-query expression structure against local shader pairs.
 - [x] Simplify straight-line expressions with `gxp_simplify_values` and display typed vectors, swizzles, dot products and unresolved lanes with `pseudocode`.
+- [x] Eliminate common scalar subexpressions, inline short single-use temporaries and recover matrix-vector and square matrix products from F32 dots.
 - [ ] Resolve memory-only uniforms, packed varyings and texture-buffer layouts before assigning backend bindings.
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
 - [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.

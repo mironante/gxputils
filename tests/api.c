@@ -153,6 +153,39 @@ static int check_bindings(void) {
     return 0;
 }
 
+static int test_common_values(void) {
+    GxpValue v[12] = {0};
+    uint32_t scratch[12];
+    size_t n = 12;
+    for (unsigned i = 0; i < n; ++i) v[i].format = GXP_FMT_F32;
+    v[0].kind = GXP_VALUE_INPUT;
+    v[1].kind = GXP_VALUE_CONSTANT;
+    v[1].constant = 2;
+    v[2] = v[1];
+    for (unsigned i = 3; i <= 6; ++i) {
+        v[i].kind = GXP_VALUE_OPERATION;
+        v[i].opcode = GXP_OP_VMUL;
+        v[i].argument_count = 2;
+        v[i].arguments[0] = 1;
+        v[i].arguments[1] = i == 3 ? 2 : 3;
+        v[i].instruction = i;
+    }
+    v[5].format = GXP_FMT_F16;
+    v[6].arguments[0] = 3;
+    v[6].arguments[1] = 1;
+    for (unsigned i = 7; i <= 10; ++i) {
+        v[i].kind = GXP_VALUE_OUTPUT;
+        v[i].argument_count = 1;
+        v[i].arguments[0] = i - 3;
+    }
+    v[11].kind = GXP_VALUE_GAP;
+    CHECK(gxp_simplify_values(v, &n, scratch, 12) == GXP_SUCCESS && n == 10);
+    CHECK(v[2].instruction == 3 && v[3].format == GXP_FMT_F16);
+    CHECK(v[5].arguments[0] == 3 && v[6].arguments[0] == 3);
+    CHECK(v[7].arguments[0] == 4 && v[8].arguments[0] == 5 && v[9].kind == GXP_VALUE_GAP);
+    return 0;
+}
+
 static int test_simplify(void) {
     GxpValue v[13] = {0};
     uint32_t scratch[13];
@@ -211,6 +244,7 @@ static int test_simplify(void) {
 }
 
 int main(void) {
+    CHECK(test_common_values() == 0);
     CHECK(test_simplify() == 0);
     CHECK(!check_values());
     CHECK(!check_bindings());

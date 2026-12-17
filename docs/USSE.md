@@ -125,6 +125,14 @@ The display rules remove same-format multiplication by one and addition of zero,
 
 `gxputils pseudocode FILE.gxp` groups adjacent independent lanes from the same instruction, renders dot operands as vectors and labels texture queries by sampler when available. Temporary names are generated. The listing preserves gaps even if the output no longer uses the affected register. An unresolved output component appears as `?`. An empty output list means the reader found no reflected outputs.
 
+### Common expressions and matrix products
+
+The C simplifier also reuses constants with identical stored bytes and pure scalar expressions with the same kind, format, opcode and ordered argument IDs. It keeps the first matching definition, including its instruction location. The lookup uses at most 32 probes per record. Collisions can limit reuse but every match is checked. Outputs and gaps remain distinct. Use the raw graph to trace individual instructions.
+
+The desktop formatter recognizes F32 dot products of width three or four. It treats consecutive elements of one reflected uniform array as rows only when their components appear in order. A shared vector and three or four consecutive rows starting at zero form a matrix-vector multiply. A leading submatrix is shown with its dimensions, for example `float3x4(transform)`. A square matrix product requires every row-column pair of two compatible arrays. The dots can appear out of order. A later multiply can use the computed rows directly. Unmatched dots remain explicit. These patterns do not recover source type declarations, general inverses or matrix arithmetic lowered to arbitrary multiply-add sequences.
+
+The listing inlines single-use F32 scalars up to 48 characters, preserving grouping with parentheses. A vector conversion or matrix-vector result can feed an output directly when all lanes have that single use in order. Shared results, longer expressions and half arithmetic retain typed temporaries.
+
 ## Control-flow analysis
 
 Run `gxputils cfg shader.gxp` or call `gxp_control_flow` separately for each stream. Provide an array of `code.size / 8` basic blocks as scratch and result storage. The first `count` entries describe the blocks in program order. The library uses no heap allocation or recursive traversal.

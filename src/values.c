@@ -328,6 +328,38 @@ static uint32_t simplify(GxpValue *values, GxpValue *v) {
     return 0;
 }
 
+/* Intern pure scalar expressions by ordered operands. The hash only selects
+ * candidates. Bound probing even for adversarial graphs or a full table. */
+static uint32_t common_value(const GxpValue *values, uint32_t id, uint32_t *table, size_t n) {
+    const GxpValue *v = &values[id - 1];
+    if (v->kind != GXP_VALUE_OPERATION && v->kind != GXP_VALUE_CONSTANT &&
+        v->kind != GXP_VALUE_NEGATE && v->kind != GXP_VALUE_ABS) return 0;
+    uint32_t hash = (uint32_t)v->kind * 257u + (uint32_t)v->format * 17u + (uint32_t)v->opcode;
+    if (v->kind == GXP_VALUE_CONSTANT) {
+        const unsigned char *bytes = (const unsigned char *)&v->constant;
+        for (size_t i = 0; i < sizeof v->constant; ++i) hash = hash * 16777619u ^ bytes[i];
+    }
+    for (unsigned i = 0; i < v->argument_count; ++i) {
+        if (!v->arguments[i]) return 0;
+        hash = hash * 16777619u ^ v->arguments[i];
+    }
+    size_t slot = hash % n;
+    for (unsigned probe = 0; probe < 32; ++probe) {
+        if (!table[slot]) {
+            table[slot] = id;
+            return 0;
+        }
+        const GxpValue *a = &values[table[slot] - 1];
+        if (a->kind == v->kind && a->format == v->format && a->opcode == v->opcode &&
+            a->argument_count == v->argument_count &&
+            !memcmp(a->arguments, v->arguments, v->argument_count * sizeof(uint32_t)) &&
+            (v->kind != GXP_VALUE_CONSTANT || !memcmp(&a->constant, &v->constant, sizeof v->constant)))
+            return table[slot];
+        if (++slot == n) slot = 0;
+    }
+    return 0;
+}
+
 GxpResult gxp_simplify_values(GxpValue *values, size_t *count, uint32_t *scratch,
                              size_t capacity) {
     if (!count || (*count && (!values || !scratch))) return GXP_INVALID_ARGUMENT;
@@ -340,14 +372,24 @@ GxpResult gxp_simplify_values(GxpValue *values, size_t *count, uint32_t *scratch
         for (unsigned j = 0; j < values[i].argument_count; ++j)
             if (values[i].arguments[j] > i) return GXP_INVALID_ARGUMENT;
     }
+    if (n) memset(scratch, 0, n * sizeof *scratch);
     for (size_t i = 0; i < n; ++i) {
         GxpValue *v = &values[i];
-        for (unsigned j = 0; j < v->argument_count; ++j)
-            if (v->arguments[j]) v->arguments[j] = scratch[v->arguments[j] - 1];
+        for (unsigned j = 0; j < v->argument_count; ++j) {
+            if (!v->arguments[j]) continue;
+            const GxpValue *a = &values[v->arguments[j] - 1];
+            if (a->argument_count == UINT8_MAX) v->arguments[j] = a->arguments[0];
+        }
         uint32_t replacement = simplify(values, v);
-        scratch[i] = replacement ? replacement : (uint32_t)i + 1;
+        if (!replacement) replacement = common_value(values, (uint32_t)i + 1, scratch, n);
+        if (replacement) {
+            /* This unreachable record now forwards directly to a canonical ID.
+             * It cannot be an output or gap and is discarded during compaction. */
+            v->argument_count = UINT8_MAX;
+            v->arguments[0] = replacement;
+        }
     }
-    /* Reuse the redirect table first for liveness, then for compact IDs. */
+    /* Reuse the hash table first for liveness, then for compact IDs. */
     if (n) memset(scratch, 0, n * sizeof *scratch);
     for (size_t i = n; i > 0; --i) {
         const GxpValue *v = &values[i - 1];

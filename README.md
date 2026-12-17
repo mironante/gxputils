@@ -75,12 +75,20 @@ Run `build/Windows/Release/gxputils.exe pseudocode build/Windows/values.gxp` aft
 
 ```text
 fragment {
-    half4 v1 = half4(testTint);
-    out.COLOR0 = v1;
+    out.COLOR0 = half4(testTint);
 }
 ```
 
 The listing groups lanes, shows swizzles and dot products, and keeps precision conversions visible. A `?` marks an unresolved component. Use `values` to inspect the original scalar graph and `cfg` to investigate branches. This is [symbolic pseudocode](docs/USSE.md#expression-simplification), unsuitable for compiling as Cg or GLSL.
+
+For vertex shaders, the formatter can recover matrix products from groups of dot products, even when their instructions are interleaved. For example, a position transform can read as follows.
+
+```text
+float4x4 m1 = mul(projection, view);
+out.POSITION = mul(m1, position);
+```
+
+The simplifier reuses identical calculations. The formatter inlines short single-use expressions and retains temporaries for shared results. Matrix dimensions describe the observed calculations. The original declaration can differ.
 
 ## Embed libgxp
 

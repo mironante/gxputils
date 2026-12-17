@@ -43,6 +43,10 @@ if(GXP_BUILD_TESTS)
     add_executable(gxp_usse_tests tests/usse.c)
     target_link_libraries(gxp_usse_tests PRIVATE gxp::core)
     add_test(NAME usse COMMAND gxp_usse_tests)
+    add_executable(gxp_listing_tests tests/listing.cpp src/pseudocode.cpp)
+    target_include_directories(gxp_listing_tests PRIVATE src)
+    target_link_libraries(gxp_listing_tests PRIVATE gxp::core)
+    add_test(NAME listing COMMAND gxp_listing_tests)
     add_executable(gxp_flow_tests tests/flow.c)
     target_link_libraries(gxp_flow_tests PRIVATE gxp::core)
     add_test(NAME flow COMMAND gxp_flow_tests)
@@ -62,7 +66,7 @@ if(GXP_BUILD_TESTS)
         add_test(NAME values COMMAND gxputils values values.gxp)
         add_test(NAME pseudocode COMMAND gxputils pseudocode values.gxp)
         set_tests_properties(pseudocode PROPERTIES FIXTURES_REQUIRED synthetic_gxp
-                             PASS_REGULAR_EXPRESSION "half4[(]testTint[)].*out.COLOR0 = "
+                             PASS_REGULAR_EXPRESSION "out.COLOR0 = half4[(]testTint[)]"
                              FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
         add_test(NAME pseudocode_gap COMMAND gxputils pseudocode flow.gxp)
         set_tests_properties(pseudocode_gap PROPERTIES FIXTURES_REQUIRED synthetic_gxp
