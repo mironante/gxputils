@@ -55,7 +55,9 @@ The compiler uses the upstream command-line defaults for optimization level 3, f
 
 ## Extended lowering
 
-The compiler preset inserts two hooks into build-directory copies of the pinned frontend and backend. The checkout stays unchanged. The frontend preserves explicit `TEXUNIT` numbers and turns same-row matrix swizzles such as `m._23_21_24` into a row lookup and a vector swizzle. This keeps integer selectors out of floating-point SPIR-V constructors. SPIRV-Tools validation stays enabled.
+The compiler preset inserts hooks into build-directory copies of the pinned frontend, SPIRV-Cross adapter and backend. The checkout stays unchanged. The frontend preserves explicit `TEXUNIT` numbers and turns same-row matrix swizzles such as `m._23_21_24` into a row lookup and a vector swizzle. This keeps integer selectors out of floating-point SPIR-V constructors. SPIRV-Tools validation stays enabled.
+
+The [Vita triangle](../examples/vita/triangle/) exercises a second color varying. The upstream location-based profile can encode fragment `COLOR1` as `TEXCOORD1`. The adapter sends that case to semantic-aware lowering. The host test checks both stage interfaces and evaluates the triangle and background colors.
 
 When the upstream SPIRV-Cross path cannot compile a shader, the extension handles a straight-line F32 subset. It tracks scalar lanes through composite construction, constant extraction, shuffles, transposes, matrix products, determinants, dot products, normalize, reflect and pow. It emits USSE through the upstream encoders and GXP 1.5 writer.
 

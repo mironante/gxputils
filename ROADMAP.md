@@ -70,7 +70,9 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 - [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
-- [ ] Build a VitaSDK VPK in WSL. Render both desktop-compiled pairs, toggle paths and verify pixels on hardware.
+- [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.
+- [ ] Verify the cyan triangle and eight pixel probes on a physical Vita.
+- [ ] Compile the matching GLSL pair, toggle paths and compare rendered pixels on hardware.
 - [ ] Add separate runtime GLSL and Cg compilation examples with source, build instructions, logs, cache invalidation and memory measurements. Keep heavy dependencies optional.
 - [ ] Record hardware and emulator results separately from cross-build results.
 

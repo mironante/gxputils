@@ -59,7 +59,25 @@ def evaluate(program, attributes, uniforms):
     return [regs["o", i] for i in range(sum(bank == "o" for bank, _ in regs))]
 
 
+def check_vita_triangle(directory):
+    source = Path(__file__).resolve().parents[1] / "examples/vita/triangle"
+    vertex = compile_shader((source / "triangle_v.cg").read_text(), "vertex", directory, "triangle_v")
+    fragment = compile_shader((source / "triangle_f.cg").read_text(), "fragment", directory, "triangle_f")
+    for i in range(2):
+        assert f"output COLOR{i} -> o{4+i*4}..o{7+i*4}" in vertex[0]
+        assert f"input COLOR{i} -> pa{i*4}..pa{3+i*4}" in fragment[0]
+    assert "uniform tint buffer=14 offset=0 -> sa0..sa3" in fragment[0]
+    for shade, bias, expected in (
+        ([0, 0, 0, 1], [0, 0, 0, 0], [0, 0, 0, 1]),
+        ([0, 1, 1, 1], [0, 0.25, 0, 0], [0, 0.75, 1, 1]),
+    ):
+        result = evaluate(vertex, [-0.75, 0.75, 0, 0] + shade + bias, [])
+        assert result == [-0.75, 0.75, 0.5, 1] + shade + bias, result
+        assert evaluate(fragment, result[4:], [1, 0.5, 1, 1]) == expected
+
+
 def main(directory):
+    check_vita_triangle(directory)
     vertex = compile_shader("""
 uniform float4x4 basis;
 struct Result { float2 uv : TEXCOORD1; float4 pos : POSITION; float3 color : COLOR0; };
