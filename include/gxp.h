@@ -81,8 +81,19 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
 typedef struct {
     uint64_t control;
     int16_t offsets[16][4];
+    uint8_t invalidated;
 } GxpRepeatState;
 unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruction);
+
+/* Register annotations for a repeated instruction after gxp_update_repeats.
+ * Empty slots are unused or immediate. '?' means unresolved. Returns the
+ * iteration count, or zero for unsupported or non-repeating instructions. */
+typedef struct {
+    char dst[16], src0[16], src1[16], src2[16];
+    const char *mask; /* Static destination mask, empty for scalar operations. */
+} GxpRepeatRow;
+unsigned gxp_repeat_registers(const GxpRepeatState *state, const GxpInstruction *instruction,
+                              GxpStream stream, GxpRepeatRow rows[16]);
 
 #ifdef __cplusplus
 }

@@ -70,7 +70,13 @@ SMLSI sets four address controls in destination, source 0, source 1 and source 2
 
 Call `gxp_disasm(program.primary, GXP_PRIMARY, index, &instruction)` or use `program.secondary` with `GXP_SECONDARY`. Each index selects eight bytes. A successful call returns a word even when its status is `GXP_USSE_UNKNOWN`. Check the return value before using the result.
 
-For the optional repeat annotations, zero-initialize a separate `GxpRepeatState` for each stream and call `gxp_update_repeats` on every decoded word in order. Use only the returned number of rows. Branches, unknown words and SMBO invalidate the tracked SMLSI state.
+For the optional repeat annotations, zero-initialize a separate `GxpRepeatState` for each stream and call `gxp_update_repeats` on every decoded word in order. Use only the returned number of rows. Branches, returns, unknown words and SMBO invalidate the tracked SMLSI state.
+
+Call `gxp_repeat_registers` after each update with a buffer of 16 `GxpRepeatRow` entries, even when the update returned zero. This function has its own row count and supports the default unit stride before SMLSI. The CLI exposes these rows with `disasm FILE.gxp --expand-repeats`. Unused slots and immediates are omitted. The original word still supplies the predicate, modifiers and source swizzles.
+
+The estimates follow Vita3K's [repeat rules](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/include/shader/usse_translator.h#L126), [vector arithmetic](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/alu.cpp#L336) and [move and pack multipliers](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/data.cpp#L430). VDP rotates the write mask on a fixed destination. VMAD3/4 and VDP modes 0, 1 and 2 advance external registers, internal registers or both. Mode 3 uses slot controls. Floating-point moves and floating-point pack sources scale external steps by two. Bitwise steps use single words.
+
+Register estimates use `?` for invalidated slot controls, out-of-range indices and swizzled iterations beyond the four encoded selectors. Indexed operands still need runtime index values. The listing follows file order and does not resolve control-flow joins or simulate execution. Hardware verification remains open.
 
 ## References
 

@@ -32,11 +32,14 @@ Put the executable directory on your PATH and replace `shader.gxp` with your own
 gxputils info shader.gxp
 gxputils validate shader.gxp
 gxputils disasm shader.gxp
+gxputils disasm shader.gxp --expand-repeats
 ```
 
 `info` lists the shader stage, instruction counts and parameters. A matrix can appear as `float4[4]` and a padded attribute can have more components than its source declaration.
 
 `disasm` prints file offsets, raw 64-bit words and assembly for each nonempty instruction stream. It counts partial and unknown words separately. Redirect stdout to save a listing with `gxputils disasm shader.gxp > shader.asm`. See [USSE coverage](docs/USSE.md) for limitations.
+
+Use `--expand-repeats` to see estimated registers and destination masks for each iteration of supported vector, move, pack and bitwise instructions. A `?` marks an unresolved register.
 
 `validate` checks the signature, version, declared length, parameter table, names and instruction ranges. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 

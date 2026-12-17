@@ -9,6 +9,7 @@
 
 namespace {
 constexpr auto usage = "Usage: gxputils info|validate|disasm FILE.gxp\n"
+                       "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
 
 void info(const GxpProgram& program) {
@@ -37,7 +38,7 @@ void info(const GxpProgram& program) {
     }
 }
 
-void disasm(const GxpProgram& program, GxpStream stream) {
+void disasm(const GxpProgram& program, GxpStream stream, bool expand) {
     const bool primary = stream == GXP_PRIMARY;
     const auto code = primary ? program.primary : program.secondary;
     if (!code.size) return;
@@ -67,6 +68,20 @@ void disasm(const GxpProgram& program, GxpStream stream) {
             std::cout << " ; unknown";
         }
         std::cout << '\n';
+        if (expand) {
+            GxpRepeatRow rows[16];
+            const auto count = gxp_repeat_registers(&state, &inst, stream, rows);
+            if (!count && iterations) std::cout << "    register expansion unavailable\n";
+            for (unsigned j = 0; j < count; ++j) {
+                const auto& row = rows[j];
+                std::cout << "    [" << j << "] dst=" << row.dst;
+                if (*row.mask) std::cout << '.' << row.mask;
+                if (*row.src0) std::cout << " src0=" << row.src0;
+                if (*row.src1) std::cout << " src1=" << row.src1;
+                if (*row.src2) std::cout << " src2=" << row.src2;
+                std::cout << '\n';
+            }
+        }
     }
     std::cout << "Decoded " << code.size / 8 - partial - unknown << ", partial " << partial
               << ", unknown " << unknown << '\n';
@@ -83,7 +98,8 @@ int main(int argc, char** argv) {
         std::cout << "gxputils " GXP_VERSION "\n";
         return 0;
     }
-    if (argc != 3 || (command != "info" && command != "validate" && command != "disasm")) {
+    const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
+    if ((argc != 3 && !expand) || (command != "info" && command != "validate" && command != "disasm")) {
         std::cerr << usage;
         return 2;
     }
@@ -105,8 +121,8 @@ int main(int argc, char** argv) {
     }
     if (command == "info") info(program);
     else if (command == "disasm") {
-        disasm(program, GXP_PRIMARY);
-        disasm(program, GXP_SECONDARY);
+        disasm(program, GXP_PRIMARY, expand);
+        disasm(program, GXP_SECONDARY, expand);
     }
     else std::cout << "GXP structure OK\n";
 }

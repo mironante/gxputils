@@ -198,6 +198,45 @@ int main(void) {
     CHECK(state.offsets[1][0] == -2 && state.offsets[2][2] == 6);
     CHECK(state.offsets[0][3] == 3 && state.offsets[3][3] == 0);
     CHECK(state.offsets[15][0] == -30);
+    GxpRepeatRow rows[16];
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 16);
+    CHECK(!strcmp(rows[1].dst, "?") && !strcmp(rows[1].src1, "r3") && !*rows[1].src2);
+    encode(bytes + 1, MAJOR(10) | F(4,44));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 5);
+    CHECK(!strcmp(rows[0].src2, "r3") && !strcmp(rows[4].src2, "?"));
+
+    encode(bytes + 1, MAJOR(7) | F(5,40) | F(1,44) | F(4,18) | F(1,6));
+    CHECK(gxp_disasm(code, GXP_SECONDARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_SECONDARY, rows) == 2);
+    CHECK(!strcmp(rows[1].dst, "sa4") && !strcmp(rows[1].src1, "sa8"));
+    encode(bytes + 1, MAJOR(8) | F(6,41) | F(1,44) | F(126,21) | F(2,8));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 2);
+    CHECK(!strcmp(rows[1].dst, "i0") && !strcmp(rows[1].src1, "r10"));
+    CHECK(!strcmp(rows[0].src2, "r6") && !strcmp(rows[1].src2, "r4"));
+
+    GxpInstruction ret;
+    encode(bytes + 1, SPECIAL(0,0) | F(2,38));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &ret) == GXP_SUCCESS);
+    CHECK(!gxp_update_repeats(&state, &ret) && state.invalidated);
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 2);
+    CHECK(!strcmp(rows[1].dst, "?"));
+    state = (GxpRepeatState){0};
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 2);
+    CHECK(!strcmp(rows[1].dst, "i3") && !strcmp(rows[1].src1, "r6"));
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        encode(bytes + 1, MAJOR(3) | F(3,44) | F(8,39) | F(mode,47));
+        CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+        CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 4);
+        CHECK(!strcmp(rows[3].dst, "r0") && !strcmp(rows[1].mask, "x"));
+        CHECK(!strcmp(rows[3].src1, mode == 3 ? "r6" : mode == 1 ? "r0" : "r12"));
+        CHECK(!strcmp(rows[3].src2, mode == 1 || mode == 2 ? "i3" : "i0"));
+    }
+    encode(bytes + 1, MAJOR(3) | F(1,53) | F(1,44) | F(3,47));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 2);
+    CHECK(!strcmp(rows[1].dst, "r4") && !strcmp(rows[1].src0, "i0"));
 
     /* Canonical EMIT control word published by open-shacccg. */
     encode(bytes + 1, UINT64_C(0xfb275000a0200000));

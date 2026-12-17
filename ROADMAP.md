@@ -18,6 +18,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Implement `disasm` with offsets, raw words, registers, swizzles, masks and predicates for [supported formats](docs/USSE.md).
 - [x] List both streams and report decoded, partial and unknown counts for each.
 - [x] Decode the sample VDUAL, SMLSI, bitwise and vertex EMIT instructions. Track linear SMLSI offsets per stream.
+- [x] Show per-iteration register estimates for VDP, VMAD3/4, VMOV, VPCK and bitwise operations with `disasm --expand-repeats`. Test the C API and CLI with synthetic inputs.
 - [ ] Verify effective register addresses, repeat swizzles and dual execution against hardware or independent traces.
 - [x] Inventory all 32 major opcode values, including reserved groups, and exercise each in C tests.
 - [x] Add conditional moves, packing, tests, packed and integer arithmetic, texture, memory and control listings. Preserve unknown words.

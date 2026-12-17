@@ -42,25 +42,40 @@ static void swizzle(char dst[5], unsigned value) {
 
 /* The high temporary registers alias internal registers. Special and immediate
  * sources keep their encoded numbers even in double-register instructions. */
-static void reg(char dst[16], GxpStream stream, int dest, unsigned bank,
-                unsigned number, unsigned width, int paired) {
+static void register_at(char dst[16], GxpStream stream, int dest, unsigned bank,
+                        unsigned number, unsigned width, int paired, int external, int internal) {
     static const char *const writes[] = {"r", "o", "pa", "idx1:", "sa", "special", "index", "idx2:"};
     static const char *const reads[] = {"r", "o", "pa", "sa", "idx1:", "special", "#", "idx2:"};
     const char *prefix = dest ? writes[bank] : reads[bank];
+    unsigned maximum = 127;
+    int offset = external;
     if (bank == 5) {
         prefix = (number & 64) ? "global" : "c";
         number &= 63;
+        maximum = 63;
+        offset = internal;
     } else if (dest || bank != 6) {
         unsigned limit = (1u << width) - (paired ? 8 : 4);
         if (paired) number *= 2;
         if (bank == 0 && number >= limit) {
             prefix = "i";
             number = (number - limit) >> paired;
+            maximum = 3;
+            offset = internal;
         } else if (stream == GXP_SECONDARY) {
             prefix = "sa";
         }
     }
-    snprintf(dst, 16, "%s%u", prefix, number);
+    int index = (int)number + offset;
+    if (offset && (index < 0 || (unsigned)index > maximum))
+        snprintf(dst, 16, "?");
+    else
+        snprintf(dst, 16, "%s%u", prefix, (unsigned)index);
+}
+
+static void reg(char dst[16], GxpStream stream, int dest, unsigned bank,
+                unsigned number, unsigned width, int paired) {
+    register_at(dst, stream, dest, bank, number, width, paired, 0, 0);
 }
 
 #define FIELD(low, width) bits(w, low, width)
@@ -187,13 +202,15 @@ unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruc
     unsigned op = FIELD(59, 5);
     if (op == 31 && FIELD(52, 2) == 1 && FIELD(56, 3) == 2) {
         state->control = w;
+        state->invalidated = 0;
         return 0;
     }
     if (instruction->status == GXP_USSE_UNKNOWN ||
-        (op == 31 && ((FIELD(52, 3) == 0 && FIELD(39, 2) == 0) ||
+        (op == 31 && ((FIELD(52, 3) == 0 && FIELD(38, 3) <= 2) ||
                       (FIELD(52, 2) == 1 && FIELD(56, 3) == 3)))) {
         /* A branch or unsupported addressing change breaks linear tracking. */
         state->control = 0;
+        state->invalidated = 1;
         return 0;
     }
     if (!state->control) return 0;
@@ -208,6 +225,90 @@ unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruc
     for (unsigned i = 0; i <= repeats; ++i)
         for (unsigned slot = 0; slot < 4; ++slot)
             state->offsets[i][slot] = (int16_t)slot_offset(state->control, slot, i);
+    return repeats + 1;
+}
+
+/* Fixed vector modes advance external vectors by four words, internal
+ * registers by one. In SMLSI mode only ordinary banks use the multiplier. */
+static void trace_reg(char dst[16], const GxpRepeatState *state, GxpStream stream,
+                      unsigned slot, unsigned bank, unsigned number, int paired,
+                      unsigned mode, unsigned i, int scale) {
+    if (slot && bank == 6) return;
+    int external = mode == 0 || mode == 2 ? (int)i * 4 : 0;
+    int internal = mode == 1 || mode == 2 ? (int)i : 0;
+    if (mode == 3) {
+        if (state->invalidated || (i >= 4 && bits(state->control, 35 - slot, 1))) {
+            snprintf(dst, 16, "?");
+            return;
+        }
+        internal = state->control ? slot_offset(state->control, slot, i) : (int)i;
+        external = internal * scale;
+    }
+    register_at(dst, stream, !slot, bank, number, paired < 0 ? 6 : 7, paired > 0, external, internal);
+}
+
+static void trace_gpi(char dst[16], unsigned index) {
+    if (index > 3) snprintf(dst, 16, "?");
+    else snprintf(dst, 16, "i%u", index);
+}
+
+unsigned gxp_repeat_registers(const GxpRepeatState *state, const GxpInstruction *instruction,
+                              GxpStream stream, GxpRepeatRow rows[16]) {
+    if (!state || !instruction || !rows || instruction->status != GXP_USSE_DECODED ||
+        (stream != GXP_PRIMARY && stream != GXP_SECONDARY)) return 0;
+    uint64_t w = instruction->word;
+    unsigned op = FIELD(59, 5);
+    if (op != 3 && op != 7 && op != 8 && (op < 10 || op > 13)) return 0;
+    unsigned repeats = FIELD(44, op == 3 || op == 7 ? 2 : 4);
+    if (!repeats) return 0;
+    unsigned db = FIELD(32, 2) + 4 * FLAG(51);
+    unsigned a = FIELD(30, 2) + 4 * FLAG(49);
+    unsigned b = FIELD(28, 2) + 4 * FLAG(48);
+    for (unsigned i = 0; i <= repeats; ++i) {
+        GxpRepeatRow *row = &rows[i];
+        *row = (GxpRepeatRow){.mask = ""};
+        if (op == 3) {
+            unsigned mode = FIELD(47, 2), mask = FIELD(39, 4);
+            unsigned step = mode == 1 || mode == 2 ? i : 0;
+            trace_reg(row->src1, state, stream, 2, a, FIELD(0, 6), 1, mode, i, 2);
+            if (FLAG(53)) {
+                trace_reg(row->dst, state, stream, 0, db, FIELD(22, 6), 1, mode, i, 4);
+                trace_gpi(row->src0, FIELD(28, 2) + step);
+                trace_gpi(row->src2, FIELD(12, 2) + step);
+            } else {
+                /* Dot products rotate the mask on a fixed destination. */
+                reg(row->dst, stream, 1, db, FIELD(22, 6), 7, 1);
+                mask = ((mask << i) | (mask >> (4 - i))) & 15;
+                trace_gpi(row->src2, FIELD(28, 2) + step);
+            }
+            row->mask = masks[mask];
+        } else if (op == 7) {
+            unsigned fmt = FIELD(40, 3);
+            /* Narrow moves use six-bit scalar numbers. */
+            int paired = fmt >= 3 && fmt <= 5 ? 1 : -1;
+            int scale = fmt == 4 || fmt == 5 ? 2 : 1;
+            row->mask = masks[FIELD(24, 4)];
+            trace_reg(row->dst, state, stream, 0, db, FIELD(18, 6), paired, 3, i, scale);
+            trace_reg(row->src1, state, stream, 2, a, FIELD(6, 6), paired, 3, i, scale);
+            if (FIELD(46, 2)) {
+                trace_reg(row->src0, state, stream, 1, 2 * FLAG(34) + FLAG(50),
+                          FIELD(12, 6), paired, 3, i, scale);
+                trace_reg(row->src2, state, stream, 3, b, FIELD(0, 6), paired, 3, i, scale);
+            }
+        } else if (op == 8) {
+            unsigned fmt = FIELD(41, 3);
+            int paired = fmt == 5 || fmt == 6;
+            row->mask = masks[FIELD(34, 4)];
+            trace_reg(row->dst, state, stream, 0, db, FIELD(21, 7), 0, 3, i, 1);
+            trace_reg(row->src1, state, stream, 2, a, paired ? FIELD(8, 6) : FIELD(7, 7),
+                      paired, 3, i, paired ? 2 : 1);
+            if (fmt == 6) trace_reg(row->src2, state, stream, 3, b, FIELD(1, 6), 1, 3, i, 2);
+        } else {
+            trace_reg(row->dst, state, stream, 0, db, FIELD(21, 7), 0, 3, i, 1);
+            trace_reg(row->src1, state, stream, 2, a, FIELD(7, 7), 0, 3, i, 1);
+            trace_reg(row->src2, state, stream, 3, b, FIELD(0, 7), 0, 3, i, 1);
+        }
+    }
     return repeats + 1;
 }
 

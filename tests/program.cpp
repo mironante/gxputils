@@ -71,6 +71,15 @@ int main(int argc, char** argv) {
                 out.write(reinterpret_cast<const char*>(data.data()), data.size());
                 out.close();
                 CHECK(out);
+                auto repeated = data;
+                // VDP3 r0.x with one external repeat.
+                repeated[0xa4] = 0x80;
+                repeated[0xa5] = 0x10;
+                repeated[0xa7] = 0x18;
+                std::ofstream trace("repeated.gxp", std::ios::binary);
+                trace.write(reinterpret_cast<const char*>(repeated.data()), repeated.size());
+                trace.close();
+                CHECK(trace);
             }
         }
         GxpProgram p{};
