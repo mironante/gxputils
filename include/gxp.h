@@ -176,6 +176,8 @@ typedef struct {
     GxpBank bank;
     uint32_t number;
     uint8_t operation, source; /* Reader slots. UINT8_MAX for the execution predicate. */
+    uint8_t lanes; /* Source components supplied by this writer, x=1 through w=8. */
+    uint8_t writer_iteration, reader_iteration; /* Zero-based repeat indices. */
 } GxpDependency;
 
 typedef void (*GxpDependencyVisitor)(const GxpDependency *edge, void *context);
@@ -184,8 +186,10 @@ typedef void (*GxpDependencyVisitor)(const GxpDependency *edge, void *context);
  * code and blocks. No initialization required. */
 typedef struct {
     uint32_t incoming, link, pending, visited;
-    uint16_t writes[2];
-    uint8_t conditional, barrier;
+    uint16_t writes[16];
+    uint8_t masks[16], write_count, repeated;
+    uint8_t conditional, barrier, changes_control, seen_lanes, pending_lanes;
+    uint32_t control, last_control;
 } GxpDependencyScratch;
 
 /* Pass the unmodified gxp_control_flow results for the same stream. Visits
@@ -233,6 +237,11 @@ typedef struct {
     uint8_t invalidated;
 } GxpRepeatState;
 unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruction);
+
+/* Expand a supported repeated instruction decoded by gxp_disasm. Unknown
+ * register selections have bank NONE. Returns zero for unsupported requests. */
+int gxp_repeat_operation(const GxpRepeatState *state, const GxpInstruction *instruction,
+                         unsigned iteration, GxpOperation *out);
 
 /* Register annotations for a repeated instruction after gxp_update_repeats.
  * Empty slots are unused or immediate. '?' means unresolved. Returns the

@@ -87,6 +87,7 @@ int main(int argc, char** argv) {
                 flow.insert(flow.begin() + 0xb0, 8, 0);
                 flow[8] += 8;
                 flow[0xa4] = 0x80;
+                flow[0xac] = 0x80;
                 flow[0xb0] = 0xfe;
                 flow[0xb1] = 0xff;
                 flow[0xb2] = 0x0f;
@@ -104,6 +105,7 @@ int main(int argc, char** argv) {
                 flow[8] += 8;
                 flow[0xa8] = 3;
                 flow[0xaf] = 0xf8;
+                flow[0xbc] = 0x80;
                 std::ofstream deps("dependencies.gxp", std::ios::binary);
                 deps.write(reinterpret_cast<const char*>(flow.data()), flow.size());
                 deps.close();

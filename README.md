@@ -47,7 +47,9 @@ Use `--expand-repeats` to see estimated registers and destination masks for each
 
 `cfg` prints a [control-flow graph](docs/USSE.md#control-flow-analysis) for each stream. Block ranges use zero-based instruction indices. Add `--deps` to trace [possible register dependencies](docs/USSE.md#register-dependencies) across branches and loops. Unresolved targets are reported in the listing.
 
-After running the desktop tests on Windows, try `build/Windows/Release/gxputils.exe cfg build/Windows/dependencies.gxp --deps`. The generated shader jumps over block B1. Instruction 3 reads the register written by instruction 0 in B0.
+After running the desktop tests on Windows, try `build/Windows/Release/gxputils.exe cfg build/Windows/dependencies.gxp --deps`. The generated shader jumps over block B1. The line `0 -> 3 op0.src0 (B0 -> B2) lanes=x` shows that instruction 3 reads the x component written by instruction 0. Supported repeats also show the iteration indices when either index is nonzero.
+
+Rebuild library clients with the updated header. The dependency analysis adds component masks and iteration indices to `GxpDependency` and changes the size of `GxpDependencyScratch`.
 
 `validate` checks the signature, version, declared length, parameter table, names and instruction ranges. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 

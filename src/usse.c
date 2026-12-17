@@ -73,47 +73,38 @@ static void swizzle(char dst[5], unsigned value) {
     dst[4] = 0;
 }
 
+static void format_register(char dst[16], GxpOperand reg) {
+    static const char *const prefixes[] = {"", "r", "o", "pa", "sa", "idx1:", "idx2:", "index",
+                                           "i", "c", "global", "#", "p"};
+    if (reg.bank == GXP_BANK_NONE || (unsigned)reg.bank > GXP_BANK_PREDICATE) snprintf(dst, 16, "?");
+    else snprintf(dst, 16, "%s%u", prefixes[reg.bank], (unsigned)reg.value);
+}
+
 /* The high temporary registers alias internal registers. Special and immediate
  * sources keep their encoded numbers even in double-register instructions. */
-static GxpOperand register_at(char dst[16], GxpStream stream, int dest, unsigned bank,
-                        unsigned number, unsigned width, int paired, int external, int internal) {
+static GxpOperand reg(char dst[16], GxpStream stream, int dest, unsigned bank,
+                      unsigned number, unsigned width, int paired) {
     static const GxpBank writes[] = {GXP_BANK_TEMP, GXP_BANK_OUTPUT, GXP_BANK_PRIMARY, GXP_BANK_INDEXED1,
                                      GXP_BANK_SECONDARY, GXP_BANK_NONE, GXP_BANK_INDEX, GXP_BANK_INDEXED2};
     static const GxpBank reads[] = {GXP_BANK_TEMP, GXP_BANK_OUTPUT, GXP_BANK_PRIMARY, GXP_BANK_SECONDARY,
                                     GXP_BANK_INDEXED1, GXP_BANK_NONE, GXP_BANK_IMMEDIATE, GXP_BANK_INDEXED2};
-    static const char *const prefixes[] = {"", "r", "o", "pa", "sa", "idx1:", "idx2:", "index",
-                                           "i", "c", "global", "#", "p"};
     GxpBank kind = dest ? writes[bank] : reads[bank];
-    unsigned maximum = 127;
-    int offset = external;
     if (bank == 5) {
         kind = (number & 64) ? GXP_BANK_GLOBAL : GXP_BANK_CONSTANT;
         number &= 63;
-        maximum = 63;
-        offset = internal;
     } else if (dest || bank != 6) {
         unsigned limit = (1u << width) - (paired ? 8 : 4);
         if (paired) number *= 2;
         if (bank == 0 && number >= limit) {
             kind = GXP_BANK_INTERNAL;
             number = (number - limit) >> paired;
-            maximum = 3;
-            offset = internal;
         } else if (stream == GXP_SECONDARY) {
             kind = GXP_BANK_SECONDARY;
         }
     }
-    int index = (int)number + offset;
-    if (offset && (index < 0 || (unsigned)index > maximum))
-        snprintf(dst, 16, "?");
-    else
-        snprintf(dst, 16, "%s%u", prefixes[kind], (unsigned)index);
-    return operand(kind, (uint32_t)index);
-}
-
-static GxpOperand reg(char dst[16], GxpStream stream, int dest, unsigned bank,
-                unsigned number, unsigned width, int paired) {
-    return register_at(dst, stream, dest, bank, number, width, paired, 0, 0);
+    GxpOperand result = operand(kind, number);
+    format_register(dst, result);
+    return result;
 }
 
 #define FIELD(low, width) bits(w, low, width)
@@ -318,88 +309,78 @@ unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruc
     return repeats + 1;
 }
 
-/* Fixed vector modes advance external vectors by four words, internal
- * registers by one. In SMLSI mode only ordinary banks use the multiplier. */
-static void trace_reg(char dst[16], const GxpRepeatState *state, GxpStream stream,
-                      unsigned slot, unsigned bank, unsigned number, int paired,
-                      unsigned mode, unsigned i, int scale) {
-    if (slot && bank == 6) return;
-    int external = mode == 0 || mode == 2 ? (int)i * 4 : 0;
-    int internal = mode == 1 || mode == 2 ? (int)i : 0;
+/* Apply offsets after bank aliasing. Explicit GPI inputs advance only in
+ * internal and combined modes. Special banks take unscaled SMLSI steps. */
+static void advance(GxpOperand *reg, const GxpRepeatState *state, unsigned slot,
+                    unsigned mode, unsigned i, int scale, int gpi) {
+    if (reg->bank == GXP_BANK_IMMEDIATE || reg->bank == GXP_BANK_NONE) return;
+    int internal = reg->bank == GXP_BANK_INTERNAL;
+    int special = reg->bank == GXP_BANK_GLOBAL || reg->bank == GXP_BANK_CONSTANT;
+    int step = 0;
     if (mode == 3) {
+        if (gpi) return;
         if (state->invalidated || (i >= 4 && bits(state->control, 35 - slot, 1))) {
-            snprintf(dst, 16, "?");
+            reg->bank = GXP_BANK_NONE;
             return;
         }
-        internal = state->control ? slot_offset(state->control, slot, i) : (int)i;
-        external = internal * scale;
-    }
-    register_at(dst, stream, !slot, bank, number, paired < 0 ? 6 : 7, paired > 0, external, internal);
+        step = state->control ? slot_offset(state->control, slot, i) : (int)i;
+        if (!internal && !special) step *= scale;
+    } else if (internal) {
+        if (mode == 1 || mode == 2) step = (int)i;
+    } else if (mode == 0 || mode == 2) step = 4 * (int)i;
+    int64_t number = (int64_t)reg->value + step;
+    if (number < 0 || number > (internal ? 3 : special ? 63 : 127)) reg->bank = GXP_BANK_NONE;
+    else reg->value = (uint32_t)number;
 }
 
-static void trace_gpi(char dst[16], unsigned index) {
-    if (index > 3) snprintf(dst, 16, "?");
-    else snprintf(dst, 16, "i%u", index);
+int gxp_repeat_operation(const GxpRepeatState *state, const GxpInstruction *instruction,
+                         unsigned i, GxpOperation *out) {
+    if (!out) return 0;
+    *out = (GxpOperation){0};
+    if (!state || !instruction || instruction->status != GXP_USSE_DECODED ||
+        instruction->operation_count != 1) return 0;
+    const GxpOperation *op = instruction->operations;
+    if (!op->repeat_count || i > op->repeat_count || i >= 16 || op->source_count > 3) return 0;
+    unsigned major = bits(instruction->word, 59, 5);
+    if (major != 3 && major != 7 && major != 8 && (major < 10 || major > 13)) return 0;
+    *out = *op;
+    out->repeat_count = 0;
+    unsigned mode = major == 3 ? op->repeat_mode : 3;
+    int dot = major == 3 && op->source_count == 2;
+    GxpFormat fmt = op->sources[0].format;
+    int floating = fmt == GXP_FMT_F16 || fmt == GXP_FMT_F32;
+    int scale = major == 3 || ((major == 7 || major == 8) && floating) ? 2 : 1;
+    if (dot) {
+        unsigned mask = op->write_mask;
+        unsigned shift = i % 4;
+        out->write_mask = (uint8_t)(((mask << shift) | (mask >> (4 - shift))) & 15);
+    } else {
+        int dst_scale = major == 3 ? 4 : major == 8 ? 1 : scale;
+        advance(&out->destination, state, 0, mode, i, dst_scale, 0);
+    }
+    for (unsigned j = 0; j < op->source_count; ++j) {
+        unsigned slot = j + (op->source_count == 3 ? 1 : 2);
+        advance(&out->sources[j], state, slot, mode, i, scale, major == 3 && slot != 2);
+    }
+    return 1;
 }
 
 unsigned gxp_repeat_registers(const GxpRepeatState *state, const GxpInstruction *instruction,
                               GxpStream stream, GxpRepeatRow rows[16]) {
-    if (!state || !instruction || !rows || instruction->status != GXP_USSE_DECODED ||
-        (stream != GXP_PRIMARY && stream != GXP_SECONDARY)) return 0;
-    uint64_t w = instruction->word;
-    unsigned op = FIELD(59, 5);
-    if (op != 3 && op != 7 && op != 8 && (op < 10 || op > 13)) return 0;
-    unsigned repeats = FIELD(44, op == 3 || op == 7 ? 2 : 4);
-    if (!repeats) return 0;
-    unsigned db = FIELD(32, 2) + 4 * FLAG(51);
-    unsigned a = FIELD(30, 2) + 4 * FLAG(49);
-    unsigned b = FIELD(28, 2) + 4 * FLAG(48);
-    for (unsigned i = 0; i <= repeats; ++i) {
-        GxpRepeatRow *row = &rows[i];
-        *row = (GxpRepeatRow){.mask = ""};
-        if (op == 3) {
-            unsigned mode = FIELD(47, 2), mask = FIELD(39, 4);
-            unsigned step = mode == 1 || mode == 2 ? i : 0;
-            trace_reg(row->src1, state, stream, 2, a, FIELD(0, 6), 1, mode, i, 2);
-            if (FLAG(53)) {
-                trace_reg(row->dst, state, stream, 0, db, FIELD(22, 6), 1, mode, i, 4);
-                trace_gpi(row->src0, FIELD(28, 2) + step);
-                trace_gpi(row->src2, FIELD(12, 2) + step);
-            } else {
-                /* Dot products rotate the mask on a fixed destination. */
-                reg(row->dst, stream, 1, db, FIELD(22, 6), 7, 1);
-                mask = ((mask << i) | (mask >> (4 - i))) & 15;
-                trace_gpi(row->src2, FIELD(28, 2) + step);
-            }
-            row->mask = masks[mask];
-        } else if (op == 7) {
-            unsigned fmt = FIELD(40, 3);
-            /* Narrow moves use six-bit scalar numbers. */
-            int paired = fmt >= 3 && fmt <= 5 ? 1 : -1;
-            int scale = fmt == 4 || fmt == 5 ? 2 : 1;
-            row->mask = masks[FIELD(24, 4)];
-            trace_reg(row->dst, state, stream, 0, db, FIELD(18, 6), paired, 3, i, scale);
-            trace_reg(row->src1, state, stream, 2, a, FIELD(6, 6), paired, 3, i, scale);
-            if (FIELD(46, 2)) {
-                trace_reg(row->src0, state, stream, 1, 2 * FLAG(34) + FLAG(50),
-                          FIELD(12, 6), paired, 3, i, scale);
-                trace_reg(row->src2, state, stream, 3, b, FIELD(0, 6), paired, 3, i, scale);
-            }
-        } else if (op == 8) {
-            unsigned fmt = FIELD(41, 3);
-            int paired = fmt == 5 || fmt == 6;
-            row->mask = masks[FIELD(34, 4)];
-            trace_reg(row->dst, state, stream, 0, db, FIELD(21, 7), 0, 3, i, 1);
-            trace_reg(row->src1, state, stream, 2, a, paired ? FIELD(8, 6) : FIELD(7, 7),
-                      paired, 3, i, paired ? 2 : 1);
-            if (fmt == 6) trace_reg(row->src2, state, stream, 3, b, FIELD(1, 6), 1, 3, i, 2);
-        } else {
-            trace_reg(row->dst, state, stream, 0, db, FIELD(21, 7), 0, 3, i, 1);
-            trace_reg(row->src1, state, stream, 2, a, FIELD(7, 7), 0, 3, i, 1);
-            trace_reg(row->src2, state, stream, 3, b, FIELD(0, 7), 0, 3, i, 1);
-        }
+    if (!rows || (stream != GXP_PRIMARY && stream != GXP_SECONDARY)) return 0;
+    unsigned i = 0;
+    GxpOperation op;
+    while (i < 16 && gxp_repeat_operation(state, instruction, i, &op)) {
+        GxpRepeatRow *row = &rows[i++];
+        *row = (GxpRepeatRow){0};
+        row->mask = bits(instruction->word, 59, 5) >= 10 ? "" : masks[op.write_mask & 15];
+        format_register(row->dst, op.destination);
+        char *slots[] = {row->src0, row->src1, row->src2};
+        for (unsigned j = 0; j < op.source_count; ++j)
+            if (op.sources[j].bank != GXP_BANK_IMMEDIATE)
+                format_register(slots[j + (op.source_count == 3 ? 0 : 1)], op.sources[j]);
     }
-    return repeats + 1;
+    return i;
 }
 
 static void smlsi(GxpInstruction *out) {

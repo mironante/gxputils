@@ -93,7 +93,16 @@ void print_dependency(const GxpDependency* edge, void*) {
     else std::cout << "op" << unsigned(edge->operation) << ".src" << unsigned(edge->source);
     if (edge->writer_block != edge->reader_block)
         std::cout << " (B" << edge->writer_block << " -> B" << edge->reader_block << ")";
-    else if (edge->writer >= edge->reader) std::cout << " loop-carried";
+    else if (edge->writer > edge->reader ||
+             (edge->writer == edge->reader && edge->writer_iteration >= edge->reader_iteration))
+        std::cout << " loop-carried";
+    if (edge->source != UINT8_MAX) {
+        std::cout << " lanes=";
+        for (unsigned i = 0; i < 4; ++i)
+            if (edge->lanes & (1u << i)) std::cout << "xyzw"[i];
+    }
+    if (edge->writer_iteration || edge->reader_iteration)
+        std::cout << " iterations=" << unsigned(edge->writer_iteration) << "->" << unsigned(edge->reader_iteration);
     std::cout << '\n';
 }
 

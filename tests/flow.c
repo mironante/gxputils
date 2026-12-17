@@ -35,6 +35,73 @@ static int analyze(GxpBytes code, GxpStream stream, Log *log) {
 }
 
 #define MOV(dst, src) ((UINT64_C(7) << 59) | BIT(24) | ((uint64_t)(dst) << 18) | ((uint64_t)(src) << 6))
+#define VECTOR(dst, src, mask, swz) ((UINT64_C(7) << 59) | (UINT64_C(5) << 40) | \
+    ((uint64_t)(swz) << 35) | ((uint64_t)(mask) << 24) | ((uint64_t)(dst) << 18) | ((uint64_t)(src) << 6))
+
+static int components(void) {
+    uint8_t bytes[64] = {0};
+    GxpBytes code = {bytes, 24};
+    Log log;
+    /* r2.xy then r2.x. Identity needs both, yyyy only the earlier write. */
+    put(bytes, 0, VECTOR(1, 6, 3, 4));
+    put(bytes, 1, VECTOR(1, 7, 1, 4));
+    put(bytes, 2, VECTOR(2, 1, 3, 4));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 2);
+    CHECK(log.edges[0].writer == 1 && log.edges[0].lanes == 1);
+    CHECK(log.edges[1].writer == 0 && log.edges[1].lanes == 2);
+    put(bytes, 2, VECTOR(2, 1, 1, 1));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 1);
+    CHECK(log.edges[0].writer == 0 && log.edges[0].lanes == 2);
+    put(bytes, 2, VECTOR(2, 1, 1, 2));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && !log.count);
+    put(bytes, 2, VECTOR(2, 1, 0, 4));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && !log.count);
+
+    /* Opposite arms replace different lanes. Both lanes from the common
+     * predecessor must survive even when visited along separate paths. */
+    code.size = 48;
+    put(bytes, 1, P0 | BA | 4);
+    put(bytes, 2, VECTOR(1, 7, 1, 4));
+    put(bytes, 3, BA | 5);
+    put(bytes, 4, VECTOR(1, 8, 2, 4));
+    put(bytes, 5, VECTOR(2, 1, 3, 4));
+    CHECK(!analyze(code, GXP_PRIMARY, &log));
+    unsigned found[6] = {0};
+    for (unsigned j = 0; j < log.count; ++j) {
+        GxpDependency e = log.edges[j];
+        CHECK(e.writer < 5 && e.reader == 5 && !(found[e.writer] & e.lanes));
+        found[e.writer] |= e.lanes;
+    }
+    CHECK(found[0] == 3 && found[2] == 1 && found[4] == 2);
+
+    /* Each iteration reads the previous iteration's destination. */
+    code.size = 16;
+    put(bytes, 0, VECTOR(2, 1, 1, 4) | BIT(44));
+    put(bytes, 1, VECTOR(5, 3, 1, 4));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 2);
+    CHECK(log.edges[0].writer == 0 && log.edges[0].reader == 0 && log.edges[0].reader_iteration == 1);
+    CHECK(log.edges[1].writer_iteration == 1 && log.edges[1].number == 6);
+
+    /* SMLSI destination step +2 reaches a repeat through an absolute jump. */
+    code.size = 32;
+    put(bytes, 0, UINT64_C(0xfa10000002010101));
+    put(bytes, 1, BA | 2);
+    put(bytes, 2, VECTOR(1, 8, 1, 4) | BIT(44));
+    put(bytes, 3, VECTOR(5, 3, 1, 4));
+    CHECK(!analyze(code, GXP_SECONDARY, &log) && log.count == 1);
+    CHECK(log.edges[0].writer_iteration == 1 && log.edges[0].bank == GXP_BANK_SECONDARY);
+    put(bytes, 0, P0 | BA | 2);
+    put(bytes, 1, UINT64_C(0xfa10000002010101));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && !log.count);
+
+    /* A repeated dot rotates the destination mask from x to y. */
+    code.size = 16;
+    put(bytes, 0, (UINT64_C(3) << 59) | BIT(44) | BIT(39) | BIT(22) | 8);
+    put(bytes, 1, VECTOR(5, 1, 1, 1));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 1);
+    CHECK(log.edges[0].lanes == 2 && log.edges[0].writer_iteration == 1);
+    return 0;
+}
 
 static int dependencies(void) {
     uint8_t bytes[64] = {0};
@@ -109,6 +176,7 @@ static int dependencies(void) {
 }
 
 int main(void) {
+    CHECK(!components());
     CHECK(!dependencies());
     uint8_t data[64] = {0};
     GxpBytes code = {data, sizeof data};

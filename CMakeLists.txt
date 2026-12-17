@@ -67,7 +67,7 @@ if(GXP_BUILD_TESTS)
         add_test(NAME cfg COMMAND gxputils cfg flow.gxp --deps)
         set_tests_properties(cfg PROPERTIES PASS_REGULAR_EXPRESSION "loop-header.*BR -> B0.*0 -> 1 op0.src0")
         add_test(NAME dependencies COMMAND gxputils cfg dependencies.gxp --deps)
-        set_tests_properties(dependencies PROPERTIES PASS_REGULAR_EXPRESSION "0 -> 3 op0.src0 [(]B0 -> B2[)]"
+        set_tests_properties(dependencies PROPERTIES PASS_REGULAR_EXPRESSION "0 -> 3 op0.src0 [(]B0 -> B2[)] lanes=x"
                              FAIL_REGULAR_EXPRESSION "2 -> 3")
         set_tests_properties(info validate disasm expand_repeats cfg dependencies PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
         add_test(NAME reject_source COMMAND gxputils validate "${CMAKE_CURRENT_SOURCE_DIR}/tests/program.cpp")
