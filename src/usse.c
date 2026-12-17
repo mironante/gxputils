@@ -95,7 +95,7 @@ static const char *dual_lanes(unsigned four, unsigned ext, unsigned index) {
 
 /* Slot U is banked. Slots 0..2 refer to internal registers. The second
  * operation gets the slots left by the first, in encoding-specific order. */
-static void dual(GxpInstruction *out, GxpStream stream) {
+int gxp_decode_dual(uint64_t w, GxpStream stream, GxpDual *out) {
     static const char *const names[] = {
         "VMAD", "VDP", "VSSQ", "VMUL", "VADD", "VMOV", "FRSQ", "FRCP",
         "FMAD", "FADD", "FMUL", "FSUBFLR", "FEXP", "FLOG"
@@ -110,18 +110,15 @@ static void dual(GxpInstruction *out, GxpStream stream) {
         {{"0","1","U",NULL}, {"02","12","2U",NULL}},
         {{"0","1","2","U"}}
     };
-    static const char *const pred[] = {"", "p0", "p1", "!p0"};
-    uint64_t w = out->word;
+    if (!out) return 0;
+    *out = (GxpDual){0};
+    if (FIELD(60, 4) != 2 || (stream != GXP_PRIMARY && stream != GXP_SECONDARY)) return 0;
     unsigned four = FLAG(59), half = FLAG(53), config = FIELD(16, 2);
     unsigned op[2] = {FIELD(44, 3) + 8 * (!four && FLAG(54)), FIELD(18, 3) + 8 * FLAG(43)};
-    out->mnemonic = "VDUAL";
-    out->predicate = pred[FIELD(56, 2)];
-    out->status = GXP_USSE_PARTIAL;
-    ARGS("op1=%u op2=%u config=%u", op[0], op[1], config);
-    if (op[0] >= 14 || op[1] >= 14 || !op[1]) return;
+    if (op[0] >= 14 || op[1] >= 14 || !op[1]) return 0;
     unsigned n = arity[op[0]], m = arity[op[1]];
     const char *layout[] = {first[n - 1][config], second[n - 1][m - 1][config]};
-    if (!layout[0] || !layout[1]) return;
+    if (!layout[0] || !layout[1]) return 0;
 
     unsigned internal[] = {FIELD(10, 2), FIELD(12, 2), n == 1 ? 2 : FIELD(14, 2)};
     const char *swz[] = {
@@ -129,11 +126,15 @@ static void dual(GxpInstruction *out, GxpStream stream) {
         four ? "xyzw" : "xyz", dual_lanes(four, n == 1 && FLAG(15), FIELD(48, 4))
     };
     unsigned mod[] = {0, FLAG(58), 0, FLAG(47) + 2 * (n == 1 && FLAG(14))};
-    char part[2][92];
+    GxpDual result = {0};
+    result.half_precision = (uint8_t)half;
+    result.vector_width = (uint8_t)(3 + four);
     for (unsigned k = 0; k < 2; ++k) {
         int vector_store = op[k] == 0 || (op[k] >= 3 && op[k] <= 5);
         int vector_load = op[k] <= 5;
-        char dest[16];
+        GxpDualOperation *operation = &result.operations[k];
+        operation->mnemonic = names[op[k]];
+        char *dest = operation->dst;
         unsigned mask;
         if (FLAG(42) != k) {
             reg(dest, stream, 1, FIELD(32, 2), FIELD(21, 7), 7 + vector_store, vector_store);
@@ -141,25 +142,52 @@ static void dual(GxpInstruction *out, GxpStream stream) {
             mask = internal_dest ? (four ? 15 : 7)
                 : (vector_store ? (half ? 15 : 3) : (half ? 3 : 1));
         } else {
-            snprintf(dest, sizeof dest, "i%u", FIELD(28, 2));
+            snprintf(dest, sizeof operation->dst, "i%u", FIELD(28, 2));
             mask = FIELD(7, 3) + 8 * (four && FLAG(54));
         }
-        int used = snprintf(part[k], sizeof part[k], "%s %s.%s", names[op[k]], dest, masks[mask]);
+        operation->write_mask = (uint8_t)mask;
         for (const char *p = layout[k]; *p; ++p) {
             unsigned slot = *p == 'U' ? 3u : (unsigned)(*p - '0');
-            if (*swz[slot] == '?' || used < 0 || (size_t)used >= sizeof part[k]) return;
-            char src[16];
+            if (*swz[slot] == '?') return 0;
+            GxpDualSource *source = &operation->sources[operation->source_count++];
+            source->slot = (GxpDualSlot)slot;
+            source->negate = (uint8_t)(mod[slot] & 1);
+            source->absolute = (uint8_t)(mod[slot] >> 1);
+            snprintf(source->swizzle, sizeof source->swizzle, "%.*s", vector_load ? 4 : 1, swz[slot]);
             if (slot == 3)
-                reg(src, stream, 0, FIELD(30, 2), FIELD(0, 7), 7 + vector_load, vector_load);
+                reg(source->reg, stream, 0, FIELD(30, 2), FIELD(0, 7), 7 + vector_load, vector_load);
             else
-                snprintf(src, sizeof src, "i%u", internal[slot]);
-            int count = snprintf(part[k] + used, sizeof part[k] - used, ", %s%s.%.*s",
-                                 modifiers[mod[slot]], src, vector_load ? 4 : 1, swz[slot]);
+                snprintf(source->reg, sizeof source->reg, "i%u", internal[slot]);
+        }
+    }
+    *out = result;
+    return 1;
+}
+
+static void dual(GxpInstruction *out, GxpStream stream) {
+    static const char *const pred[] = {"", "p0", "p1", "!p0"};
+    uint64_t w = out->word;
+    out->mnemonic = "VDUAL";
+    out->predicate = pred[FIELD(56, 2)];
+    out->status = GXP_USSE_PARTIAL;
+    ARGS("op1=%u op2=%u config=%u", FIELD(44, 3) + 8 * (!FLAG(59) && FLAG(54)),
+         FIELD(18, 3) + 8 * FLAG(43), FIELD(16, 2));
+    GxpDual pair;
+    if (!gxp_decode_dual(w, stream, &pair)) return;
+    char part[2][92];
+    for (unsigned k = 0; k < 2; ++k) {
+        const GxpDualOperation *op = &pair.operations[k];
+        int used = snprintf(part[k], sizeof part[k], "%s %s.%s", op->mnemonic, op->dst, masks[op->write_mask]);
+        for (unsigned j = 0; j < op->source_count; ++j) {
+            const GxpDualSource *src = &op->sources[j];
+            if (used < 0 || (size_t)used >= sizeof part[k]) return;
+            int count = snprintf(part[k] + used, sizeof part[k] - used, ", %s%s.%s",
+                                 modifiers[src->negate + 2 * src->absolute], src->reg, src->swizzle);
             if (count < 0 || (size_t)count >= sizeof part[k] - used) return;
             used += count;
         }
     }
-    ARGS("%s %s || %s", half ? "F16" : "F32", part[0], part[1]);
+    ARGS("%s %s || %s", pair.half_precision ? "F16" : "F32", part[0], part[1]);
     out->status = GXP_USSE_DECODED;
 }
 

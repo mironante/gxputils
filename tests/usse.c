@@ -121,7 +121,63 @@ static int check_formats(void) {
     return 0;
 }
 
+static unsigned dual_arity(unsigned op) {
+    if (op == 0 || op == 8) return 3;
+    if (op == 1 || op == 3 || op == 4 || (op >= 9 && op <= 11)) return 2;
+    return 1;
+}
+
+static int check_dual(void) {
+    GxpDual pair;
+    CHECK(!gxp_decode_dual(0, GXP_PRIMARY, &pair));
+    CHECK(!gxp_decode_dual(MAJOR(4), GXP_PRIMARY, NULL));
+    /* Exercise all opcode pairs, source configurations and destination routes.
+     * A valid pair fits in four distinct input slots. */
+    for (unsigned a = 0; a < 16; ++a)
+    for (unsigned b = 0; b < 16; ++b)
+    for (unsigned config = 0; config < 4; ++config)
+    for (unsigned route = 0; route < 2; ++route) {
+        uint64_t w = MAJOR(4) | F(a & 7,44) | F(a >> 3,54) | F(b & 7,18) |
+                     F(b >> 3,43) | F(config,16) | F(route,42) | F(5,7) | F(3,28);
+        unsigned n = dual_arity(a), m = dual_arity(b);
+        int valid = a < 14 && b && b < 14 && n + m <= 4 && !(n == 2 && config == 3);
+        CHECK(gxp_decode_dual(w, GXP_PRIMARY, &pair) == valid);
+        if (!valid) {
+            CHECK(!pair.operations[0].mnemonic && !pair.operations[1].source_count);
+            continue;
+        }
+        CHECK(pair.operations[0].source_count == n && pair.operations[1].source_count == m);
+        CHECK(!strcmp(pair.operations[route].dst, "i3") && pair.operations[route].write_mask == 5);
+        CHECK(!strcmp(pair.operations[1 - route].dst, "r0"));
+        unsigned seen = 0;
+        for (unsigned k = 0; k < 2; ++k) {
+            const GxpDualOperation *op = &pair.operations[k];
+            for (unsigned j = 0; j < op->source_count; ++j) {
+                unsigned slot = op->sources[j].slot;
+                CHECK(slot < 4 && !(seen & (1u << slot)));
+                seen |= 1u << slot;
+            }
+        }
+        CHECK((seen & 8) != 0);
+    }
+    /* VMOV reads U before FMAD consumes GPI0, GPI1 and implicit GPI2.
+     * The primary writes i1, also an input to the secondary operation. */
+    uint64_t w = MAJOR(5) | F(5,44) | F(1,43) | F(1,28) | F(1,12) |
+                 F(1,14) | F(1,47) | F(1,53) | F(1,54) | F(3,7) | 7;
+    CHECK(gxp_decode_dual(w, GXP_SECONDARY, &pair));
+    const GxpDualOperation *p = pair.operations, *s = p + 1;
+    CHECK(pair.half_precision && pair.vector_width == 4);
+    CHECK(!strcmp(p->mnemonic, "VMOV") && !strcmp(p->dst, "i1") && p->write_mask == 11);
+    CHECK(p->sources[0].slot == GXP_DUAL_UNIFIED && !strcmp(p->sources[0].reg, "sa14"));
+    CHECK(p->sources[0].absolute && p->sources[0].negate);
+    CHECK(!strcmp(s->mnemonic, "FMAD") && s->write_mask == 3);
+    CHECK(!strcmp(s->sources[0].reg, "i0") && !strcmp(s->sources[1].reg, "i1"));
+    CHECK(!strcmp(s->sources[2].reg, "i2") && !strcmp(s->sources[2].swizzle, "x"));
+    return 0;
+}
+
 int main(void) {
+    CHECK(check_dual() == 0);
     CHECK(check_formats() == 0);
     uint8_t bytes[17] = {0};
     GxpBytes code = {bytes + 1, 16};

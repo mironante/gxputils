@@ -62,6 +62,22 @@ For texture and memory operations the printed registers describe encoded slots. 
 
 VDUAL prints two operations separated by `||`. Both share the encoded source slots. Read both sets of operands before considering either destination written. A dual word counts once.
 
+Use `gxp_decode_dual` to inspect a pair without parsing the listing. Pass the same stream used for `gxp_disasm` so secondary register aliases are preserved.
+
+```c
+GxpDual pair;
+if (gxp_decode_dual(instruction.word, stream, &pair)) {
+    for (unsigned i = 0; i < 2; ++i) {
+        const GxpDualOperation *op = &pair.operations[i];
+        printf("%s writes %s (mask 0x%x)\n", op->mnemonic, op->dst, (unsigned)op->write_mask);
+    }
+}
+```
+
+Each operation has up to three sources. A slot identifies an input path, so two distinct slots can select the same register. The `reg` field gives its displayed name. Mask bits 0 through 3 select x through w. The predicate stays on the parent instruction. A zero return clears the pair and leaves the original word available for inspection.
+
+Synthetic tests cover all 16 × 16 opcode combinations, four source configurations and both destination routes for the three-component encoding. Separate four-component cases check masks, modifiers and register aliasing. These tests check decoding only. Execution on hardware still needs verification.
+
 The bitwise family includes AND, OR, XOR, SHL, ROL, SHR and ASR. Immediate values include the encoded rotation and inversion. For register sources, `~rol(r4,1)` means rotate r4 left by one bit, then invert.
 
 SMLSI sets four address controls in destination, source 0, source 1 and source 2 order. Each control is a signed step or a four-entry swizzle. After SMLSI, compatible repeated instructions show one row of slot offsets per iteration, including the initial operation. For example, `repeat=1` gives two rows. The listing cycles swizzle entries after four iterations, an assumption still to verify on hardware. Offsets precede bank scaling and include unused slots. They are not final register numbers.

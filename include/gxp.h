@@ -75,6 +75,34 @@ typedef struct {
  * The result does not borrow storage from the input. */
 GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstruction *out);
 
+/* VDUAL source slots are distinct from the internal register numbers they
+ * select. Read both operations' sources before applying either write. */
+typedef enum {
+    GXP_DUAL_GPI0, GXP_DUAL_GPI1, GXP_DUAL_GPI2, GXP_DUAL_UNIFIED
+} GxpDualSlot;
+
+typedef struct {
+    GxpDualSlot slot;
+    char reg[16], swizzle[5];
+    uint8_t negate, absolute;
+} GxpDualSource;
+
+typedef struct {
+    const char *mnemonic; /* Static string. */
+    char dst[16];
+    uint8_t write_mask, source_count;
+    GxpDualSource sources[3];
+} GxpDualOperation;
+
+typedef struct {
+    uint8_t half_precision, vector_width;
+    GxpDualOperation operations[2]; /* Primary, secondary. */
+} GxpDual;
+
+/* Decode the raw word from GxpInstruction. Returns zero and clears out for
+ * non-dual, reserved or unresolved encodings and invalid arguments. */
+int gxp_decode_dual(uint64_t word, GxpStream stream, GxpDual *out);
+
 /* Zero-initialize once per stream and feed instructions in linear order.
  * Returns the number of valid iteration rows (zero for non-repeating words).
  * Columns are raw slot offsets for dst, src0, src1 and src2 before bank scaling. */

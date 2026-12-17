@@ -19,6 +19,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] List both streams and report decoded, partial and unknown counts for each.
 - [x] Decode the sample VDUAL, SMLSI, bitwise and vertex EMIT instructions. Track linear SMLSI offsets per stream.
 - [x] Show per-iteration register estimates for VDP, VMAD3/4, VMOV, VPCK and bitwise operations with `disasm --expand-repeats`. Test the C API and CLI with synthetic inputs.
+- [x] Expose both VDUAL operations through the C API and test opcode pairs, slot routing, masks and register aliases with synthetic words.
 - [ ] Verify effective register addresses, repeat swizzles and dual execution against hardware or independent traces.
 - [x] Inventory all 32 major opcode values, including reserved groups, and exercise each in C tests.
 - [x] Add conditional moves, packing, tests, packed and integer arithmetic, texture, memory and control listings. Preserve unknown words.
