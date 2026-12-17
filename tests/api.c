@@ -60,6 +60,27 @@ static int check_values(void) {
     CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == 7);
     CHECK(v[2].kind == GXP_VALUE_GAP && v[2].instruction == 1 && v[2].opcode == GXP_OP_BA);
     CHECK(!v[3].arguments[0] && !v[4].arguments[0]);
+
+    /* COLOR0 reserves o4..o7. A shorter write must not shrink POSITION. */
+    b[0xc1] = 8;
+    uint64_t color = mov | (UINT64_C(3) << 30) | (2u << 18); /* sa0.xxxx */
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        put_instruction(b + 0xa8, color | (mask << 24));
+        CHECK(gxp_parse(&p, b, sizeof b) == GXP_SUCCESS);
+        size_t expected = 6 + (mask == 1 ? 1 : mask == 3 ? 2 : mask == 7 ? 3 : 4);
+        CHECK(gxp_reconstruct(&p, NULL, 0, &count) == GXP_SUCCESS && count == expected);
+        CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == expected);
+        for (unsigned lane = 0; lane < count - 6; ++lane) {
+            CHECK(v[6 + lane].kind == GXP_VALUE_OUTPUT && v[6 + lane].component == lane);
+            CHECK(v[6 + lane].arguments[0] == ((mask >> lane) & 1));
+        }
+    }
+    /* An unresolved w write cannot be mistaken for unused storage. */
+    put_instruction(b + 0xa0, color | (7u << 24));
+    put_instruction(b + 0xa8, mov | (2u << 18) | (8u << 24));
+    CHECK(gxp_parse(&p, b, sizeof b) == GXP_SUCCESS);
+    CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == 11);
+    CHECK(v[2].kind == GXP_VALUE_GAP && v[9].arguments[0] && !v[10].arguments[0]);
     b[0x77] = 255;
     CHECK(gxp_parse(&p, b, sizeof b) == GXP_INVALID_BINDINGS);
     return 0;
@@ -149,6 +170,45 @@ static int check_bindings(void) {
         b[corrupt[i]] = 255;
         CHECK(gxp_parse(&p, b, 320) == GXP_INVALID_BINDINGS && !p.bytes.data);
         b[corrupt[i]] = 0;
+    }
+    return 0;
+}
+
+static int test_mad(void) {
+    GxpValue original[5] = {0};
+    for (unsigned i = 0; i < 5; ++i) original[i].format = GXP_FMT_F32;
+    original[0].kind = GXP_VALUE_INPUT;
+    original[1].kind = GXP_VALUE_INPUT;
+    original[2].kind = GXP_VALUE_CONSTANT;
+    original[3].kind = GXP_VALUE_OPERATION;
+    original[3].opcode = GXP_OP_VMAD3;
+    original[3].argument_count = 3;
+    original[3].arguments[0] = 1;
+    original[3].arguments[1] = 2;
+    original[3].arguments[2] = 3;
+    original[4].kind = GXP_VALUE_OUTPUT;
+    original[4].argument_count = 1;
+    original[4].arguments[0] = 4;
+    for (unsigned mode = 0; mode < 7; ++mode) {
+        GxpValue v[5];
+        memcpy(v, original, sizeof v);
+        size_t count = 5;
+        uint32_t scratch[5];
+        if (mode == 1 || mode == 2) {
+            v[2].constant = 1;
+            v[3].opcode = GXP_OP_FMAD;
+            v[3].arguments[mode - 1] = 3;
+            v[3].arguments[2] = mode;
+        }
+        if (mode == 3) v[2].constant = 2;
+        if (mode == 4) v[0].format = GXP_FMT_F16;
+        if (mode == 5) for (unsigned j = 0; j < 5; ++j) v[j].format = GXP_FMT_F16;
+        if (mode == 6) v[3].arguments[1] = 0;
+        CHECK(gxp_simplify_values(v, &count, scratch, 5) == GXP_SUCCESS);
+        const GxpValue *op = &v[count - 2];
+        CHECK(op->opcode == (mode == 0 ? GXP_OP_VMUL : mode <= 2 ? GXP_OP_FADD : GXP_OP_VMAD3));
+        CHECK(op->argument_count == (mode <= 2 ? 2 : 3));
+        if (mode <= 2) CHECK(count == 4 && op->arguments[0] + op->arguments[1] == 3);
     }
     return 0;
 }
@@ -244,6 +304,7 @@ static int test_simplify(void) {
 }
 
 int main(void) {
+    CHECK(test_mad() == 0);
     CHECK(test_common_values() == 0);
     CHECK(test_simplify() == 0);
     CHECK(!check_values());

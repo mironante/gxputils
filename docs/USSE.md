@@ -121,9 +121,17 @@ The graph describes symbolic dependencies. It does not simulate GPU rounding, ar
 
 `gxp_simplify_values(values, &count, scratch, capacity)` edits a reconstructed graph in place. Allocate a separate array of at least `count` scratch words of type `uint32_t`. The pass checks argument bounds and definition order before editing. It redirects references, walks backwards from every output and gap, then compacts the live records and updates `count`. Keep a copy if the original IDs matter. Binding indices and instruction locations survive compaction.
 
-The display rules remove same-format multiplication by one and addition of zero, collapse double negation and repeated absolute value, and fold negation and absolute value of constants. They retain multiplication by zero, conversions and multiply-add boundaries. These algebraic rewrites can change signed zero or exceptional floating-point behavior. Use the original graph for work that depends on hardware precision.
+The display rules remove same-format multiplication by one and addition of zero, collapse double negation and repeated absolute value, and fold negation and absolute value of constants. An all-F32 `mad(a, b, 0)` becomes multiplication. A factor of one in an all-F32 multiply-add reduces it to addition. Other multiply-adds, products with a zero factor and precision conversions remain explicit. These algebraic rewrites can change signed zero or exceptional floating-point behavior. Use the original graph for work that depends on hardware precision.
 
 `gxputils pseudocode FILE.gxp` groups adjacent independent lanes from the same instruction, renders dot operands as vectors and labels texture queries by sampler when available. Temporary names are generated. The listing preserves gaps even if the output no longer uses the affected register. An unresolved output component appears as `?`. An empty output list means the reader found no reflected outputs.
+
+### Output widths and vector arithmetic
+
+`gxp_visit_bindings` describes physical storage. Each vertex color still occupies four words, so a shorter write does not move subsequent bindings. `gxp_reconstruct` tracks output register writes independently of the reconstructed values. After a gap-free pass it emits only the written prefix of an F32 vertex color when all writes form a nonempty, resolved prefix starting at x. For example, writes to o4 through o6 can yield `out.COLOR0.xyz` while the next binding starts at o8. This describes observed writes and cannot prove the original Cg declaration.
+
+Empty masks, interior holes, unresolved writes and analysis gaps retain the full width. Position, texture coordinates and fragment outputs keep their reflected widths. A zero argument ID remains unresolved. Size the graph through the API before reading records and use each record's binding and component indices.
+
+The formatter uses lane order from outputs, dot operands and recognized math calls to group independent F32 additions, multiplications, multiply-adds, minima and maxima. It follows their inputs to recover nested vector arithmetic. A group can span multiple instructions in one stream when each result has a single use after the final definition. Shared lanes stay available to other consumers. A repeated scalar can appear once in an addition or multiplication, even when one lane reverses its factors.
 
 ### Common expressions and matrix products
 

@@ -182,8 +182,8 @@ int main(int argc, char** argv) {
             }
         }
         if (use_local) {
-            CHECK(outputs == (s.count == 10 ? 14u : 4u));
-            CHECK(unknown == (s.count == 10 ? 2u : 0u));
+            CHECK(outputs == (s.count == 10 ? 12u : 4u));
+            CHECK(unknown == 0);
             CHECK(resources.back().kind == GXP_BIND_OUTPUT);
             if (s.first == GXP_CATEGORY_SAMPLER) {
                 CHECK(resources.size() == 5 && resources[2].kind == GXP_BIND_TEXTURE_QUERY);

@@ -144,7 +144,9 @@ typedef struct {
 
 /* Pass NULL and capacity zero to query the required number of records.
  * Supply a parsed program and separate output storage. No borrowed pointers
- * are retained in the graph. Check for gaps and zero IDs before lowering. */
+ * are retained in the graph. Vertex color outputs omit unwritten trailing
+ * lanes after a proven contiguous prefix. Bindings retain physical widths.
+ * Check for gaps and zero IDs before lowering. */
 GxpResult gxp_reconstruct(const GxpProgram *program, GxpValue *values, size_t capacity,
                          size_t *count);
 

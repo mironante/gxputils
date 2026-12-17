@@ -11,11 +11,12 @@ typedef struct {
     Word regs[4][256];
     uint32_t internal[4][4];
     uint8_t pa_written[256];
+    uint8_t output_written[256];
     GxpValue *values;
     size_t capacity;
     uint32_t count, binding, pc;
     GxpStream stream;
-    int outputs, overflow;
+    int outputs, overflow, incomplete;
 } Builder;
 
 static uint32_t emit(Builder *b, GxpValue v) {
@@ -44,6 +45,8 @@ static void write_lane(Builder *b, GxpOperand dst, unsigned lane, uint32_t id) {
     int half = dst.format == GXP_FMT_F16;
     Word *w = address(b, dst.bank, dst.value, lane, half);
     if (!w) return;
+    if (dst.bank == GXP_BANK_OUTPUT && b->pc != UINT32_MAX)
+        b->output_written[dst.value + (lane >> half)] = 1;
     if (dst.bank == GXP_BANK_PRIMARY && b->pc != UINT32_MAX)
         b->pa_written[dst.value + (lane >> half)] |= (uint8_t)(half ? 1u << (lane & 1) : 3u);
     if (!half) {
@@ -65,6 +68,19 @@ static uint32_t read_lane(Builder *b, GxpOperand src, unsigned lane) {
     return w->id[half ? lane & 1 : 0];
 }
 
+/* Vertex colors reserve four words even for shorter vectors. Only trim
+ * an untouched suffix after a complete, resolved prefix of F32 writes. */
+static unsigned output_width(Builder *b, const GxpBinding *row, GxpOperand reg) {
+    unsigned width = row->components;
+    if (b->incomplete || row->bank != GXP_BANK_OUTPUT || row->varying != GXP_VARYING_COLOR ||
+        reg.format != GXP_FMT_F32 || row->first > 256u - width) return width;
+    unsigned n = 0;
+    while (n < width && b->output_written[row->first + n] && read_lane(b, reg, n)) ++n;
+    for (unsigned i = n; i < width; ++i)
+        if (b->output_written[row->first + i]) return width;
+    return n ? n : width;
+}
+
 static void binding(const GxpBinding *row, void *context) {
     Builder *b = context;
     uint32_t index = b->binding++;
@@ -83,7 +99,8 @@ static void binding(const GxpBinding *row, void *context) {
     for (uint32_t e = 0; e < elements; ++e) {
         if (!output && (row->first >= 256 || e * stride >= 256 - row->first)) break;
         reg.value = row->first + e * stride;
-        for (unsigned lane = 0; lane < row->components; ++lane) {
+        unsigned width = output ? output_width(b, row, reg) : row->components;
+        for (unsigned lane = 0; lane < width; ++lane) {
             if (!output && e * stride + (lane >> (row->type == 1)) >= row->words) break;
             GxpValue v = {0};
             v.kind = output ? GXP_VALUE_OUTPUT : GXP_VALUE_INPUT;
@@ -195,6 +212,7 @@ static uint32_t calculate(Builder *b, const GxpOperation *op, unsigned lane, uns
 }
 
 static void gap(Builder *b, GxpOpcode opcode) {
+    b->incomplete = 1;
     GxpValue v = {0};
     v.kind = GXP_VALUE_GAP;
     v.opcode = opcode;
@@ -294,9 +312,38 @@ GxpResult gxp_reconstruct(const GxpProgram *program, GxpValue *values, size_t ca
     return values && capacity < b.count ? GXP_INSUFFICIENT_STORAGE : GXP_SUCCESS;
 }
 
-/* Arguments have already been redirected to their simplest earlier IDs.
- * Keep mixed-precision operations and multiply-add rounding boundaries. */
+/* Only rewrite neutral operands for symbolic F32 display. Keep half and
+ * mixed-precision boundaries and never replace an unknown times zero. */
+static void simplify_mad(const GxpValue *values, GxpValue *v) {
+    if (v->kind != GXP_VALUE_OPERATION || v->format != GXP_FMT_F32 || v->argument_count != 3)
+        return;
+    switch (v->opcode) {
+    case GXP_OP_VMAD: case GXP_OP_VMAD2: case GXP_OP_VMAD3: case GXP_OP_VMAD4:
+    case GXP_OP_FMAD: break;
+    default: return;
+    }
+    for (unsigned j = 0; j < 3; ++j)
+        if (!v->arguments[j] || values[v->arguments[j] - 1].format != v->format) return;
+    const GxpValue *addend = &values[v->arguments[2] - 1];
+    if (addend->kind == GXP_VALUE_CONSTANT && addend->constant == 0) {
+        v->opcode = v->opcode == GXP_OP_FMAD ? GXP_OP_FMUL : GXP_OP_VMUL;
+    } else {
+        unsigned j;
+        for (j = 0; j < 2; ++j) {
+            const GxpValue *factor = &values[v->arguments[j] - 1];
+            if (factor->kind == GXP_VALUE_CONSTANT && factor->constant == 1) break;
+        }
+        if (j == 2) return;
+        v->opcode = v->opcode == GXP_OP_FMAD ? GXP_OP_FADD : GXP_OP_VADD;
+        v->arguments[0] = v->arguments[1 - j];
+        v->arguments[1] = v->arguments[2];
+    }
+    v->argument_count = 2;
+    v->arguments[2] = 0;
+}
+
 static uint32_t simplify(GxpValue *values, GxpValue *v) {
+    simplify_mad(values, v);
     if (v->kind == GXP_VALUE_NEGATE || v->kind == GXP_VALUE_ABS) {
         if (v->argument_count != 1 || !v->arguments[0]) return 0;
         const GxpValue *a = &values[v->arguments[0] - 1];

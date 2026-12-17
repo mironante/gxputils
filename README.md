@@ -92,6 +92,8 @@ The simplifier reuses identical calculations. The formatter inlines short single
 
 The formatter also recognizes [common math functions](docs/USSE.md#math-functions) such as `normalize`, `reflect`, `pow` and `inverse`. It generates local names from operations and available parameter names. For example, a transformed input named `normal` can produce `float3 unitNormal = normalize(transformedNormal);`. These names and function calls are inferred. Use `values` to check the arithmetic behind them.
 
+The formatter can combine separate `xy` and `z` instructions into one vector expression such as `out.COLOR0.xyz = scale * color;`. Vertex colors reserve four register words. A shorter mask shows which components the program writes. Both `values` and `pseudocode` omit an untouched suffix only after a complete straight-line analysis with a resolved prefix. The physical ranges in `bindings` stay unchanged. See [output widths and vector arithmetic](docs/USSE.md#output-widths-and-vector-arithmetic) for the limits.
+
 ## Embed libgxp
 
 ```cmake

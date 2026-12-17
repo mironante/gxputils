@@ -109,21 +109,29 @@ unsigned group_width(const std::vector<GxpValue>& nodes, std::size_t start) {
 }
 
 std::string operation(const std::vector<GxpValue>& nodes, std::size_t start,
-                      const std::vector<Reference>& refs, unsigned width) {
+                      const std::vector<Reference>& refs, unsigned width,
+                      const listing::VectorOp* vector = nullptr) {
     const auto& v = nodes[start];
     if (v.argument_count > 3) {
         unsigned n = v.argument_count / 2;
         return "dot(" + pack(refs, v.arguments, n, v.format) + ", " +
                pack(refs, v.arguments + n, n, v.format) + ")";
     }
+    std::string op = expression(v);
     std::string args[3];
+    bool has_vector = false;
     for (unsigned j = 0; j < v.argument_count; ++j) {
         uint32_t ids[4];
-        for (unsigned k = 0; k < width; ++k) ids[k] = nodes[start + k].arguments[j];
+        for (unsigned k = 0; k < width; ++k)
+            ids[k] = vector ? vector->operands[j][k] : nodes[start + k].arguments[j];
         auto format = ids[0] ? nodes[ids[0] - 1].format : v.format;
-        args[j] = pack(refs, ids, width, format);
+        // A single scalar broadcasts through a vector arithmetic operator.
+        // Keep an explicit vector if every operand is a broadcast.
+        bool scalar = (op == "mul" || op == "add") && (has_vector || j == 0) &&
+                      std::all_of(ids, ids + width, [&](auto id) { return id == ids[0]; });
+        args[j] = pack(refs, ids, scalar ? 1 : width, format);
+        if (!scalar) has_vector = true;
     }
-    std::string op = expression(v);
     if (op == "mul") return args[0] + " * " + args[1];
     if (op == "add") return args[0] + " + " + args[1];
     if (op == "neg") return "-" + args[0];
@@ -334,6 +342,7 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
             for (unsigned j = 0; j < node.argument_count; ++j) mark(node.arguments[j]);
         }
     }
+    const auto vectors = listing::vector_operations(nodes, calls, live, consumer, owner);
     auto feeds_output = [&](const uint32_t* ids, unsigned width) {
         auto first = consumer[ids[0]];
         if (!first || first > count || nodes[first - 1].kind != GXP_VALUE_OUTPUT ||
@@ -365,11 +374,20 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
         const auto& v = nodes[i];
         auto& ref = refs[i + 1];
         unsigned width = 1;
-        if (!live[i + 1] || !ref.base.empty()) {
+        if (!live[i + 1] || !ref.base.empty() || (owner[i + 1] && owner[i + 1] != i + 1)) {
             ++i;
             continue;
         }
-        if (auto match = calls.find(i + 1); match != calls.end()) {
+        if (auto vec = vectors.find(i + 1); vec != vectors.end()) {
+            const auto& op = vec->second;
+            auto rhs = operation(nodes, i, refs, op.width, &op);
+            if (!feeds_output(op.results.data(), op.width)) {
+                auto name = names.make(operation_name(v));
+                std::cout << "    " << type(v.format, op.width) << " " << name << " = " << rhs << ";\n";
+                rhs = name;
+            }
+            for (unsigned k = 0; k < op.width; ++k) refs[op.results[k]] = {rhs, op.width, k};
+        } else if (auto match = calls.find(i + 1); match != calls.end()) {
             const auto& call = match->second;
             using listing::Function;
             if (call.function == Function::InverseElement) {

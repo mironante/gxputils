@@ -124,6 +124,45 @@ int matrix(unsigned n) {
     CHECK(text.find("dot(") != std::string::npos && text.find("?") != std::string::npos);
     return 0;
 }
+int split_vectors() {
+    Graph g;
+    auto x = g.input("color", 1, 3);
+    auto s = g.input("scale", 1, 1);
+    auto y = g.input("bias", 1, 3);
+    auto zero = g.literal(0);
+    auto one = g.literal(1);
+    uint32_t mul[3], sum[3];
+    mul[2] = g.op(GXP_OP_FMUL, {x+2, s});
+    mul[0] = g.op(GXP_OP_VMAD3, {s, x, zero});
+    mul[1] = g.op(GXP_OP_VMAD3, {s, x+1, zero});
+    sum[1] = g.op(GXP_OP_VADD, {mul[1], y+1});
+    sum[0] = g.op(GXP_OP_FMAD, {one, mul[0], y});
+    sum[2] = g.op(GXP_OP_FADD, {mul[2], y+2});
+    for (auto id : mul) g.nodes[id-1].instruction = id;
+    for (auto id : sum) g.nodes[id-1].instruction = id;
+    g.output(sum, 3);
+    g.bindings.back().varying = GXP_VARYING_COLOR;
+    g.bindings.back().components = 4;
+    auto text = g.render();
+    CHECK(text.find("float3 product = scale * color;") != std::string::npos);
+    CHECK(text.find("out.COLOR0.xyz = product + bias;") != std::string::npos);
+    CHECK(text.find("Partial") == std::string::npos);
+    auto mixed = g;
+    mixed.nodes[sum[1]-1].opcode = GXP_OP_VMIN;
+    text = mixed.render();
+    CHECK(text.find("min(") != std::string::npos && text.find("product + bias") == std::string::npos);
+    auto hole = g;
+    hole.nodes[hole.nodes.size()-2].arguments[0] = 0;
+    text = hole.render();
+    CHECK(text.find("?") != std::string::npos && text.find("Partial") != std::string::npos);
+    // A shared result must stay available to its other consumer.
+    g.output(&mul[0], 1);
+    text = g.render();
+    CHECK(text.find("out.POSITION = product;") != std::string::npos);
+    CHECK(text.find("float3 product = scale * color;") == std::string::npos);
+    return 0;
+}
+
 int functions() {
     Graph g;
     auto x = g.input("normal", 1, 3);
@@ -199,6 +238,7 @@ int inverse_element() {
 } // namespace
 
 int main() {
+    CHECK(split_vectors() == 0);
     CHECK(matrix(3) == 0 && matrix(4) == 0);
     CHECK(functions() == 0 && inverse_element() == 0);
     Graph g;

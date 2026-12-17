@@ -40,11 +40,13 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Simplify straight-line expressions with `gxp_simplify_values` and display typed vectors, swizzles, dot products and unresolved lanes with `pseudocode`.
 - [x] Eliminate common scalar subexpressions, inline short single-use temporaries and recover matrix-vector and square matrix products from F32 dots.
 - [x] Recognize F32 normalization, reflection, power and cofactor-based matrix inversion in pseudocode. Generate local names from operations and input labels.
+- [x] Combine split vector arithmetic, simplify neutral F32 multiply-add operands and distinguish written vertex color components from reserved register space.
 - [ ] Resolve memory-only uniforms, packed varyings and texture-buffer layouts before assigning backend bindings.
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
 - [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.
 - [ ] Implement `decompile --target spirv`, validate with SPIRV-Tools and emit GLSL via SPIRV-Cross.
-- [ ] Compare clear color, position expansion, texture lighting and matrix/specular calculations with the paired Cg sources.
+- [x] Compare reconstructed clear color, position expansion, texture lighting and matrix/specular expressions with the paired Cg sources.
+- [ ] Verify numerical equivalence of generated shaders against reference outputs, including precision and exceptional inputs.
 
 ## 0.4 — Cg output
 
