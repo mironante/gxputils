@@ -124,6 +124,12 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
     std::map<std::string, unsigned> varyingWidths;
     std::map<std::string, unsigned> varyingTypes;
     std::set<std::string> semantics;
+    // Wrapping a standalone attribute in Input changes the name reflected
+    // by open-shacccg. Keep flat parameter lists flat across a round trip.
+    const bool flat = vertex && std::none_of(bindings.begin(), bindings.end(), [](const auto& b) {
+        return b.kind == GXP_BIND_PARAMETER && b.parameter.category == GXP_CATEGORY_ATTRIBUTE &&
+               std::string_view(b.parameter.name).find('.') != std::string_view::npos;
+    });
     unsigned attr = 0;
     for (unsigned i = 0; i < bindings.size(); ++i) {
         auto& b = bindings[i];
@@ -142,8 +148,14 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
                 if (semantic.empty() || !semantics.insert(semantic).second)
                     return fail("unsupported or duplicate semantic for " + names[i]);
                 b.components = static_cast<uint8_t>(widths[i]);
-                inputs += "    " + type(b.type, widths[i]) + " " + names[i] + " : " + semantic + ";\n";
-                names[i] = "IN." + names[i];
+                auto field = type(b.type, widths[i]) + " " + names[i] + " : " + semantic;
+                if (flat) {
+                    if (!parameters.empty()) parameters += ", ";
+                    parameters += field;
+                } else {
+                    inputs += "    " + field + ";\n";
+                    names[i] = "IN." + names[i];
+                }
             } else if (p.category != GXP_CATEGORY_UNIFORM)
                 return fail("unsupported parameter " + names[i]);
         }
@@ -216,7 +228,7 @@ std::string Interface::source(const std::string& body) const {
     for (unsigned n : inverses) inverse_helper(out, n);
     if (!inputs.empty()) out << "struct Input\n{\n" << inputs << "};\n\n";
     if (vertex) out << "struct Output\n{\n" << outputs << "};\n\n";
-    out << result << " main(" << (inputs.empty() ? "" : "Input IN") << ")";
+    out << result << " main(" << (inputs.empty() ? parameters : "Input IN") << ")";
     if (!vertex) out << " : COLOR";
     out << "\n{\n";
     if (vertex) out << "    Output OUT;\n";

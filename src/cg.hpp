@@ -20,6 +20,6 @@ private:
     bool vertex = false;
     std::vector<std::string> names;
     std::vector<unsigned> widths;
-    std::string inputs, outputs, result;
+    std::string inputs, parameters, outputs, result;
 };
 } // namespace cg

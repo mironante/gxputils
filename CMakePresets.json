@@ -9,6 +9,12 @@
       }
     },
     {
+      "name": "compiler",
+      "inherits": "desktop",
+      "binaryDir": "${sourceDir}/build/compiler-${hostSystemName}/gxputils",
+      "cacheVariables": { "GXP_ENABLE_OPENSHACCCG": "ON" }
+    },
+    {
       "name": "vita",
       "binaryDir": "${sourceDir}/build/vita",
       "toolchainFile": "$env{VITASDK}/share/vita.toolchain.cmake",
@@ -21,6 +27,11 @@
   ],
   "buildPresets": [
     {
+      "name": "compiler",
+      "configurePreset": "compiler",
+      "configuration": "Release"
+    },
+    {
       "name": "desktop",
       "configurePreset": "desktop",
       "configuration": "Release"
@@ -32,6 +43,12 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "compiler",
+      "configurePreset": "compiler",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
     {
       "name": "desktop",
       "configurePreset": "desktop",

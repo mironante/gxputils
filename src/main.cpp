@@ -1,4 +1,7 @@
 #include "listing.hpp"
+#ifdef GXP_ENABLE_OPENSHACCCG
+#include "compile.hpp"
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
@@ -11,6 +14,9 @@
 namespace {
 constexpr auto usage = "Usage: gxputils info|validate|bindings|values|pseudocode|disasm|cfg FILE.gxp\n"
                        "       gxputils decompile FILE.gxp --target cg\n"
+#ifdef GXP_ENABLE_OPENSHACCCG
+                       "       gxputils compile FILE.cg --stage vertex|fragment -o NEW.gxp\n"
+#endif
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
@@ -23,7 +29,8 @@ void print_name(const char* name) {
 constexpr const char* categories[] = {"attribute", "uniform", "sampler", "unknown", "uniform_buffer"};
 
 void info(const GxpProgram& program) {
-    std::cout << "GXP 1.5 " << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment")
+    std::cout << "GXP 1." << unsigned(program.bytes.data[5]) << " "
+              << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment")
               << "\nProgram bytes: " << program.bytes.size
               << "\nPrimary instructions: " << program.primary.size / 8
               << "\nSecondary instructions: " << program.secondary.size / 8
@@ -346,9 +353,18 @@ int main(int argc, char** argv) {
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
     const bool cg = argc == 5 && command == "decompile" && std::string_view(argv[3]) == "--target" &&
                     std::string_view(argv[4]) == "cg";
-    if ((argc != 3 && !expand && !deps && !cg) ||
+    const bool compile = command == "compile" && argc == 7 && std::string_view(argv[3]) == "--stage" &&
+        (std::string_view(argv[4]) == "vertex" || std::string_view(argv[4]) == "fragment") &&
+        std::string_view(argv[5]) == "-o";
+#ifndef GXP_ENABLE_OPENSHACCCG
+    if (command == "compile") {
+        std::cerr << "Cg compilation requires the optional compiler preset. See README.md\n";
+        return 2;
+    }
+#endif
+    if ((argc != 3 && !expand && !deps && !cg && !compile) ||
         (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
-         command != "bindings" && command != "values" && command != "pseudocode" && !cg)) {
+         command != "bindings" && command != "values" && command != "pseudocode" && !cg && !compile)) {
         std::cerr << usage;
         return 2;
     }
@@ -363,6 +379,13 @@ int main(int argc, char** argv) {
         std::cerr << argv[2] << ": read failed\n";
         return 1;
     }
+#ifdef GXP_ENABLE_OPENSHACCCG
+    if (compile) {
+        auto stage = std::string_view(argv[4]) == "vertex" ? GXP_STAGE_VERTEX : GXP_STAGE_FRAGMENT;
+        auto source = data.empty() ? "" : reinterpret_cast<const char*>(data.data());
+        return compile_cg({source, data.size()}, argv[2], stage, argv[6]) ? 0 : 1;
+    }
+#endif
     GxpProgram program;
     if (auto error = gxp_parse(&program, data.data(), data.size()); error != GXP_SUCCESS) {
         std::cerr << argv[2] << ": " << gxp_result_string(error) << '\n';

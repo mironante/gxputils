@@ -1,10 +1,10 @@
-# GXP 1.5 reader notes
+# GXP 1.4 and 1.5 reader notes
 
-All offsets below are hexadecimal byte positions. The current reader uses a 0x9c-byte header and little-endian fields. Relative offsets start at the offset field itself. The declared length excludes trailing padding.
+All offsets below are hexadecimal byte positions. The reader checks a 0x98-byte header for 1.4 and a 0x9c-byte header for 1.5. The extra word before the 1.5 interface is described in the [open-shacccg writer](https://github.com/frangarcj/open-shacccg/blob/26da8ebc44717147d002c60d4a80cd6604aace7f/src/gxp/gxp_writer.cpp#L179-L183). Both versions use the common little-endian fields below. Relative offsets start at the offset field itself. The declared length excludes trailing padding.
 
 | Location | Interpretation |
 | --- | --- |
-| 00–05 | GXP followed by a zero byte, major 1, minor 5 |
+| 00–05 | GXP followed by a zero byte, major 1, minor 4 or 5 |
 | 08 | Declared length in bytes (u32) |
 | 14 | Bit 0 selects fragment when set and vertex when clear |
 | 18 | Buffer access flags, two bits per buffer |

@@ -1,0 +1,70 @@
+# Experimental Cg compiler
+
+Use the [compiler preset](../README.md#compile-cg-to-gxp) for desktop Cg compilation. The C99 core has no new dependencies. The backend is a host build of open-shacccg with its glslang HLSL/Cg frontend, SPIRV-Tools optimization and validation, SPIRV-Cross reflection and Vita USSE/GXP writer enabled.
+
+## Build
+
+Install Git, CMake 3.24 or newer, Python 3, Ninja and a C++20 toolchain. On Windows use an x64 Visual Studio developer prompt with Ninja on PATH. Linux builds were tested in WSL with GCC. The compiler preset has not been tested on macOS.
+
+```sh
+cmake -E env CMAKE_GENERATOR=Ninja cmake -Djobs=4 -P cmake/BuildShaderDeps.cmake
+cmake --preset compiler
+cmake --build --preset compiler
+ctest --preset compiler
+```
+
+Run the bootstrap once per host and again when dependency versions change. Checkouts reside in `build/upstream` and can be shared between Windows and WSL. Each host has its own `build/compiler-<host>/install` directory. The script stops at an existing checkout with a different revision. Move that checkout aside before retrying. No system install or network access is required for subsequent gxputils builds. Verify the checkouts are clean if you edit the dependency sources.
+
+| Host and generator | Executable |
+| --- | --- |
+| Windows, Visual Studio | `build/compiler-Windows/gxputils/Release/gxputils.exe` |
+| Windows, Ninja | `build/compiler-Windows/gxputils/gxputils.exe` |
+| Linux, Ninja or Make | `build/compiler-Linux/gxputils/gxputils` |
+
+## Try a round trip
+
+CTest creates public vertex and fragment fixtures. From the root in a Linux shell, run the following with a new output path.
+
+```sh
+dir=build/compiler-Linux/gxputils
+"$dir/gxputils" decompile "$dir/values.gxp" --target cg > "$dir/color.cg"
+"$dir/gxputils" compile "$dir/color.cg" --stage fragment -o "$dir/color.gxp"
+"$dir/gxputils" info "$dir/color.gxp"
+```
+
+A successful run reports a fragment shader with the `testTint` uniform. The `compile_cg` test also checks vertex passthrough, invalid source rejection and existing-file protection.
+
+To check your own paired files use Python 3. Each input GXP needs a sibling with the same basename and a `.cg` extension.
+
+```sh
+python3 tools/check_cg.py build/compiler-Linux/gxputils/gxputils path/to/a.gxp path/to/b.gxp
+```
+
+The script reads the stage, decompiles each binary and compiles both the supplied and reconstructed sources in a temporary directory beside the executable. It prints byte counts, SHA-256 prefixes, instruction and binding comparisons with the supplied binary, and equality of the two recompiled files. Instruction comparison ignores file offsets. Binding comparison includes names and register references. The script returns nonzero if a conversion or structural check fails. Differences alone are informational. It does not execute shaders or compare pixels.
+
+## Limits and diagnostics
+
+The compiler uses the upstream command-line defaults for optimization level 3, fast math and fast integers. It accepts text with a `main` entry point. The stage must be given explicitly. Use the stage matching the original program. Inputs must be trusted because the experimental native compiler runs in the CLI process.
+
+| Diagnostic | Interpretation at the pinned revision |
+| --- | --- |
+| `0x10xx` | Frontend input, Cg/HLSL parse, link or SPIR-V generation problem |
+| `0x2102` | SPIRV-Tools validation or optimization failure |
+| `0x2103` | SPIRV-Cross validation failure |
+| `0x2210` / `0x2220` | Unsupported vertex / fragment lowering |
+
+Both source forms of simple clear shaders compiled on Windows and WSL. More complex tests exposed unsupported sampler arithmetic, composite extraction and multiple varying stores. A matrix-heavy input also produced a SPIR-V type mismatch. Compare the original source through the same compiler before attributing a failure to decompilation. Frontend acceptance alone cannot guarantee GXP generation, target compatibility or numerical accuracy.
+
+## Pinned source and licensing
+
+The [bootstrap script](../cmake/BuildShaderDeps.cmake) records full commit IDs. No upstream sources or binaries are vendored. The compiler preset links static libraries. Preserve applicable copyright, license, attribution and notice files when distributing a compiler-enabled build, including the component-specific notices in the linked files.
+
+| Project and contributors | Revision and license |
+| --- | --- |
+| open-shacccg contributors | [26da8eb, MIT](https://github.com/frangarcj/open-shacccg/blob/26da8ebc44717147d002c60d4a80cd6604aace7f/LICENSE) |
+| Khronos glslang | [a57276b, BSD, MIT and additional component terms](https://github.com/KhronosGroup/glslang/blob/a57276bf558f5cf94d3a9854ebdf5a2236849a5a/LICENSE.txt) |
+| Khronos SPIRV-Tools | [7f2d9ee, Apache 2.0](https://github.com/KhronosGroup/SPIRV-Tools/blob/7f2d9ee926f98fc77a3ed1e1e0f113b8c9c49458/LICENSE) |
+| Khronos SPIRV-Headers | [01e0577, permissive license with per-file terms](https://github.com/KhronosGroup/SPIRV-Headers/blob/01e0577914a75a2569c846778c2f93aa8e6feddd/LICENSE) |
+| Khronos SPIRV-Cross | [41c2648, Apache 2.0](https://github.com/KhronosGroup/SPIRV-Cross/blob/41c2648c7d1d45b9c97922af2f6ad75e26802c29/LICENSE) |
+
+The SPIRV-Tools and Headers pins match glslang's known-good revisions. The SPIRV-Cross pin provides `Compiler::get_ir()` required by the adapter. The build supplies the missing standard `<array>` include to the upstream core target without editing its checkout.

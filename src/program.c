@@ -1,7 +1,13 @@
 #include <gxp.h>
 #include <string.h>
 
-enum { HEADER_SIZE = 0x9c, PARAMETER_SIZE = 16 };
+enum { COMMON_HEADER_SIZE = 0x98, PARAMETER_SIZE = 16 };
+
+/* The interface may immediately follow the common tables in GXP 1.4.
+ * Version 1.5 reserves another word at offset 0x98. */
+static size_t header_size(const uint8_t *data) {
+    return data[5] == 4 ? COMMON_HEADER_SIZE : COMMON_HEADER_SIZE + 4;
+}
 
 static uint32_t word(const uint8_t *p) {
     return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -15,7 +21,7 @@ static int section(GxpBytes bytes, size_t field, size_t stride, GxpBytes *out) {
     if (!count) return 1;
     if (delta > bytes.size - field) return 0;
     size_t start = field + delta;
-    if (start < HEADER_SIZE || count > (bytes.size - start) / stride) return 0;
+    if (start < header_size(bytes.data) || count > (bytes.size - start) / stride) return 0;
     out->data = bytes.data + start;
     out->size = count * stride;
     return 1;
@@ -68,7 +74,7 @@ static int binding_tables(const GxpProgram *program, BindingTables *tables) {
     if (delta > bytes.size - 0x2c) return 0;
     size_t start = 0x2c + (size_t)delta;
     int fragment = program->stage == GXP_STAGE_FRAGMENT;
-    if (start < HEADER_SIZE || bytes.size - start < (fragment ? 20u : 28u)) return 0;
+    if (start < header_size(bytes.data) || bytes.size - start < (fragment ? 20u : 28u)) return 0;
     tables->varyings = bytes.data + start;
     if (!fragment) return 1;
     tables->count = halfword(tables->varyings + 12);
@@ -85,15 +91,16 @@ GxpResult gxp_parse(GxpProgram *out, const void *data, size_t size) {
     if (!out) return GXP_INVALID_ARGUMENT;
     *out = (GxpProgram){0};
     if (!data && size) return GXP_INVALID_ARGUMENT;
-    if (size < HEADER_SIZE) return GXP_TRUNCATED_HEADER;
+    if (size < COMMON_HEADER_SIZE) return GXP_TRUNCATED_HEADER;
     const uint8_t *input = data;
     if (memcmp(input, "GXP\0", 4)) return GXP_INVALID_SIGNATURE;
-    if (input[4] != 1 || input[5] != 5) return GXP_UNSUPPORTED_VERSION;
+    if (input[4] != 1 || (input[5] != 4 && input[5] != 5)) return GXP_UNSUPPORTED_VERSION;
+    if (size < header_size(input)) return GXP_TRUNCATED_HEADER;
 
     GxpProgram next = {0};
     next.bytes.data = input;
     next.bytes.size = word(input + 8);
-    if (next.bytes.size < HEADER_SIZE || next.bytes.size > size) return GXP_INVALID_SIZE;
+    if (next.bytes.size < header_size(input) || next.bytes.size > size) return GXP_INVALID_SIZE;
     next.stage = input[0x14] & 1 ? GXP_STAGE_FRAGMENT : GXP_STAGE_VERTEX;
     BindingTables tables = {0};
     if (!binding_tables(&next, &tables)) return GXP_INVALID_BINDINGS;
@@ -251,7 +258,8 @@ static void fragment_interface(const BindingTables *t, int native, GxpBindingVis
 }
 
 GxpResult gxp_visit_bindings(const GxpProgram *program, GxpBindingVisitor visit, void *context) {
-    if (!program || !visit || !program->bytes.data || program->bytes.size < HEADER_SIZE)
+    if (!program || !visit || !program->bytes.data || program->bytes.size < COMMON_HEADER_SIZE ||
+        program->bytes.size < header_size(program->bytes.data))
         return GXP_INVALID_ARGUMENT;
     BindingTables t = {0};
     if (!binding_tables(program, &t)) return GXP_INVALID_BINDINGS;
@@ -321,7 +329,7 @@ const char *gxp_result_string(GxpResult result) {
     case GXP_INVALID_ARGUMENT: return "invalid argument";
     case GXP_TRUNCATED_HEADER: return "truncated GXP header";
     case GXP_INVALID_SIGNATURE: return "invalid GXP signature";
-    case GXP_UNSUPPORTED_VERSION: return "unsupported GXP version (expected 1.5)";
+    case GXP_UNSUPPORTED_VERSION: return "unsupported GXP version (expected 1.4 or 1.5)";
     case GXP_INVALID_SIZE: return "invalid declared GXP size";
     case GXP_INVALID_TABLE: return "invalid parameter table";
     case GXP_INVALID_PRIMARY: return "invalid primary program";

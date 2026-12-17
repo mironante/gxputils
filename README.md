@@ -1,8 +1,8 @@
 # gxputils
 
-Inspect PlayStation Vita GXP 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
+Inspect PlayStation Vita GXP 1.4 and 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions and [decompile supported straight-line shaders to Cg](#decompile-to-cg). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. GXP compilation, GLSL and SPIR-V output and native GXM rendering are [planned](ROADMAP.md).
+**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported straight-line shaders to Cg](#decompile-to-cg) and optionally [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. GLSL and SPIR-V output and native GXM rendering are [planned](ROADMAP.md).
 
 ## Build and test
 
@@ -121,6 +121,29 @@ The CLI writes source to stdout and diagnostics to stderr. To save a shader from
 The experimental Cg backend supports straight-line vertex and fragment expressions, float and half values, uniform arrays, inferred matrices and ordinary non-dependent 2D texture samples. It generates stage interfaces and a `main` entry point. Review inferred widths, matrix layouts, sampler units and fallback attribute semantics before integrating the result. Native Vita compilation and rendering equivalence remain unverified.
 
 An unresolved instruction, missing output or unsupported binding produces exit code 1 and no source. Use `pseudocode` to inspect partial results. See [Cg reconstruction](docs/USSE.md#cg-reconstruction) for supported interfaces and assumptions.
+
+## Compile Cg to GXP
+
+The optional `compiler` preset links [open-shacccg](https://github.com/frangarcj/open-shacccg) into the desktop CLI. The regular `desktop` and `vita` presets stay independent of the compiler. See [compiler setup and dependency licenses](docs/COMPILER.md) for prerequisites and troubleshooting.
+
+From the repository root, use an x64 Visual Studio developer shell on Windows or a Linux shell with Ninja. The first command downloads pinned sources into `build/upstream` and builds the dependencies locally.
+
+```sh
+cmake -E env CMAKE_GENERATOR=Ninja cmake -P cmake/BuildShaderDeps.cmake
+cmake --preset compiler
+cmake --build --preset compiler
+ctest --preset compiler
+```
+
+Put the compiler-enabled executable on PATH. Use a new output filename for each invocation.
+
+```sh
+gxputils compile shader.cg --stage vertex -o shader.gxp
+gxputils compile color.cg --stage fragment -o color.gxp
+gxputils validate color.gxp
+```
+
+The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Simple position and uniform color shaders are covered by public tests. Texturing, multiple varyings and complex matrix operations can still fail during SPIR-V processing or Vita code generation. A successful build does not establish rendering equivalence.
 
 ## Embed libgxp
 

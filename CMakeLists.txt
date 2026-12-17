@@ -6,6 +6,7 @@ if(CMAKE_CROSSCOMPILING)
     set(host_defaults OFF)
 endif()
 option(GXP_BUILD_CLI "Build gxputils" ${host_defaults})
+option(GXP_ENABLE_OPENSHACCCG "Build the experimental desktop Cg compiler" OFF)
 option(GXP_BUILD_TESTS "Build host tests" ${host_defaults})
 
 option(GXP_BUILD_VITA_SAMPLE "Build the C++ Vita inspector VPK" OFF)
@@ -34,6 +35,11 @@ if(GXP_BUILD_CLI)
     add_executable(gxputils src/main.cpp ${listing_sources})
     target_link_libraries(gxputils PRIVATE gxp::core)
     target_compile_definitions(gxputils PRIVATE GXP_VERSION="${PROJECT_VERSION}")
+    if(GXP_ENABLE_OPENSHACCCG)
+        include(cmake/OpenShaccCg.cmake)
+    endif()
+elseif(GXP_ENABLE_OPENSHACCCG)
+    message(FATAL_ERROR "GXP_ENABLE_OPENSHACCCG needs GXP_BUILD_CLI")
 endif()
 
 if(GXP_BUILD_TESTS)
@@ -91,8 +97,13 @@ if(GXP_BUILD_TESTS)
         add_test(NAME cg_errors COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cg_errors.cmake")
         set_tests_properties(cg_vertex cg_fragment cg_errors PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
+        if(GXP_ENABLE_OPENSHACCCG)
+            add_test(NAME compile_cg COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_cg.cmake")
+            set_tests_properties(compile_cg PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
+        endif()
         set_tests_properties(cg_vertex PROPERTIES PASS_REGULAR_EXPRESSION
-            "float4 testTint : POSITION.*Output main[(]Input IN[)].*OUT.POSITION = IN.testTint.*return OUT")
+            "Output main[(]float4 testTint : POSITION[)].*OUT.POSITION = testTint.*return OUT")
         set_tests_properties(cg_fragment PROPERTIES PASS_REGULAR_EXPRESSION
             "uniform float4 testTint.*half4 main[(][)] : COLOR.*return half4[(]testTint[)]")
         set_tests_properties(pseudocode_gap PROPERTIES FIXTURES_REQUIRED synthetic_gxp
