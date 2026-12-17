@@ -6,8 +6,41 @@ static unsigned bits(uint64_t word, unsigned low, unsigned width) {
     return (unsigned)(word >> low) & ((1u << width) - 1);
 }
 
-static const char *const predicates[] = {"", "p0", "p1", "p2", "p3", "!p0", "!p1", "pn"};
-static const char *const vector_predicates[] = {"", "p0", "p1", "p2", "!p0", "!p1", "!p2", "pn"};
+static const char *const predicate_names[] = {"", "p0", "p1", "p2", "p3", "!p0", "!p1", "pn", "!p2"};
+static const GxpPredicate vector_predicates[] = {
+    GXP_PRED_ALWAYS, GXP_PRED_P0, GXP_PRED_P1, GXP_PRED_P2,
+    GXP_PRED_NOT_P0, GXP_PRED_NOT_P1, GXP_PRED_NOT_P2, GXP_PRED_PN
+};
+static const GxpPredicate short_pred[] = {GXP_PRED_ALWAYS, GXP_PRED_P0, GXP_PRED_P1, GXP_PRED_NOT_P0};
+static const char *const opcode_names[] = {
+    ".word", "VMAD2", "VMUL", "VADD", "VFRC", "VDSX", "VDSY", "VMIN",
+    "VMAX", "VDP", "VMAD3", "VMAD4", "VDP3", "VDP4", "VMAD", "VSSQ",
+    "VMOV", "FRSQ", "FRCP", "FMAD", "FADD", "FMUL", "FSUBFLR", "FEXP",
+    "FLOG", "VRCP", "VRSQ", "VLOG", "VEXP", "VMOVC", "VMOVCU8", "VPCK",
+    "VTST", "VTSTMSK", "AND", "OR", "XOR", "SHL", "ROL", "SHR",
+    "ASR", "RLP", "SOP2", "SOP3", "SOP2M", "I8MAD", "I16MAD", "I32MAD",
+    "I8MAD2", "I32MAD2", "SMP", "LDA", "LDL", "LDT", "LD?", "STA",
+    "STL", "STT", "ST?", "PHAS", "EMIT", "LIMM", "SMLSI", "SMBO",
+    "KILL", "DEPTHF", "PCOEFF", "PTOFF", "NOP", "RET", "BR", "BA",
+};
+
+static GxpOperand operand(GxpBank bank, uint32_t value) {
+    GxpOperand result = {0};
+    result.bank = bank;
+    result.value = value;
+    return result;
+}
+
+static void select_lanes(GxpOperand *src, const char *selection, unsigned modifier) {
+    snprintf(src->swizzle, sizeof src->swizzle, "%.4s", selection);
+    src->negate = (uint8_t)(modifier & 1);
+    src->absolute = (uint8_t)(modifier >> 1);
+}
+
+static void set_format(GxpOperation *op, GxpFormat format) {
+    op->destination.format = format;
+    for (unsigned i = 0; i < op->source_count; ++i) op->sources[i].format = format;
+}
 static const char *const modifiers[] = {"", "-", "abs:", "-abs:"};
 static const char *const lanes[] = {
     "xxxx", "yyyy", "zzzz", "wwww", "xyzw", "yzww", "xyzz", "xxyz",
@@ -42,15 +75,19 @@ static void swizzle(char dst[5], unsigned value) {
 
 /* The high temporary registers alias internal registers. Special and immediate
  * sources keep their encoded numbers even in double-register instructions. */
-static void register_at(char dst[16], GxpStream stream, int dest, unsigned bank,
+static GxpOperand register_at(char dst[16], GxpStream stream, int dest, unsigned bank,
                         unsigned number, unsigned width, int paired, int external, int internal) {
-    static const char *const writes[] = {"r", "o", "pa", "idx1:", "sa", "special", "index", "idx2:"};
-    static const char *const reads[] = {"r", "o", "pa", "sa", "idx1:", "special", "#", "idx2:"};
-    const char *prefix = dest ? writes[bank] : reads[bank];
+    static const GxpBank writes[] = {GXP_BANK_TEMP, GXP_BANK_OUTPUT, GXP_BANK_PRIMARY, GXP_BANK_INDEXED1,
+                                     GXP_BANK_SECONDARY, GXP_BANK_NONE, GXP_BANK_INDEX, GXP_BANK_INDEXED2};
+    static const GxpBank reads[] = {GXP_BANK_TEMP, GXP_BANK_OUTPUT, GXP_BANK_PRIMARY, GXP_BANK_SECONDARY,
+                                    GXP_BANK_INDEXED1, GXP_BANK_NONE, GXP_BANK_IMMEDIATE, GXP_BANK_INDEXED2};
+    static const char *const prefixes[] = {"", "r", "o", "pa", "sa", "idx1:", "idx2:", "index",
+                                           "i", "c", "global", "#", "p"};
+    GxpBank kind = dest ? writes[bank] : reads[bank];
     unsigned maximum = 127;
     int offset = external;
     if (bank == 5) {
-        prefix = (number & 64) ? "global" : "c";
+        kind = (number & 64) ? GXP_BANK_GLOBAL : GXP_BANK_CONSTANT;
         number &= 63;
         maximum = 63;
         offset = internal;
@@ -58,24 +95,25 @@ static void register_at(char dst[16], GxpStream stream, int dest, unsigned bank,
         unsigned limit = (1u << width) - (paired ? 8 : 4);
         if (paired) number *= 2;
         if (bank == 0 && number >= limit) {
-            prefix = "i";
+            kind = GXP_BANK_INTERNAL;
             number = (number - limit) >> paired;
             maximum = 3;
             offset = internal;
         } else if (stream == GXP_SECONDARY) {
-            prefix = "sa";
+            kind = GXP_BANK_SECONDARY;
         }
     }
     int index = (int)number + offset;
     if (offset && (index < 0 || (unsigned)index > maximum))
         snprintf(dst, 16, "?");
     else
-        snprintf(dst, 16, "%s%u", prefix, (unsigned)index);
+        snprintf(dst, 16, "%s%u", prefixes[kind], (unsigned)index);
+    return operand(kind, (uint32_t)index);
 }
 
-static void reg(char dst[16], GxpStream stream, int dest, unsigned bank,
+static GxpOperand reg(char dst[16], GxpStream stream, int dest, unsigned bank,
                 unsigned number, unsigned width, int paired) {
-    register_at(dst, stream, dest, bank, number, width, paired, 0, 0);
+    return register_at(dst, stream, dest, bank, number, width, paired, 0, 0);
 }
 
 #define FIELD(low, width) bits(w, low, width)
@@ -95,10 +133,10 @@ static const char *dual_lanes(unsigned four, unsigned ext, unsigned index) {
 
 /* Slot U is banked. Slots 0..2 refer to internal registers. The second
  * operation gets the slots left by the first, in encoding-specific order. */
-int gxp_decode_dual(uint64_t w, GxpStream stream, GxpDual *out) {
-    static const char *const names[] = {
-        "VMAD", "VDP", "VSSQ", "VMUL", "VADD", "VMOV", "FRSQ", "FRCP",
-        "FMAD", "FADD", "FMUL", "FSUBFLR", "FEXP", "FLOG"
+static int decode_dual(uint64_t w, GxpStream stream, GxpDual *out, GxpOperation operations[2]) {
+    static const GxpOpcode names[] = {
+        GXP_OP_VMAD, GXP_OP_VDP, GXP_OP_VSSQ, GXP_OP_VMUL, GXP_OP_VADD, GXP_OP_VMOV, GXP_OP_FRSQ, GXP_OP_FRCP,
+        GXP_OP_FMAD, GXP_OP_FADD, GXP_OP_FMUL, GXP_OP_FSUBFLR, GXP_OP_FEXP, GXP_OP_FLOG
     };
     static const unsigned arity[] = {3,2,1,2,2,1,1,1,3,2,2,2,1,1};
     static const char *const first[3][4] = {
@@ -133,19 +171,22 @@ int gxp_decode_dual(uint64_t w, GxpStream stream, GxpDual *out) {
         int vector_store = op[k] == 0 || (op[k] >= 3 && op[k] <= 5);
         int vector_load = op[k] <= 5;
         GxpDualOperation *operation = &result.operations[k];
-        operation->mnemonic = names[op[k]];
+        GxpOperation *ir = &operations[k];
+        ir->opcode = names[op[k]];
+        operation->mnemonic = opcode_names[ir->opcode];
         char *dest = operation->dst;
         unsigned mask;
         if (FLAG(42) != k) {
-            reg(dest, stream, 1, FIELD(32, 2), FIELD(21, 7), 7 + vector_store, vector_store);
+            ir->destination = reg(dest, stream, 1, FIELD(32, 2), FIELD(21, 7), 7 + vector_store, vector_store);
             int internal_dest = FIELD(32, 2) == 0 && FIELD(21, 7) >= 124;
             mask = internal_dest ? (four ? 15 : 7)
                 : (vector_store ? (half ? 15 : 3) : (half ? 3 : 1));
         } else {
+            ir->destination = operand(GXP_BANK_INTERNAL, FIELD(28, 2));
             snprintf(dest, sizeof operation->dst, "i%u", FIELD(28, 2));
             mask = FIELD(7, 3) + 8 * (four && FLAG(54));
         }
-        operation->write_mask = (uint8_t)mask;
+        ir->write_mask = operation->write_mask = (uint8_t)mask;
         for (const char *p = layout[k]; *p; ++p) {
             unsigned slot = *p == 'U' ? 3u : (unsigned)(*p - '0');
             if (*swz[slot] == '?') return 0;
@@ -154,26 +195,39 @@ int gxp_decode_dual(uint64_t w, GxpStream stream, GxpDual *out) {
             source->negate = (uint8_t)(mod[slot] & 1);
             source->absolute = (uint8_t)(mod[slot] >> 1);
             snprintf(source->swizzle, sizeof source->swizzle, "%.*s", vector_load ? 4 : 1, swz[slot]);
+            GxpOperand *input = &ir->sources[ir->source_count++];
             if (slot == 3)
-                reg(source->reg, stream, 0, FIELD(30, 2), FIELD(0, 7), 7 + vector_load, vector_load);
-            else
+                *input = reg(source->reg, stream, 0, FIELD(30, 2), FIELD(0, 7), 7 + vector_load, vector_load);
+            else {
+                *input = operand(GXP_BANK_INTERNAL, internal[slot]);
                 snprintf(source->reg, sizeof source->reg, "i%u", internal[slot]);
+            }
+            select_lanes(input, source->swizzle, mod[slot]);
         }
+        set_format(ir, half ? GXP_FMT_F16 : GXP_FMT_F32);
     }
     *out = result;
     return 1;
 }
 
+int gxp_decode_dual(uint64_t w, GxpStream stream, GxpDual *out) {
+    GxpOperation operations[2] = {0};
+    return decode_dual(w, stream, out, operations);
+}
+
 static void dual(GxpInstruction *out, GxpStream stream) {
-    static const char *const pred[] = {"", "p0", "p1", "!p0"};
     uint64_t w = out->word;
     out->mnemonic = "VDUAL";
-    out->predicate = pred[FIELD(56, 2)];
+    out->condition = short_pred[FIELD(56, 2)];
     out->status = GXP_USSE_PARTIAL;
     ARGS("op1=%u op2=%u config=%u", FIELD(44, 3) + 8 * (!FLAG(59) && FLAG(54)),
          FIELD(18, 3) + 8 * FLAG(43), FIELD(16, 2));
     GxpDual pair;
-    if (!gxp_decode_dual(w, stream, &pair)) return;
+    if (!decode_dual(w, stream, &pair, out->operations)) {
+        out->operations[0] = out->operations[1] = (GxpOperation){0};
+        return;
+    }
+    out->operation_count = 2;
     char part[2][92];
     for (unsigned k = 0; k < 2; ++k) {
         const GxpDualOperation *op = &pair.operations[k];
@@ -192,28 +246,36 @@ static void dual(GxpInstruction *out, GxpStream stream) {
 }
 
 static void bitwise(GxpInstruction *out, GxpStream stream) {
-    static const char *const ops[4][2] = {
-        {"AND","OR"}, {"XOR","XOR"}, {"SHL","ROL"}, {"SHR","ASR"}
+    GxpOperation *ir = out->operations;
+    static const GxpOpcode ops[4][2] = {
+        {GXP_OP_AND,GXP_OP_OR}, {GXP_OP_XOR,GXP_OP_XOR}, {GXP_OP_SHL,GXP_OP_ROL}, {GXP_OP_SHR,GXP_OP_ASR}
     };
     uint64_t w = out->word;
     unsigned width = FLAG(34) ? 16 : 32;
     unsigned rot = FIELD(38, 5) % width;
     unsigned bank = FIELD(28, 2) + 4 * FLAG(48);
-    out->predicate = predicates[FIELD(56, 3)];
-    out->mnemonic = ops[FIELD(59, 3) - 2][FLAG(35)];
+    out->condition = (GxpPredicate)(FIELD(56, 3));
+    ir->opcode = ops[FIELD(59, 3) - 2][FLAG(35)];
     char dst[16], a[16], b[16], rhs[40];
-    reg(dst, stream, 1, FIELD(32, 2) + 4 * FLAG(51), FIELD(21, 7), 7, 0);
-    reg(a, stream, 0, FIELD(30, 2) + 4 * FLAG(49), FIELD(7, 7), 7, 0);
+    ir->destination = reg(dst, stream, 1, FIELD(32, 2) + 4 * FLAG(51), FIELD(21, 7), 7, 0);
+    ir->sources[0] = reg(a, stream, 0, FIELD(30, 2) + 4 * FLAG(49), FIELD(7, 7), 7, 0);
     if (bank == 6) {
         uint32_t value = FIELD(0, 7) | FIELD(14, 7) << 7 | FIELD(36, 2) << 14;
         if (rot) value = (value << rot) | (value >> (width - rot));
         if (FLAG(43)) value = ~value;
         if (width == 16) value &= 0xffff;
+        ir->sources[1] = operand(GXP_BANK_IMMEDIATE, value);
         snprintf(rhs, sizeof rhs, "#0x%x", (unsigned)value);
     } else {
-        reg(b, stream, 0, bank, FIELD(0, 7), 7, 0);
+        ir->sources[1] = reg(b, stream, 0, bank, FIELD(0, 7), 7, 0);
+        ir->sources[1].rotate = (uint8_t)rot;
+        ir->sources[1].invert = FLAG(43);
         snprintf(rhs, sizeof rhs, "%srol(%s,%u)", FLAG(43) ? "~" : "", b, rot);
     }
+    ir->source_count = 2;
+    ir->repeat_count = FIELD(44, 4);
+    ir->end = FLAG(50);
+    set_format(ir, width == 16 ? GXP_FMT_U16 : GXP_FMT_U32);
     ARGS("U%u %s, %s, %s repeat=%u%s", width, dst, a, rhs, FIELD(44, 4), FLAG(50) ? " end" : "");
 }
 
@@ -341,6 +403,7 @@ unsigned gxp_repeat_registers(const GxpRepeatState *state, const GxpInstruction 
 }
 
 static void smlsi(GxpInstruction *out) {
+    GxpOperation *ir = out->operations;
     uint64_t w = out->word;
     char slots[4][20];
     for (unsigned i = 0; i < 4; ++i) {
@@ -350,29 +413,40 @@ static void smlsi(GxpInstruction *out) {
         else
             snprintf(slots[i], sizeof slots[i], "%+d", slot_offset(w, i, 1));
     }
-    out->mnemonic = "SMLSI";
+    ir->opcode = GXP_OP_SMLSI;
+    for (unsigned i = 0; i < 4; ++i) {
+        ir->details.smlsi.swizzled[i] = FLAG(35 - i);
+        ir->details.smlsi.value[i] = FIELD(24 - 8 * i, 8);
+    }
     ARGS("dst=%s src0=%s src1=%s src2=%s limits=%u,%u,%u", slots[0], slots[1], slots[2],
          slots[3], FIELD(44, 4), FIELD(40, 4), FIELD(36, 4));
 }
 
-static const char *const short_pred[] = {"", "p0", "p1", "!p0"};
 
 /* Many scalar, texture and control instructions share four 7-bit slots.
  * The source-zero selector has its own bank map. */
 typedef struct {
     char dst[16], s0[16], s1[16], s2[16];
+    GxpOperand destination, sources[3];
 } Slots;
 
 static Slots slots(uint64_t w, GxpStream stream, unsigned ext0, int paired) {
     Slots s;
-    reg(s.dst, stream, 1, FIELD(32, 2) + 4 * FLAG(51), FIELD(21, 7), 7 + paired, paired);
-    reg(s.s0, stream, 0, 2 * FLAG(34) + ext0, FIELD(14, 7), 7 + paired, paired);
-    reg(s.s1, stream, 0, FIELD(30, 2) + 4 * FLAG(49), FIELD(7, 7), 7 + paired, paired);
-    reg(s.s2, stream, 0, FIELD(28, 2) + 4 * FLAG(48), FIELD(0, 7), 7 + paired, paired);
+    s.destination = reg(s.dst, stream, 1, FIELD(32, 2) + 4 * FLAG(51), FIELD(21, 7), 7 + paired, paired);
+    s.sources[0] = reg(s.s0, stream, 0, 2 * FLAG(34) + ext0, FIELD(14, 7), 7 + paired, paired);
+    s.sources[1] = reg(s.s1, stream, 0, FIELD(30, 2) + 4 * FLAG(49), FIELD(7, 7), 7 + paired, paired);
+    s.sources[2] = reg(s.s2, stream, 0, FIELD(28, 2) + 4 * FLAG(48), FIELD(0, 7), 7 + paired, paired);
     return s;
 }
 
+static void use_slots(GxpOperation *ir, const Slots *s, int dest, unsigned first, unsigned count) {
+    if (dest) ir->destination = s->destination;
+    ir->source_count = (uint8_t)count;
+    for (unsigned i = 0; i < count; ++i) ir->sources[i] = s->sources[first + i];
+}
+
 static void test_alu(GxpInstruction *out, GxpStream stream, int masked) {
+    GxpOperation *ir = out->operations;
     static const char *const ops[4][16] = {
         {NULL,NULL,"VADD","VFRC","VRCP","VRSQ","VLOG","VEXP",
          "VDP","VMIN","VMAX","VDSX","VDSY","VMUL","VSUB",NULL},
@@ -385,14 +459,30 @@ static void test_alu(GxpInstruction *out, GxpStream stream, int masked) {
     unsigned group = FIELD(18, 2), op = FIELD(14, 4);
     unsigned channel = FIELD(36, 3), mask_type = FIELD(36, 2);
     const char *name = ops[group][op];
-    out->mnemonic = masked ? "VTSTMSK" : "VTST";
-    out->predicate = predicates[FIELD(56, 3)];
+    ir->opcode = masked ? GXP_OP_VTSTMSK : GXP_OP_VTST;
+    ir->details.test.group = (uint8_t)group;
+    ir->details.test.alu = (uint8_t)op;
+    ir->details.test.channel = masked ? 0 : (uint8_t)channel;
+    ir->details.test.mask_type = masked ? (uint8_t)mask_type : 0;
+    ir->details.test.sign = FIELD(42, 2);
+    ir->details.test.zero = FIELD(40, 2);
+    ir->details.test.combine_and = FLAG(39);
+    ir->details.test.write_back = FLAG(20);
+    out->condition = (GxpPredicate)(FIELD(56, 3));
     if (!name || (masked ? mask_type == 3 : channel >= 4)) {
         out->status = GXP_USSE_PARTIAL;
         ARGS("alu=%u:%u channel=%u", group, op, channel);
         return;
     }
     Slots s = slots(w, stream, 0, group == 0);
+    use_slots(ir, &s, masked || FLAG(20), 1, 2);
+    ir->repeat_count = FIELD(44, 2);
+    ir->sources[0].negate = FLAG(50);
+    if (!masked) ir->predicate_destination = operand(GXP_BANK_PREDICATE, FIELD(34, 2));
+    if (!group) {
+        if (FLAG(46)) select_lanes(&ir->sources[1], "xxxx", 0);
+        ir->sources[0].format = ir->sources[1].format = FLAG(47) ? GXP_FMT_F32 : GXP_FMT_F16;
+    }
     char target[48];
     if (masked)
         snprintf(target, sizeof target, "%s mask_type=%u", s.dst, mask_type);
@@ -412,26 +502,31 @@ static void test_alu(GxpInstruction *out, GxpStream stream, int masked) {
 }
 
 static void packed(GxpInstruction *out, GxpStream stream, unsigned op) {
+    GxpOperation *ir = out->operations;
     static const char *const combine[] = {"add","sub","min","max"};
     uint64_t w = out->word;
     Slots s = slots(w, stream, 0, 0);
-    out->predicate = short_pred[FIELD(57, 2)];
+    out->condition = short_pred[FIELD(57, 2)];
+    use_slots(ir, &s, 1, op == 17 ? 0 : 1, op == 17 ? 3 : 2);
+    ir->end = FLAG(50);
+    if (op == 16) ir->repeat_count = FIELD(44, 3);
+    if (op == 18) ir->write_mask = FIELD(43, 4);
     unsigned sel1 = FIELD(38, 3), sel2 = FIELD(35, 3);
     const char *end = FLAG(50) ? " end" : "";
     if (op == 16) {
-        out->mnemonic = "SOP2";
+        ir->opcode = GXP_OP_SOP2;
         ARGS("%s, %s, %s color=%s(%u,%u) alpha=%s(%u,%u) cmod=%u%u amod=%u%u srcmod=%u%u dstmod=%u repeat=%u%s",
              s.dst, s.s1, s.s2, combine[FIELD(18, 2)], sel1, sel2, combine[FIELD(16, 2)],
              FIELD(52, 2), FIELD(41, 2), FLAG(56), FLAG(47), FLAG(43), FLAG(34),
              FLAG(20), FLAG(15), FLAG(14), FIELD(44, 3), end);
     } else if (op == 17) {
-        out->mnemonic = "SOP3";
+        ir->opcode = GXP_OP_SOP3;
         if (FLAG(53) || FIELD(42, 2)) out->status = GXP_USSE_PARTIAL;
         ARGS("%s, %s, %s, %s color=%s(%u,%u) alpha=%s(%u) cmod=%u%u amod=%u dstmod=%u%s",
              s.dst, s.s0, s.s1, s.s2, combine[FIELD(52, 2)], sel1, sel2, combine[FIELD(41, 2)],
              FIELD(44, 2), FLAG(56), FLAG(47), FLAG(46), FLAG(43), end);
     } else {
-        out->mnemonic = "SOP2M";
+        ir->opcode = GXP_OP_SOP2M;
         if (FLAG(40)) out->status = GXP_USSE_PARTIAL;
         ARGS("%s.%s, %s, %s color=%s alpha=%s sel=%u,%u mod=%u%u%s", s.dst,
              masks[FIELD(43, 4)], s.s1, s.s2, combine[FIELD(52, 2)], combine[FIELD(41, 2)],
@@ -440,41 +535,62 @@ static void packed(GxpInstruction *out, GxpStream stream, unsigned op) {
 }
 
 static void integer_mad(GxpInstruction *out, GxpStream stream, unsigned op) {
+    GxpOperation *ir = out->operations;
     uint64_t w = out->word;
     Slots s = slots(w, stream, op == 26 && FLAG(47), 0);
-    out->predicate = short_pred[FIELD(57, 2)];
+    out->condition = short_pred[FIELD(57, 2)];
     unsigned count = FIELD(44, 3);
+    if (op != 25) {
+        use_slots(ir, &s, 1, 0, 3);
+        ir->repeat_count = (uint8_t)count;
+        ir->end = FLAG(50);
+    }
+    if (op == 19 || op == 25) {
+        ir->saturate = FLAG(43);
+        set_format(ir, GXP_FMT_U8);
+        if (op == 19) ir->sources[0].negate = FLAG(35);
+    } else if (op == 26) {
+        set_format(ir, FLAG(41) ? GXP_FMT_S32 : GXP_FMT_U32);
+        ir->sources[1].negate = FLAG(40);
+        ir->sources[2].negate = FLAG(39);
+    } else {
+        ir->saturate = FLAG(42);
+        if (op == 20) {
+            set_format(ir, FLAG(43) ? GXP_FMT_S16 : GXP_FMT_U16);
+            ir->sources[2].negate = FLAG(53);
+        } else set_format(ir, FLAG(43) ? GXP_FMT_S32 : GXP_FMT_U32);
+    }
     const char *end = FLAG(50) ? " end" : "";
     switch (op) {
     case 19:
-        out->mnemonic = "I8MAD";
+        ir->opcode = GXP_OP_I8MAD;
         ARGS("U8%s %s, %s%s, %s, %s csel=%u,%u,%u asel=%u cmod=%u%u%u amod=%u%u%u repeat=%u%s",
              FLAG(43) ? ".sat" : "", s.dst, FLAG(35) ? "-" : "", s.s0, s.s1, s.s2,
              FIELD(52, 2), FLAG(37), FLAG(36), FLAG(41), FLAG(42), FLAG(56), FLAG(47),
              FLAG(38), FLAG(39), FLAG(40), count, end);
         break;
     case 20:
-        out->mnemonic = "I16MAD";
+        ir->opcode = GXP_OP_I16MAD;
         ARGS("%s%s %s, %s, %s, %s%s fmt=%u,%u upper8=%u,%u abs=%u shift=%u repeat=%u%s",
              FLAG(43) ? "S16" : "U16", FLAG(42) ? ".sat" : "", s.dst, s.s0, s.s1,
              FLAG(53) ? "-" : "", s.s2, FIELD(38, 2), FIELD(40, 2), FLAG(52), FLAG(37),
              FLAG(56), FIELD(35, 2), count, end);
         break;
     case 21:
-        out->mnemonic = "I32MAD";
+        ir->opcode = GXP_OP_I32MAD;
         ARGS("%s%s %s, %s, %s, %s high=%u,%u,%u src2_type=%u repeat=%u%s",
              FLAG(43) ? "S32" : "U32", FLAG(42) ? ".sat" : "", s.dst, s.s0, s.s1, s.s2,
              FLAG(56), FLAG(53), FLAG(52), FIELD(38, 2), count, end);
         break;
     case 25:
         /* The wiki confirms only the predicate, format and saturation bit. */
-        out->mnemonic = "I8MAD2";
+        ir->opcode = GXP_OP_I8MAD2;
         out->status = GXP_USSE_PARTIAL;
         ARGS("U8%s", FLAG(43) ? ".sat" : "");
         break;
     case 26:
-        out->mnemonic = "I32MAD2";
-        out->predicate = predicates[FIELD(56, 3)];
+        ir->opcode = GXP_OP_I32MAD2;
+        out->condition = (GxpPredicate)(FIELD(56, 3));
         if (FLAG(53) || FIELD(42, 2) || FIELD(35, 4)) out->status = GXP_USSE_PARTIAL;
         ARGS("%s %s, %s, %s%s, %s%s sn=%u repeat=%u%s", FLAG(41) ? "S32" : "U32",
              s.dst, s.s0, FLAG(40) ? "-" : "", s.s1, FLAG(39) ? "-" : "", s.s2,
@@ -484,6 +600,7 @@ static void integer_mad(GxpInstruction *out, GxpStream stream, unsigned op) {
 }
 
 static void sample_texture(GxpInstruction *out, GxpStream stream) {
+    GxpOperation *ir = out->operations;
     static const char *const dim[] = {"1D", "2D", "cube", "reserved"};
     static const char *const lod[] = {"implicit", "bias", "explicit", "grad"};
     static const char *const mode[] = {"sample", "gather4", "info", "gather4.uv"};
@@ -492,8 +609,19 @@ static void sample_texture(GxpInstruction *out, GxpStream stream) {
     uint64_t w = out->word;
     Slots s = slots(w, stream, FLAG(50), 1);
     const char *bank = FLAG(39) ? (stream == GXP_PRIMARY ? "pa" : "sa") : "r";
-    out->predicate = predicates[FIELD(56, 3)];
-    out->mnemonic = "SMP";
+    out->condition = (GxpPredicate)(FIELD(56, 3));
+    ir->opcode = GXP_OP_SMP;
+    ir->details.sample.dimension = FIELD(42, 2);
+    ir->details.sample.mode = FIELD(37, 2);
+    ir->details.sample.lod = FIELD(40, 2);
+    ir->details.sample.mask = FIELD(44, 2);
+    ir->details.sample.drc = FIELD(32, 2);
+    ir->details.sample.minpack = FLAG(51);
+    use_slots(ir, &s, 0, 0, 3);
+    ir->destination = operand(!FLAG(39) ? GXP_BANK_TEMP :
+        (stream == GXP_PRIMARY ? GXP_BANK_PRIMARY : GXP_BANK_SECONDARY), FIELD(21, 7));
+    ir->sources[0].format = FIELD(35, 2) >= 2 ? GXP_FMT_C10 : FLAG(35) ? GXP_FMT_F16 : GXP_FMT_F32;
+    if (FLAG(47)) ir->destination.format = FLAG(46) ? GXP_FMT_F32 : GXP_FMT_F16;
     if (FIELD(46, 2) == 1 || FIELD(42, 2) == 3) out->status = GXP_USSE_PARTIAL;
     ARGS("%s.%s %s%u, coord=%s.%s sampler=%s lod=%s aux=%s fmt=%s mask=%u drc=%u%s",
          dim[FIELD(42, 2)], mode[FIELD(37, 2)], bank, FIELD(21, 7), s.s0,
@@ -502,13 +630,24 @@ static void sample_texture(GxpInstruction *out, GxpStream stream) {
 }
 
 static void memory(GxpInstruction *out, GxpStream stream, int store) {
-    static const char *const names[2][4] = {{"LDA","LDL","LDT","LD?"},{"STA","STL","STT","ST?"}};
+    GxpOperation *ir = out->operations;
+    static const GxpOpcode names[2][4] = {{GXP_OP_LDA,GXP_OP_LDL,GXP_OP_LDT,GXP_OP_LD},{GXP_OP_STA,GXP_OP_STL,GXP_OP_STT,GXP_OP_ST}};
     static const char *const width[] = {"32","16","8","?"};
     uint64_t w = out->word;
     Slots s = slots(w, stream, FLAG(50), 0);
     unsigned addr = FIELD(42, 2), type = FIELD(36, 2);
-    out->mnemonic = names[store][addr];
-    out->predicate = predicates[FIELD(56, 3)];
+    ir->opcode = names[store][addr];
+    use_slots(ir, &s, 0, 0, 3);
+    if (!store) ir->destination = operand(stream == GXP_SECONDARY ? GXP_BANK_SECONDARY :
+        (FLAG(39) ? GXP_BANK_PRIMARY : GXP_BANK_TEMP), FIELD(21, 7));
+    ir->transfer_count = (uint8_t)(FIELD(44, 4) + 1);
+    ir->details.memory.mode = FIELD(40, 2);
+    ir->details.memory.moe = FLAG(53);
+    ir->details.memory.range = FLAG(38);
+    ir->details.memory.decrement = FLAG(35);
+    ir->details.memory.drc = FLAG(32);
+    ir->transfer_bits = type < 3 ? (uint8_t)(32u >> type) : 0;
+    out->condition = (GxpPredicate)(FIELD(56, 3));
     if (addr == 3 || type == 3) out->status = GXP_USSE_PARTIAL;
     const char *bank = stream == GXP_SECONDARY ? "sa" : (FLAG(39) ? "pa" : "r");
     char data[16];
@@ -520,12 +659,18 @@ static void memory(GxpInstruction *out, GxpStream stream, int store) {
 }
 
 static void special(GxpInstruction *out, GxpStream stream) {
+    GxpOperation *ir = out->operations;
     uint64_t w = out->word;
     unsigned op = FIELD(56, 3), category = FIELD(52, 2), flow = FIELD(38, 3);
     Slots s = slots(w, stream, FLAG(51), 0);
     const char *end = FLAG(50) ? " end" : "";
     if (op == 2 && FIELD(52, 3) == 4) {
-        out->mnemonic = "PHAS";
+        ir->opcode = GXP_OP_PHAS;
+        ir->end = FLAG(50);
+        if (ir->end) {
+            ir->source_count = 1;
+            ir->sources[0] = operand(GXP_BANK_IMMEDIATE, FIELD(0, 20));
+        } else use_slots(ir, &s, 0, 1, 2);
         if (FLAG(50)) {
             ARGS("addr=0x%x temps=%u wait=%u mode=%u rate=%u%s", FIELD(0, 20), FIELD(32, 8),
                  FIELD(40, 3), FLAG(45), FIELD(43, 2), FLAG(51) ? " end" : "");
@@ -535,46 +680,63 @@ static void special(GxpInstruction *out, GxpStream stream) {
         }
     } else if (op == 3 && category == 2) {
         unsigned sideband = FIELD(54, 2) << 12 | FIELD(35, 6) << 6 | FIELD(22, 6);
-        out->mnemonic = "EMIT";
+        ir->opcode = GXP_OP_EMIT;
+        use_slots(ir, &s, 0, 0, 3);
+        ir->end = FLAG(50);
         ARGS("target=%u %s, %s, %s sideband=0x%x task/mte=%u incp=%u freep=%u%s%s",
              FIELD(46, 2), s.s0, s.s1, s.s2, sideband, FIELD(44, 2), FIELD(32, 2),
              FLAG(21), FLAG(43) ? " nosched" : "", end);
         if (FIELD(41, 2)) out->status = GXP_USSE_PARTIAL;
     } else if (op == 4 && category == 2) {
         uint32_t value = FIELD(0, 21) | FIELD(36, 5) << 21 | (uint32_t)FIELD(44, 6) << 26;
-        out->mnemonic = "LIMM";
-        out->predicate = predicates[FIELD(41, 3)];
+        ir->opcode = GXP_OP_LIMM;
+        ir->destination = s.destination;
+        ir->sources[0] = operand(GXP_BANK_IMMEDIATE, value);
+        ir->source_count = 1;
+        ir->end = FLAG(50);
+        out->condition = (GxpPredicate)(FIELD(41, 3));
         ARGS("%s, #0x%08x%s", s.dst, (unsigned)value, end);
     } else if (op == 2 && category == 1) {
         smlsi(out);
     } else if (op == 3 && category == 1) {
-        out->mnemonic = "SMBO";
+        ir->opcode = GXP_OP_SMBO;
+        for (unsigned i = 0; i < 4; ++i) ir->details.smbo.base[i] = (uint16_t)FIELD(36 - 12 * i, 12);
         ARGS("dst=%u src0=%u src1=%u src2=%u", FIELD(36, 12), FIELD(24, 12),
              FIELD(12, 12), FIELD(0, 12));
     } else if (op == 1 && category == 3) {
-        out->mnemonic = "KILL";
-        out->predicate = short_pred[FIELD(41, 2)];
+        ir->opcode = GXP_OP_KILL;
+        out->condition = short_pred[FIELD(41, 2)];
         if (FIELD(43, 9) || FIELD(28, 13) != 0x06f) out->status = GXP_USSE_PARTIAL;
     } else if (op == 3 && category == 3) {
-        out->mnemonic = "DEPTHF";
-        out->predicate = short_pred[FIELD(41, 2)];
-        reg(s.s0, stream, 0, 2 * FLAG(34) + FLAG(51), FIELD(14, 7), 7, 1);
+        ir->opcode = GXP_OP_DEPTHF;
+        out->condition = short_pred[FIELD(41, 2)];
+        s.sources[0] = reg(s.s0, stream, 0, 2 * FLAG(34) + FLAG(51), FIELD(14, 7), 7, 1);
+        use_slots(ir, &s, 0, 0, 3);
+        ir->end = FLAG(50);
         ARGS("%s, %s, %s feedback=%u two_sided=%u%s", s.s0, s.s1, s.s2,
              FIELD(35, 2), FLAG(37), end);
     } else if (op == 0 && category == 3) {
-        out->mnemonic = FLAG(47) ? "PTOFF" : "PCOEFF";
+        ir->opcode = FLAG(47) ? GXP_OP_PTOFF : GXP_OP_PCOEFF;
         out->status = GXP_USSE_PARTIAL;
     } else if (!category && !FLAG(54) && flow == 5) {
-        out->mnemonic = "NOP";
+        ir->opcode = GXP_OP_NOP;
+        ir->end = FLAG(50);
         ARGS("%s%s", FLAG(43) ? "nosched" : "", FLAG(50) ? (FLAG(43) ? " end" : "end") : "");
     } else if (!category && !FLAG(54) && flow == 2) {
-        out->mnemonic = "RET";
-        out->predicate = predicates[op];
+        ir->opcode = GXP_OP_RET;
+        out->condition = (GxpPredicate)(op);
     } else if (!category && !FLAG(54) && flow < 2) {
         int offset = (int)FIELD(0, 20);
         if (flow && FLAG(19)) offset -= 1 << 20;
-        out->mnemonic = flow ? "BR" : "BA";
-        out->predicate = predicates[op];
+        ir->branch_target = offset;
+        ir->details.branch.save_link = FLAG(41);
+        ir->details.branch.pwait = FLAG(45);
+        ir->details.branch.exception = FLAG(51);
+        ir->details.branch.monitor = FLAG(42);
+        ir->details.branch.any = FLAG(21);
+        ir->details.branch.all = FLAG(20);
+        ir->opcode = flow ? GXP_OP_BR : GXP_OP_BA;
+        out->condition = (GxpPredicate)(op);
         ARGS("%s=%d%s%s%s%s%s%s", flow ? "offset" : "address", offset,
              FLAG(41) ? " savelink" : "", FLAG(45) ? " pwait" : "",
              FLAG(51) ? " exception" : "", FLAG(42) ? " monitor" : "",
@@ -596,8 +758,7 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
     uint64_t w = 0;
     for (unsigned i = 0; i < 8; ++i) w |= (uint64_t)code.data[index * 8 + i] << (8 * i);
     out->word = w;
-    out->mnemonic = ".word";
-    out->predicate = "";
+    GxpOperation *ir = out->operations;
     out->status = GXP_USSE_DECODED;
     unsigned op = FIELD(59, 5), pred = FIELD(56, 3);
     unsigned db = FIELD(32, 2) + 4 * FLAG(51);
@@ -616,12 +777,18 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
         unsigned s1 = FIELD(20, 2) + FLAG(44) * 4;
         unsigned s2 = FIELD(45, 3);
         char src0[16];
-        out->mnemonic = FLAG(58) ? "VMAD2.F16" : "VMAD2.F32";
-        out->predicate = short_pred[pred & 3];
-        reg(dst, stream, 1, db & 3, FIELD(22, 6), 7, 1);
-        reg(src0, stream, 0, FLAG(34) * 2, FIELD(12, 6), 7, 1);
-        reg(src1, stream, 0, a, FIELD(6, 6), 7, 1);
-        reg(src2, stream, 0, b, FIELD(0, 6), 7, 1);
+        ir->opcode = GXP_OP_VMAD2;
+        out->condition = short_pred[pred & 3];
+        ir->destination = reg(dst, stream, 1, db & 3, FIELD(22, 6), 7, 1);
+        ir->sources[0] = reg(src0, stream, 0, FLAG(34) * 2, FIELD(12, 6), 7, 1);
+        ir->sources[1] = reg(src1, stream, 0, a, FIELD(6, 6), 7, 1);
+        ir->sources[2] = reg(src2, stream, 0, b, FIELD(0, 6), 7, 1);
+        ir->source_count = 3;
+        ir->write_mask = FIELD(39, 4);
+        set_format(ir, FLAG(58) ? GXP_FMT_F16 : GXP_FMT_F32);
+        select_lanes(&ir->sources[0], s0 < 4 ? lanes[s0] : extra[0][s0 - 4], 2 * FLAG(50));
+        select_lanes(&ir->sources[1], s1 < 4 ? lanes[s1] : extra[1][s1 - 4], FIELD(37, 2));
+        select_lanes(&ir->sources[2], s2 < 4 ? lanes[s2] : extra[2][s2 - 4], FIELD(35, 2));
         ARGS("%s.%s, %s%s.%s, %s%s.%s, %s%s.%s", dst, masks[FIELD(39, 4)],
              modifiers[2 * FLAG(50)], src0, s0 < 4 ? lanes[s0] : extra[0][s0 - 4],
              modifiers[FIELD(37, 2)], src1, s1 < 4 ? lanes[s1] : extra[1][s1 - 4],
@@ -630,13 +797,18 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
     }
     case 1:
     case 2: {
-        static const char *const names[] = {"VMUL", "VADD", "VFRC", "VDSX", "VDSY", "VMIN", "VMAX", "VDP"};
-        out->mnemonic = names[FIELD(12, 3)];
-        out->predicate = vector_predicates[pred];
-        reg(dst, stream, 1, db, FIELD(22, 6), 7, 1);
-        reg(src1, stream, 0, a, FIELD(6, 6), 7, 1);
-        reg(src2, stream, 0, b, FIELD(0, 6), 7, 1);
+        static const GxpOpcode names[] = {GXP_OP_VMUL, GXP_OP_VADD, GXP_OP_VFRC, GXP_OP_VDSX, GXP_OP_VDSY, GXP_OP_VMIN, GXP_OP_VMAX, GXP_OP_VDP};
+        ir->opcode = names[FIELD(12, 3)];
+        out->condition = vector_predicates[pred];
+        ir->destination = reg(dst, stream, 1, db, FIELD(22, 6), 7, 1);
+        ir->sources[0] = reg(src1, stream, 0, a, FIELD(6, 6), 7, 1);
+        ir->sources[1] = reg(src2, stream, 0, b, FIELD(0, 6), 7, 1);
         swizzle(select, FIELD(15, 7) | FIELD(34, 2) << 7 | FLAG(50) << 9 | FIELD(53, 2) << 10);
+        ir->source_count = 2;
+        ir->write_mask = FIELD(39, 4);
+        set_format(ir, op == 1 ? GXP_FMT_F32 : GXP_FMT_F16);
+        select_lanes(&ir->sources[0], select, FIELD(37, 2));
+        select_lanes(&ir->sources[1], lanes[FIELD(44, 4)], 2 * FLAG(36));
         ARGS("%s %s.%s, %s%s.%s, %s%s.%s", op == 1 ? "F32" : "F16", dst,
              masks[FIELD(39, 4)], modifiers[FIELD(37, 2)], src1, select,
              modifiers[FLAG(36) * 2], src2, lanes[FIELD(44, 4)]);
@@ -646,29 +818,46 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
         unsigned four = FLAG(52);
         const char *suffix = FLAG(50) ? " end" : "";
         const char *mod = modifiers[FLAG(38) + 2 * FLAG(37)];
-        out->predicate = vector_predicates[pred];
-        reg(dst, stream, 1, db, FIELD(22, 6), 7, 1);
-        reg(src1, stream, 0, a, FIELD(0, 6), 7, 1);
+        out->condition = vector_predicates[pred];
+        ir->destination = reg(dst, stream, 1, db, FIELD(22, 6), 7, 1);
+        ir->sources[FLAG(53)] = reg(src1, stream, 0, a, FIELD(0, 6), 7, 1);
+        ir->write_mask = FIELD(39, 4);
+        ir->repeat_count = FIELD(44, 2);
+        ir->repeat_mode = FIELD(47, 2);
+        ir->end = FLAG(50);
         if (FLAG(53)) {
-            out->mnemonic = four ? "VMAD4" : "VMAD3";
+            ir->opcode = four ? GXP_OP_VMAD4 : GXP_OP_VMAD3;
             const char *s0 = vector_lanes(four, FLAG(34), FIELD(18, 4));
             const char *s1 = vector_lanes(four, FLAG(10), FIELD(6, 4));
             const char *s2 = vector_lanes(four, FLAG(54), FIELD(14, 4));
+            ir->source_count = 3;
+            ir->sources[0] = operand(GXP_BANK_INTERNAL, FIELD(28, 2));
+            ir->sources[2] = operand(GXP_BANK_INTERNAL, FIELD(12, 2));
+            select_lanes(&ir->sources[0], s0, FLAG(11) + 2 * FLAG(46));
+            select_lanes(&ir->sources[1], s1, FLAG(38) + 2 * FLAG(37));
+            select_lanes(&ir->sources[2], s2, FLAG(36) + 2 * FLAG(35));
             if (*s0 == '?' || *s1 == '?' || *s2 == '?') out->status = GXP_USSE_PARTIAL;
             ARGS("%s.%s, %si%u.%s, %s%s.%s, %si%u.%s repeat=%u mode=%u%s",
                  dst, masks[FIELD(39, 4)], modifiers[FLAG(11) + 2 * FLAG(46)], FIELD(28, 2),
                  s0, mod, src1, s1, modifiers[FLAG(36) + 2 * FLAG(35)], FIELD(12, 2),
                  s2, FIELD(44, 2), FIELD(47, 2), suffix);
         } else {
-            out->mnemonic = four ? "VDP4" : "VDP3";
+            ir->opcode = four ? GXP_OP_VDP4 : GXP_OP_VDP3;
+            ir->details.dot.clip_enabled = FLAG(54);
+            ir->details.dot.clip_plane = FIELD(34, 3);
             swizzle(select, FIELD(6, 12));
             if (!four) select[3] = 0;
+            ir->source_count = 2;
+            ir->sources[1] = operand(GXP_BANK_INTERNAL, FIELD(28, 2));
+            select_lanes(&ir->sources[0], select, FLAG(38) + 2 * FLAG(37));
+            select_lanes(&ir->sources[1], vector_lanes(four, 0, FIELD(18, 4)), 2 * FLAG(46));
             char clip[16] = "";
             if (FLAG(54)) snprintf(clip, sizeof clip, " clip=%u", FIELD(34, 3));
             ARGS("%s.%s, %s%s.%s, %si%u.%s repeat=%u mode=%u%s%s", dst, masks[FIELD(39, 4)],
                  mod, src1, select, modifiers[2 * FLAG(46)], FIELD(28, 2),
                  vector_lanes(four, 0, FIELD(18, 4)), FIELD(44, 2), FIELD(47, 2), clip, suffix);
         }
+        set_format(ir, GXP_FMT_F32);
         break;
     }
     case 4:
@@ -676,12 +865,20 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
         dual(out, stream);
         break;
     case 6: {
-        static const char *const ops[] = {"VRCP", "VRSQ", "VLOG", "VEXP"};
+        static const GxpOpcode ops[] = {GXP_OP_VRCP, GXP_OP_VRSQ, GXP_OP_VLOG, GXP_OP_VEXP};
         static const char *const types[] = {"F32", "F16", "C10", "?"};
-        out->mnemonic = ops[FIELD(41, 2)];
-        out->predicate = predicates[pred];
-        reg(dst, stream, 1, db, FIELD(21, 7), 8, 1);
-        reg(src1, stream, 0, a, FIELD(7, 7), 8, 1);
+        ir->opcode = ops[FIELD(41, 2)];
+        out->condition = (GxpPredicate)(pred);
+        ir->destination = reg(dst, stream, 1, db, FIELD(21, 7), 8, 1);
+        ir->sources[0] = reg(src1, stream, 0, a, FIELD(7, 7), 8, 1);
+        static const GxpFormat formats[] = {GXP_FMT_F32, GXP_FMT_F16, GXP_FMT_C10, GXP_FMT_NONE};
+        ir->source_count = 1;
+        ir->write_mask = FIELD(0, 4);
+        ir->repeat_count = FIELD(44, 4);
+        ir->destination.format = formats[FIELD(53, 2)];
+        ir->sources[0].format = formats[FIELD(39, 2)];
+        char component[] = {"xyzw"[FIELD(35, 2)], 0};
+        select_lanes(&ir->sources[0], component, FIELD(37, 2));
         ARGS("%s %s.%s, %s %s%s.%c repeat=%u", types[FIELD(53, 2)], dst,
              masks[FIELD(0, 4)], types[FIELD(39, 2)], modifiers[FIELD(37, 2)],
              src1, "xyzw"[FIELD(35, 2)], FIELD(44, 4));
@@ -692,50 +889,72 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
         static const char *const types[] = {"S8", "S16", "S32", "C10", "F16", "F32", "U8", "U16"};
         unsigned fmt = FIELD(40, 3);
         int paired = fmt >= 3 && fmt <= 5;
-        out->predicate = predicates[pred];
+        out->condition = (GxpPredicate)(pred);
         unsigned move = FIELD(46, 2);
         if (fmt >= 6) out->status = GXP_USSE_PARTIAL;
         const char *swz = paired ? lanes[FIELD(35, 4)] : "x";
-        reg(dst, stream, 1, db, FIELD(18, 6), paired ? 7 : 6, paired);
-        reg(src1, stream, 0, a, FIELD(6, 6), paired ? 7 : 6, paired);
+        ir->destination = reg(dst, stream, 1, db, FIELD(18, 6), paired ? 7 : 6, paired);
+        ir->sources[move != 0] = reg(src1, stream, 0, a, FIELD(6, 6), paired ? 7 : 6, paired);
+        static const GxpFormat formats[] = {GXP_FMT_S8, GXP_FMT_S16, GXP_FMT_S32, GXP_FMT_C10,
+                                            GXP_FMT_F16, GXP_FMT_F32, GXP_FMT_U8, GXP_FMT_U16};
+        ir->write_mask = FIELD(24, 4);
+        ir->repeat_count = FIELD(44, 2);
+        ir->source_count = move ? 3 : 1;
+        ir->end = !move && FLAG(50);
+        select_lanes(&ir->sources[move != 0], swz, 0);
         if (move == 3) {
             out->status = GXP_USSE_UNKNOWN;
         } else if (move) {
             static const char *const compare[] = {"==", "!=", "<", "<="};
             char src0[16];
-            reg(src0, stream, 0, 2 * FLAG(34) + FLAG(50), FIELD(12, 6), paired ? 7 : 6, paired);
-            reg(src2, stream, 0, b, FIELD(0, 6), paired ? 7 : 6, paired);
-            out->mnemonic = move == 1 ? "VMOVC" : "VMOVCU8";
+            ir->sources[0] = reg(src0, stream, 0, 2 * FLAG(34) + FLAG(50), FIELD(12, 6), paired ? 7 : 6, paired);
+            ir->sources[2] = reg(src2, stream, 0, b, FIELD(0, 6), paired ? 7 : 6, paired);
+            ir->comparison = (GxpComparison)(GXP_COMPARE_EQ + FLAG(54) * 2 + FLAG(39));
+            select_lanes(&ir->sources[0], FLAG(53) ? swz : paired ? "xyzw" : "x", 0);
+            select_lanes(&ir->sources[2], swz, 0);
+            ir->opcode = move == 1 ? GXP_OP_VMOVC : GXP_OP_VMOVCU8;
             ARGS("%s %s.%s, %s.%s %s 0 ? %s.%s : %s.%s repeat=%u", types[fmt], dst,
                  masks[FIELD(24, 4)], src0, FLAG(53) ? swz : (paired ? "xyzw" : "x"),
                  compare[FLAG(54) * 2 + FLAG(39)], src1, swz, src2, swz, FIELD(44, 2));
         } else {
-            out->mnemonic = "VMOV";
+            ir->opcode = GXP_OP_VMOV;
             ARGS("%s %s.%s, %s.%s repeat=%u%s", types[fmt], dst, masks[FIELD(24, 4)],
                  src1, swz, FIELD(44, 2), FLAG(50) ? " end" : "");
         }
+        set_format(ir, formats[fmt]);
         break;
     }
     case 8: {
         static const char *const types[] = {"U8", "S8", "O8", "U16", "S16", "F16", "F32", "C10"};
         unsigned fmt = FIELD(41, 3);
-        out->mnemonic = "VPCK";
-        out->predicate = predicates[pred];
-        reg(dst, stream, 1, db, FIELD(21, 7), 7, 0);
+        ir->opcode = GXP_OP_VPCK;
+        out->condition = (GxpPredicate)(pred);
+        ir->destination = reg(dst, stream, 1, db, FIELD(21, 7), 7, 0);
         unsigned first = fmt == 6 ? FLAG(7) : FLAG(1);
         if (fmt == 6) {
-            reg(src1, stream, 0, a, FIELD(8, 6), 7, 1);
-            reg(src2, stream, 0, b, FIELD(1, 6), 7, 1);
+            ir->sources[0] = reg(src1, stream, 0, a, FIELD(8, 6), 7, 1);
+            ir->sources[1] = reg(src2, stream, 0, b, FIELD(1, 6), 7, 1);
         } else {
             if ((fmt == 7 && FIELD(38, 3) < 5) || (fmt < 5 && FIELD(38, 3) == 7))
                 out->status = GXP_USSE_PARTIAL;
-            if (fmt == 5) reg(src1, stream, 0, a, FIELD(8, 6), 7, 1);
-            else reg(src1, stream, 0, a, FIELD(7, 7), 7, 0);
+            if (fmt == 5) ir->sources[0] = reg(src1, stream, 0, a, FIELD(8, 6), 7, 1);
+            else ir->sources[0] = reg(src1, stream, 0, a, FIELD(7, 7), 7, 0);
         }
-        ARGS("%s %s.%s, %s %s%s%s.%c%c%c%c repeat=%u%s%s",
+        static const GxpFormat formats[] = {GXP_FMT_U8, GXP_FMT_S8, GXP_FMT_O8, GXP_FMT_U16,
+                                            GXP_FMT_S16, GXP_FMT_F16, GXP_FMT_F32, GXP_FMT_C10};
+        ir->source_count = fmt == 6 ? 2 : 1;
+        ir->write_mask = FIELD(34, 4);
+        ir->scale = FLAG(18);
+        ir->end = FLAG(50);
+        ir->repeat_count = FIELD(44, 4);
+        set_format(ir, formats[fmt]);
+        ir->destination.format = formats[FIELD(38, 3)];
+        char packed_lanes[] = {"xyzw"[first * 2 + FLAG(0)], "xyzw"[FIELD(16, 2)],
+                               "xyzw"[FIELD(14, 2)], "xyzw"[FIELD(19, 2)], 0};
+        select_lanes(&ir->sources[0], packed_lanes, 0);
+        ARGS("%s %s.%s, %s %s%s%s.%s repeat=%u%s%s",
                  types[FIELD(38, 3)], dst, masks[FIELD(34, 4)], types[fmt], src1, fmt == 6 ? "+" : "",
-                 fmt == 6 ? src2 : "", "xyzw"[first * 2 + FLAG(0)], "xyzw"[FIELD(16, 2)],
-                 "xyzw"[FIELD(14, 2)], "xyzw"[FIELD(19, 2)], FIELD(44, 4),
+                 fmt == 6 ? src2 : "", packed_lanes, FIELD(44, 4),
                  FLAG(18) ? " scale" : "", FLAG(50) ? " end" : "");
         break;
     }
@@ -750,8 +969,9 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
         bitwise(out, stream);
         break;
     case 14:
-        out->mnemonic = "RLP";
-        out->predicate = predicates[pred];
+        ir->opcode = GXP_OP_RLP;
+        ir->destination.format = GXP_FMT_U32;
+        out->condition = (GxpPredicate)(pred);
         out->status = GXP_USSE_PARTIAL;
         ARGS("U32");
         break;
@@ -780,6 +1000,13 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
     default:
         out->status = GXP_USSE_UNKNOWN;
         break;
+    }
+    out->predicate = predicate_names[out->condition];
+    if (op != 4 && op != 5) {
+        out->mnemonic = opcode_names[ir->opcode];
+        if (ir->opcode == GXP_OP_VMAD2) out->mnemonic = FLAG(58) ? "VMAD2.F16" : "VMAD2.F32";
+        out->operation_count = ir->opcode != GXP_OP_UNKNOWN;
+        if (!out->operation_count) *ir = (GxpOperation){0};
     }
     return GXP_SUCCESS;
 }

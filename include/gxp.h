@@ -63,12 +63,86 @@ const char *gxp_result_string(GxpResult result);
 typedef enum { GXP_USSE_UNKNOWN, GXP_USSE_PARTIAL, GXP_USSE_DECODED } GxpDecodeStatus;
 typedef enum { GXP_PRIMARY, GXP_SECONDARY } GxpStream;
 
+typedef enum {
+    GXP_OP_UNKNOWN, GXP_OP_VMAD2, GXP_OP_VMUL, GXP_OP_VADD, GXP_OP_VFRC,
+    GXP_OP_VDSX, GXP_OP_VDSY, GXP_OP_VMIN, GXP_OP_VMAX, GXP_OP_VDP,
+    GXP_OP_VMAD3, GXP_OP_VMAD4, GXP_OP_VDP3, GXP_OP_VDP4, GXP_OP_VMAD,
+    GXP_OP_VSSQ, GXP_OP_VMOV, GXP_OP_FRSQ, GXP_OP_FRCP, GXP_OP_FMAD,
+    GXP_OP_FADD, GXP_OP_FMUL, GXP_OP_FSUBFLR, GXP_OP_FEXP, GXP_OP_FLOG,
+    GXP_OP_VRCP, GXP_OP_VRSQ, GXP_OP_VLOG, GXP_OP_VEXP, GXP_OP_VMOVC,
+    GXP_OP_VMOVCU8, GXP_OP_VPCK, GXP_OP_VTST, GXP_OP_VTSTMSK, GXP_OP_AND,
+    GXP_OP_OR, GXP_OP_XOR, GXP_OP_SHL, GXP_OP_ROL, GXP_OP_SHR,
+    GXP_OP_ASR, GXP_OP_RLP, GXP_OP_SOP2, GXP_OP_SOP3, GXP_OP_SOP2M,
+    GXP_OP_I8MAD, GXP_OP_I16MAD, GXP_OP_I32MAD, GXP_OP_I8MAD2, GXP_OP_I32MAD2,
+    GXP_OP_SMP, GXP_OP_LDA, GXP_OP_LDL, GXP_OP_LDT, GXP_OP_LD,
+    GXP_OP_STA, GXP_OP_STL, GXP_OP_STT, GXP_OP_ST, GXP_OP_PHAS,
+    GXP_OP_EMIT, GXP_OP_LIMM, GXP_OP_SMLSI, GXP_OP_SMBO, GXP_OP_KILL,
+    GXP_OP_DEPTHF, GXP_OP_PCOEFF, GXP_OP_PTOFF, GXP_OP_NOP, GXP_OP_RET,
+    GXP_OP_BR, GXP_OP_BA
+} GxpOpcode;
+
+typedef enum {
+    GXP_BANK_NONE, GXP_BANK_TEMP, GXP_BANK_OUTPUT, GXP_BANK_PRIMARY, GXP_BANK_SECONDARY,
+    GXP_BANK_INDEXED1, GXP_BANK_INDEXED2, GXP_BANK_INDEX, GXP_BANK_INTERNAL,
+    GXP_BANK_CONSTANT, GXP_BANK_GLOBAL, GXP_BANK_IMMEDIATE, GXP_BANK_PREDICATE
+} GxpBank;
+
+typedef enum {
+    GXP_FMT_NONE, GXP_FMT_F32, GXP_FMT_F16, GXP_FMT_C10, GXP_FMT_U8, GXP_FMT_S8,
+    GXP_FMT_O8, GXP_FMT_U16, GXP_FMT_S16, GXP_FMT_U32, GXP_FMT_S32
+} GxpFormat;
+
+typedef enum {
+    GXP_PRED_ALWAYS, GXP_PRED_P0, GXP_PRED_P1, GXP_PRED_P2, GXP_PRED_P3,
+    GXP_PRED_NOT_P0, GXP_PRED_NOT_P1, GXP_PRED_PN, GXP_PRED_NOT_P2
+} GxpPredicate;
+
+typedef struct {
+    GxpBank bank;
+    uint32_t value; /* Register number or immediate bits. */
+    GxpFormat format;
+    char swizzle[5]; /* xyzw, 0, 1, 2, h (half), ? (unknown), empty if absent. */
+    uint8_t negate, absolute, invert, rotate;
+} GxpOperand;
+
+typedef enum {
+    GXP_COMPARE_NONE, GXP_COMPARE_EQ, GXP_COMPARE_NE, GXP_COMPARE_LT, GXP_COMPARE_LE
+} GxpComparison;
+
+/* Opcode-specific fields. Select the member using GxpOperation.opcode.
+ * Selector values use their original encoding. */
+typedef union {
+    struct { uint8_t group, alu, channel, mask_type, sign, zero, combine_and, write_back; } test;
+    struct { uint8_t dimension, mode, lod, mask, drc, minpack; } sample;
+    struct { uint8_t save_link, any, all, monitor, exception, pwait; } branch;
+    struct { uint8_t swizzled[4], value[4]; } smlsi; /* dst, src0, src1, src2 */
+    struct { uint16_t base[4]; } smbo;
+    struct { uint8_t clip_enabled, clip_plane; } dot;
+    struct { uint8_t mode, moe, range, decrement, drc; } memory;
+} GxpOperationDetails;
+
+typedef struct {
+    GxpOpcode opcode;
+    GxpOperationDetails details;
+    GxpComparison comparison; /* Conditional moves compare source zero against zero. */
+    GxpOperand predicate_destination;
+    GxpOperand destination, sources[3]; /* In assembly order. */
+    uint8_t source_count, write_mask; /* Bit zero selects x. Zero if absent or disabled. */
+    uint8_t repeat_count, repeat_mode; /* Additional iterations and vector mode. */
+    uint8_t saturate, scale, end;
+    uint8_t transfer_count, transfer_bits; /* LD/ST element count and width. */
+    int32_t branch_target; /* Signed relative BR offset or absolute BA address. */
+} GxpOperation;
+
 typedef struct {
     uint64_t word;
     GxpDecodeStatus status;
     const char *predicate; /* Static string, empty for unconditional instructions. */
     const char *mnemonic;
     char operands[192];
+    GxpPredicate condition;
+    uint8_t operation_count; /* Zero for unknown or unresolved dual layouts. */
+    GxpOperation operations[2]; /* VDUAL reads both operations before writing. */
 } GxpInstruction;
 
 /* Decode one little-endian word by instruction index, retaining unknown words.

@@ -95,6 +95,9 @@ int main(int argc, char** argv) {
                 GxpInstruction inst{};
                 CHECK(gxp_disasm(code, stream, i, &inst) == GXP_SUCCESS);
                 CHECK(inst.status == GXP_USSE_DECODED);
+                CHECK(inst.operation_count == (std::string_view(inst.mnemonic) == "VDUAL" ? 2 : 1));
+                for (unsigned j = 0; j < inst.operation_count; ++j)
+                    CHECK(inst.operations[j].opcode != GXP_OP_UNKNOWN);
             }
         }
         CHECK(gxp_get_parameter(&p, 0, &param) == GXP_SUCCESS);

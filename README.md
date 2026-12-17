@@ -41,7 +41,7 @@ gxputils disasm shader.gxp --expand-repeats
 
 Use `--expand-repeats` to see estimated registers and destination masks for each iteration of supported vector, move, pack and bitwise instructions. A `?` marks an unresolved register.
 
-The C API exposes [both operations of a VDUAL word](docs/USSE.md#dual-issue-bitwise-operations-and-repeats) through `gxp_decode_dual`, including register names, source swizzles, modifiers and write masks.
+`gxp_disasm` returns [structured operations](docs/USSE.md#structured-operations) alongside each listing. C and C++ callers can inspect opcodes, register banks, immediates, swizzles, predicates and branch offsets directly. Rebuild existing callers with the current `gxp.h` because `GxpInstruction` has grown.
 
 `validate` checks the signature, version, declared length, parameter table, names and instruction ranges. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 

@@ -58,6 +58,51 @@ The disassembler uses instruction names from the encoding where a tool might pri
 
 For texture and memory operations the printed registers describe encoded slots. A shader's external sampler metadata and execution state determine how these operands are used. For SOP instructions the modifier fields follow the encoded selector order. A numeric selector is not a reconstructed blend expression.
 
+### Unresolved operand layouts
+
+The [SGX543 reference](https://wiki.henkaku.xyz/vita/SGX543) and [nativ's USSE notes](https://github.com/TheLostPantheon/nativ/blob/main/docs/usse-isa.md) leave gaps. In particular, nativ §3.12 describes a match on the five major opcode bits alone for I8MAD2.
+
+The [SGX545 ISA XML at ec4f94e](https://github.com/The1TrueJoe/powervr_sgx/blob/ec4f94e7770d099fea65b79c906449dc98f112b5/mesa/src/sgx/isa/sgx.xml) and the related [Linux SGX validation proposal](https://lkml.indiana.edu/2611.1/17370.html) provide the following leads. Both concern a different GPU. The proposal derives its masks from the ISA specification, so the two sources do not independently confirm Vita behavior.
+
+| Family | Candidate fields on SGX545, low bit numbered 0 | What still needs a Vita trace |
+| --- | --- | --- |
+| RLP | Major 14, destination 27–21, source 13–7, predicate operand 15–14, partial flag 34 | Distinguish the predicate operand from the execution predicate. Check count versus mask selection at bit 53. |
+| I8MAD2 | Major 25 is called FPMA on SGX545. It shares the integer multiply-add layout and saturation bit 43. | Verify register routing and color/alpha selectors before treating it like I8MAD. |
+| PCOEFF | Three source numbers occupy 20–14, 13–7 and 6–0. Bits 35–37 select inputs. | Check source banks, pairing and selector meanings. |
+| PTOFF | Bit 47 distinguishes it from PCOEFF. Source fields are zero and bits 43, 50 and 55 can vary. | Verify which fields must be zero and whether any operands are implicit. |
+
+All four retain `GXP_USSE_PARTIAL` and their original word. The decoder leaves unverified source lists empty. A zero source count on a partial word gives no evidence about its actual register reads.
+
+## Structured operations
+
+`gxp_disasm` produces assembly and structured fields in one pass. The C99 API uses fixed storage. Recompile clients against the updated header because the size of `GxpInstruction` changed.
+
+```c
+#include <gxp.h>
+
+/* Count explicit internal-register inputs, including both sides of VDUAL. */
+int internal_inputs(GxpBytes code, GxpStream stream, size_t index) {
+    GxpInstruction inst;
+    if (gxp_disasm(code, stream, index, &inst) != GXP_SUCCESS ||
+        inst.status != GXP_USSE_DECODED) return -1;
+    int count = 0;
+    for (unsigned i = 0; i < inst.operation_count; ++i) {
+        const GxpOperation *op = &inst.operations[i];
+        for (unsigned j = 0; j < op->source_count; ++j)
+            if (op->sources[j].bank == GXP_BANK_INTERNAL) ++count;
+    }
+    return count;
+}
+```
+
+- Check `status` before consuming operations. Unknown words and unsupported dual layouts have zero operations. A recognized partial instruction can expose an opcode and a subset of fields.
+- `condition` applies to the whole word. `predicate_destination` records a predicate written by VTST. A separate data destination is present when write-back is enabled.
+- Sources follow operand order. For memory transfers the order is base, offset, then the extra load operand or stored value. For VPCK the first source holds the combined lane selection. Bitwise immediate values include rotation and inversion. Register operands retain these modifiers.
+- `GXP_BANK_NONE` marks absent or unresolved operands. `GXP_FMT_NONE` means no explicit format was assigned. A mask of zero can mean an absent mask or no enabled lanes. Repeat counts exclude the first iteration. Use the repeat helpers for register estimates.
+- Use `opcode` to select the corresponding `details` member. For example, BR has a signed `branch_target` and `details.branch.save_link`. SMLSI values are raw bytes, interpreted as two-bit selectors or signed steps. The raw word retains additional fields such as packed color selectors, scheduling hints and EMIT sidebands.
+
+This representation describes instruction operands. A later translation pass must resolve control flow, register dependencies, shader bindings and execution semantics.
+
 ## Dual issue, bitwise operations and repeats
 
 VDUAL prints two operations separated by `||`. Both share the encoded source slots. Read both sets of operands before considering either destination written. A dual word counts once.

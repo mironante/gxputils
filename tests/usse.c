@@ -113,6 +113,19 @@ static int check_formats(void) {
                     GxpInstruction inst;
                     CHECK(gxp_disasm((GxpBytes){bytes, 8}, (GxpStream)stream, 0, &inst) == GXP_SUCCESS);
                     CHECK(inst.word == word && inst.mnemonic && inst.predicate);
+                    CHECK(inst.operation_count <= 2 && inst.condition <= GXP_PRED_NOT_P2);
+                    if (inst.status == GXP_USSE_UNKNOWN) CHECK(!inst.operation_count);
+                    if (inst.status == GXP_USSE_DECODED)
+                        CHECK(inst.operation_count == (major == 4 || major == 5 ? 2 : 1));
+                    for (unsigned k = 0; k < inst.operation_count; ++k) {
+                        const GxpOperation *op = &inst.operations[k];
+                        CHECK(op->opcode != GXP_OP_UNKNOWN && op->source_count <= 3);
+                        CHECK(op->write_mask <= 15 && op->repeat_count <= 15);
+                        for (unsigned j = 0; j < op->source_count; ++j) {
+                            CHECK(op->sources[j].bank != GXP_BANK_NONE);
+                            CHECK(op->sources[j].swizzle[4] == 0);
+                        }
+                    }
                     CHECK(strlen(inst.operands) < sizeof inst.operands - 1);
                 }
             }
@@ -176,7 +189,58 @@ static int check_dual(void) {
     return 0;
 }
 
+static int check_operations(void) {
+    uint8_t bytes[8];
+    GxpInstruction inst;
+    const GxpOperation *op = inst.operations;
+    GxpBytes code = {bytes, sizeof bytes};
+    encode(bytes, MAJOR(1) | F(6,56) | F(5,39) | F(3,37) | F(1,32) |
+                  F(2,22) | F(1,12) | F(61,6) | 4);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(inst.condition == GXP_PRED_NOT_P2 && inst.operation_count == 1);
+    CHECK(op->opcode == GXP_OP_VADD && op->source_count == 2 && op->write_mask == 5);
+    CHECK(op->destination.bank == GXP_BANK_OUTPUT && op->destination.value == 4);
+    CHECK(op->destination.format == GXP_FMT_F32);
+    CHECK(op->sources[0].bank == GXP_BANK_INTERNAL && op->sources[0].value == 1);
+    CHECK(op->sources[0].absolute && op->sources[0].negate);
+    CHECK(op->sources[1].bank == GXP_BANK_TEMP && op->sources[1].value == 8);
+    CHECK(!strcmp(op->sources[1].swizzle, "xxxx"));
+    CHECK(gxp_disasm(code, GXP_SECONDARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(op->destination.bank == GXP_BANK_SECONDARY && op->sources[0].bank == GXP_BANK_INTERNAL);
+    CHECK(op->sources[1].bank == GXP_BANK_SECONDARY);
+
+    encode(bytes, MAJOR(7) | F(1,46) | F(5,40) | F(1,54) | F(1,39) |
+                  F(2,44) | F(2,12) | F(3,6) | 4);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(op->opcode == GXP_OP_VMOVC && op->comparison == GXP_COMPARE_LE);
+    CHECK(op->source_count == 3 && op->repeat_count == 2);
+    CHECK(op->sources[0].value == 4 && op->sources[1].value == 6 && op->sources[2].value == 8);
+
+    encode(bytes, MAJOR(29) | F(1,36) | F(15,44) | F(1,35));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(op->opcode == GXP_OP_LDA && op->transfer_bits == 16 && op->transfer_count == 16);
+    CHECK(op->details.memory.decrement && op->source_count == 3);
+    encode(bytes, SPECIAL(0,0) | F(1,41) | F(1,38) | 0xffffa);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(op->opcode == GXP_OP_BR && op->branch_target == -6 && op->details.branch.save_link);
+    CHECK(!op->source_count && op->destination.bank == GXP_BANK_NONE);
+
+    const uint64_t words[] = {MAJOR(14), MAJOR(25) | F(1,43), SPECIAL(0,3), SPECIAL(0,3) | F(1,47)};
+    const GxpOpcode ids[] = {GXP_OP_RLP, GXP_OP_I8MAD2, GXP_OP_PCOEFF, GXP_OP_PTOFF};
+    for (unsigned i = 0; i < 4; ++i) {
+        encode(bytes, words[i]);
+        CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+        CHECK(inst.word == words[i] && inst.status == GXP_USSE_PARTIAL && inst.operation_count == 1);
+        CHECK(op->opcode == ids[i] && !op->source_count && op->destination.bank == GXP_BANK_NONE);
+        CHECK(op->saturate == (i == 1));
+    }
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 1, &inst) == GXP_OUT_OF_RANGE);
+    CHECK(!inst.operation_count && op->opcode == GXP_OP_UNKNOWN);
+    return 0;
+}
+
 int main(void) {
+    CHECK(check_operations() == 0);
     CHECK(check_dual() == 0);
     CHECK(check_formats() == 0);
     uint8_t bytes[17] = {0};
@@ -224,6 +288,10 @@ int main(void) {
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(inst.status == GXP_USSE_DECODED && !strcmp(inst.mnemonic, "VDUAL"));
     CHECK(!strcmp(inst.operands, "F32 VMOV i0.xyz, r6.xyz || VSSQ r0.x, i0.xyz"));
+    CHECK(inst.operation_count == 2 && inst.operations[0].opcode == GXP_OP_VMOV);
+    CHECK(inst.operations[1].opcode == GXP_OP_VSSQ && inst.operations[1].write_mask == 1);
+    CHECK(inst.operations[0].destination.bank == GXP_BANK_INTERNAL);
+    CHECK(inst.operations[1].sources[0].bank == GXP_BANK_INTERNAL);
     encode(bytes + 1, dual | (1ULL << 42) | (1ULL << 59) | (1ULL << 54));
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(!strcmp(inst.operands, "F32 VMOV r0.xy, r6.xyzw || VSSQ i0.xyzw, i0.xyzw"));
@@ -235,6 +303,8 @@ int main(void) {
     encode(bytes + 1, bw | (31ULL << 38) | 3);
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(!strcmp(inst.mnemonic, "OR") && !strcmp(inst.operands, "U32 r0, r0, #0x80000001 repeat=0"));
+    CHECK(inst.operations[0].sources[1].bank == GXP_BANK_IMMEDIATE);
+    CHECK(inst.operations[0].sources[1].value == UINT32_C(0x80000001));
     encode(bytes + 1, bw | (1ULL << 34) | (1ULL << 43) | (16ULL << 38) | (1ULL << 14));
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(!strcmp(inst.operands, "U16 r0, r0, #0xff7f repeat=0"));

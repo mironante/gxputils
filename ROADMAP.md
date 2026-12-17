@@ -15,6 +15,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 ## 0.2 — USSE disassembly
 
+- [x] Expose structured operations for both instruction streams, including dual issue, typed operands and control-flow fields.
+- [x] Compare the four unresolved families with the related SGX545 field definitions and [record candidate layouts](docs/USSE.md#unresolved-operand-layouts).
 - [x] Implement `disasm` with offsets, raw words, registers, swizzles, masks and predicates for [supported formats](docs/USSE.md).
 - [x] List both streams and report decoded, partial and unknown counts for each.
 - [x] Decode the sample VDUAL, SMLSI, bitwise and vertex EMIT instructions. Track linear SMLSI offsets per stream.
