@@ -4,13 +4,14 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 ## 0.1 — Foundation and inspection
 
-- [x] Initialize Git, C++20 static library, CMake presets and desktop CLI.
+- [x] Initialize Git, C99 static library, CMake presets and C++20 desktop CLI.
+- [x] Share one public header (`gxp.h`) across C and C++ consumers and test both languages.
 - [x] Add Windows, Linux and macOS CI configuration and CTest coverage.
 - [x] Read GXP 1.5 stage, names, parameter records and primary/secondary streams.
 - [x] Implement `info`, structural `validate`, help and version. Test synthetic and malformed inputs in CI and four private shader binaries locally.
 - [x] Cross-compile the core using VitaSDK in WSL.
 - [ ] Check remaining sections, overlapping ranges and additional GXP versions against more fixtures.
-- [ ] Add JSON reflection, a C API and installation/export targets.
+- [ ] Add JSON reflection and installation/export targets.
 
 ## 0.2 — USSE disassembly
 
@@ -36,6 +37,9 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
 
 ## Vita integration
+
+- [x] Cross-build the [C++ inspector](examples/vita/inspect/) as a VPK using the same C API as the desktop CLI.
+- [ ] Verify the inspection report on a physical Vita.
 
 - [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).

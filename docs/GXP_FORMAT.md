@@ -23,4 +23,4 @@ Each USSE instruction occupies eight bytes. The reader exposes raw byte spans, i
 
 For example, clear_f.gxp stores 0xa4 at 0x28. The first record begins at 0xcc, and its name begins 0x10 bytes later at 0xdc. The name terminator falls inside the declared 234 bytes. The file has two extra padding bytes.
 
-These notes describe the sample layout and the checks implemented in [program.cpp](../src/program.cpp). See [Vita3K GXM types](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/include/gxm/types.h) and [VitaSDK GXM enums](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h) for field definitions.
+These notes describe the sample layout and the checks implemented in [program.c](../src/program.c). See [Vita3K GXM types](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/include/gxm/types.h) and [VitaSDK GXM enums](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h) for field definitions.

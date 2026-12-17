@@ -1,0 +1,66 @@
+#ifndef GXPUTILS_GXP_H
+#define GXPUTILS_GXP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    GXP_SUCCESS = 0,
+    GXP_INVALID_ARGUMENT,
+    GXP_TRUNCATED_HEADER,
+    GXP_INVALID_SIGNATURE,
+    GXP_UNSUPPORTED_VERSION,
+    GXP_INVALID_SIZE,
+    GXP_INVALID_TABLE,
+    GXP_INVALID_PRIMARY,
+    GXP_INVALID_SECONDARY,
+    GXP_INVALID_SECONDARY_END,
+    GXP_INVALID_NAME,
+    GXP_OUT_OF_RANGE
+} GxpResult;
+
+typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
+typedef enum {
+    GXP_CATEGORY_ATTRIBUTE = 0,
+    GXP_CATEGORY_UNIFORM = 1,
+    GXP_CATEGORY_SAMPLER = 2,
+    GXP_CATEGORY_UNIFORM_BUFFER = 4
+} GxpCategory;
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+} GxpBytes;
+
+/* Read-only views. Keep the original input alive and unchanged during use.
+ * Instruction streams use byte lengths and may be unaligned. */
+typedef struct {
+    GxpBytes bytes;
+    GxpBytes primary;
+    GxpBytes secondary;
+    GxpStage stage;
+    uint32_t parameter_count;
+    size_t parameter_offset;
+} GxpProgram;
+
+typedef struct {
+    const char *name; /* Borrowed, NUL-terminated. */
+    uint8_t category; /* GxpCategory or an unrecognized raw value. */
+    uint8_t type, components, container, semantic, semantic_index;
+    uint32_t array_size, resource_index;
+} GxpParameter;
+
+/* Output objects are cleared on failure. No allocation or cleanup is needed. */
+GxpResult gxp_parse(GxpProgram *out, const void *data, size_t size);
+/* Pass a program returned by a successful gxp_parse call. */
+GxpResult gxp_get_parameter(const GxpProgram *program, size_t index, GxpParameter *out);
+const char *gxp_result_string(GxpResult result);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

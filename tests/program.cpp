@@ -1,4 +1,7 @@
-#include <gxp/program.hpp>
+#include <gxp.h>
+#include <cstdint>
+#include <span>
+#include <string_view>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -36,24 +39,22 @@ std::vector<std::uint8_t> synthetic(bool fragment) {
 }
 
 int main(int argc, char** argv) {
-    using gxp::Category;
-    using gxp::Stage;
     struct Sample {
         const char* file;
-        Stage stage;
+        GxpStage stage;
         unsigned count, primary, secondary;
-        Category first;
+        GxpCategory first;
         const char* name;
     };
     constexpr Sample generated[] = {
-        {nullptr, Stage::vertex, 1, 1, 1, Category::attribute, "testTint"},
-        {nullptr, Stage::fragment, 1, 1, 0, Category::uniform, "testTint"}
+        {nullptr, GXP_STAGE_VERTEX, 1, 1, 1, GXP_CATEGORY_ATTRIBUTE, "testTint"},
+        {nullptr, GXP_STAGE_FRAGMENT, 1, 1, 0, GXP_CATEGORY_UNIFORM, "testTint"}
     };
     constexpr Sample local[] = {
-        {"clear_f.gxp", Stage::fragment, 1, 2, 0, Category::uniform, "u_clear_color"},
-        {"clear_v.gxp", Stage::vertex, 1, 4, 0, Category::attribute, "position"},
-        {"fragmentShader.gxp", Stage::fragment, 1, 6, 0, Category::sampler, "textureSampler"},
-        {"vertexShader.gxp", Stage::vertex, 10, 74, 53, Category::attribute, "IN.position"}
+        {"clear_f.gxp", GXP_STAGE_FRAGMENT, 1, 2, 0, GXP_CATEGORY_UNIFORM, "u_clear_color"},
+        {"clear_v.gxp", GXP_STAGE_VERTEX, 1, 4, 0, GXP_CATEGORY_ATTRIBUTE, "position"},
+        {"fragmentShader.gxp", GXP_STAGE_FRAGMENT, 1, 6, 0, GXP_CATEGORY_SAMPLER, "textureSampler"},
+        {"vertexShader.gxp", GXP_STAGE_VERTEX, 10, 74, 53, GXP_CATEGORY_ATTRIBUTE, "IN.position"}
     };
     const bool use_local = argc == 2 && std::string_view(argv[1]) == "--local";
     const auto cases = use_local ? std::span<const Sample>(local) : std::span<const Sample>(generated);
@@ -64,49 +65,53 @@ int main(int argc, char** argv) {
             CHECK(file);
             data.assign(std::istreambuf_iterator<char>(file), {});
         } else {
-            data = synthetic(s.stage == Stage::fragment);
-            if (s.stage == Stage::fragment) {
+            data = synthetic(s.stage == GXP_STAGE_FRAGMENT);
+            if (s.stage == GXP_STAGE_FRAGMENT) {
                 std::ofstream out("synthetic.gxp", std::ios::binary);
                 out.write(reinterpret_cast<const char*>(data.data()), data.size());
                 out.close();
                 CHECK(out);
             }
         }
-        gxp::Program p;
-        CHECK(p.parse(data).empty());
-        CHECK(p.stage() == s.stage);
-        CHECK(p.parameter_count() == s.count);
-        CHECK(p.primary().size() == s.primary * 8);
-        CHECK(p.secondary().size() == s.secondary * 8);
-        CHECK(p.parameter(0)->category == s.first);
-        CHECK(p.parameter(0)->name == s.name);
-        CHECK(!p.parameter(s.count));
+        GxpProgram p{};
+        GxpParameter param{};
+        CHECK(gxp_parse(&p, data.data(), data.size()) == GXP_SUCCESS);
+        CHECK(p.stage == s.stage);
+        CHECK(p.parameter_count == s.count);
+        CHECK(p.primary.size == s.primary * 8);
+        CHECK(p.secondary.size == s.secondary * 8);
+        CHECK(gxp_get_parameter(&p, 0, &param) == GXP_SUCCESS);
+        CHECK(param.category == s.first);
+        CHECK(std::string_view(param.name) == s.name);
+        CHECK(gxp_get_parameter(&p, s.count, &param) == GXP_OUT_OF_RANGE);
         if (s.count == 10) {
-            CHECK(p.parameter(3)->array_size == 4);
-            CHECK(p.parameter(9)->name == "reflectivity");
-            CHECK(p.parameter(9)->resource_index == 56);
+            CHECK(gxp_get_parameter(&p, 3, &param) == GXP_SUCCESS);
+            CHECK(param.array_size == 4);
+            CHECK(gxp_get_parameter(&p, 9, &param) == GXP_SUCCESS);
+            CHECK(std::string_view(param.name) == "reflectivity");
+            CHECK(param.resource_index == 56);
         }
-        const auto length = p.bytes().size();
-        CHECK(p.parse(gxp::Bytes(data).first(length)).empty());
+        const auto length = p.bytes.size;
+        CHECK(gxp_parse(&p, data.data(), length) == GXP_SUCCESS);
         for (std::size_t i = 0; i < length; ++i) {
-            CHECK(!p.parse(gxp::Bytes(data).first(i)).empty());
-            CHECK(p.bytes().empty() && !p.parameter(0));
+            CHECK(gxp_parse(&p, data.data(), i) != GXP_SUCCESS);
+            CHECK(!p.bytes.size && !p.parameter_count);
         }
         for (int field : {0, 4, 8, 0x24, 0x28, 0x3c, 0x40, 0x44}) {
             auto bad = data;
             bad[field == 4 ? 4 : field + 3] = 0xff;
-            CHECK(!p.parse(bad).empty());
+            CHECK(gxp_parse(&p, bad.data(), bad.size()) != GXP_SUCCESS);
         }
         auto invalid_name = data;
         const auto table = 0x28 + data[0x28] + (data[0x29] << 8);
         invalid_name[table + 3] = 0xff;
-        CHECK(!p.parse(invalid_name).empty());
+        CHECK(gxp_parse(&p, invalid_name.data(), invalid_name.size()) != GXP_SUCCESS);
         if (s.secondary) {
             auto bad = data;
             bad[0x4c]++;
-            CHECK(!p.parse(bad).empty());
+            CHECK(gxp_parse(&p, bad.data(), bad.size()) != GXP_SUCCESS);
         }
         data[length - 1] = 'X';
-        CHECK(!p.parse(data).empty());
+        CHECK(gxp_parse(&p, data.data(), data.size()) != GXP_SUCCESS);
     }
 }

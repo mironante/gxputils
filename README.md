@@ -1,12 +1,12 @@
 # gxputils
 
-Inspect PlayStation Vita GXP 1.5 shaders from the command line or from C++20. The project includes a desktop executable, `gxputils`, and a dependency-free static library, `libgxp`.
+Inspect PlayStation Vita GXP 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
 **Current scope** — read shader metadata, check selected binary structures and access raw USSE instruction streams. Compilation, decompilation and native GXM rendering are [planned](ROADMAP.md).
 
 ## Build and test
 
-Use CMake 3.24 or newer and a C++20 compiler. From the repository root on Windows, Linux or macOS, run
+Use CMake 3.24 or newer with C99 and C++20 compilers. From the repository root on Windows, Linux or macOS, run
 
 ```sh
 cmake --preset desktop
@@ -44,21 +44,28 @@ add_subdirectory(external/gxputils)
 target_link_libraries(mygame PRIVATE gxp::core)
 ```
 
-```cpp
-#include <gxp/program.hpp>
-#include <cstdio>
+Both C and C++ applications use the same API. When embedded with `add_subdirectory`, the library builds by default without the CLI or tests. For a standalone C-only build, configure with `-DGXP_BUILD_CLI=OFF -DGXP_BUILD_TESTS=OFF`.
 
-void inspect(gxp::Bytes bytes) {
-    gxp::Program shader;
-    if (auto error = shader.parse(bytes); !error.empty()) {
-        std::printf("%.*s\n", int(error.size()), error.data());
+```c
+#include <gxp.h>
+#include <stdio.h>
+
+void inspect(const void *data, size_t size) {
+    GxpProgram shader;
+    GxpResult result = gxp_parse(&shader, data, size);
+    if (result != GXP_SUCCESS) {
+        puts(gxp_result_string(result));
         return;
     }
-    std::printf("%zu parameters\n", shader.parameter_count());
+    for (size_t i = 0; i < shader.parameter_count; ++i) {
+        GxpParameter param;
+        if (gxp_get_parameter(&shader, i, &param) == GXP_SUCCESS)
+            puts(param.name);
+    }
 }
 ```
 
-Pass a span of immutable bytes. The caller owns the storage and must keep it alive and unchanged while using the program, names or instruction spans. The core performs no file I/O or heap allocation.
+The program, parameter names and instruction streams borrow the input buffer. Keep it alive and unchanged while using them. The core performs no file I/O or heap allocation. Users of the original preview should replace `<gxp/program.hpp>` and `gxp::Program` with `<gxp.h>` and `GxpProgram`.
 
 ## Cross-compile for Vita
 
@@ -71,7 +78,7 @@ cmake --preset vita
 cmake --build --preset vita
 ```
 
-This produces `build/vita/libgxp.a` for ARM. The [triangle example](examples/vita/triangle/) contains matching GLSL and Cg inputs and the planned device test. There is no runnable VPK yet.
+This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to the configure command to package the [C++ inspector](examples/vita/inspect/) as a VPK. The separate [triangle example](examples/vita/triangle/) contains GLSL and Cg inputs for a future rendering test.
 
 See the [binary format notes](docs/GXP_FORMAT.md) and [roadmap](ROADMAP.md) for coverage and references.
 
