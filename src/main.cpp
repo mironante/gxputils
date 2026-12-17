@@ -1,4 +1,4 @@
-#include <gxp.h>
+#include "listing.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace {
-constexpr auto usage = "Usage: gxputils info|validate|bindings|values|disasm|cfg FILE.gxp\n"
+constexpr auto usage = "Usage: gxputils info|validate|bindings|values|pseudocode|disasm|cfg FILE.gxp\n"
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
@@ -61,15 +61,6 @@ struct References {
     }
 };
 
-constexpr const char* varying_names[] = {"unknown", "POSITION", "COLOR", "FOG", "TEXCOORD",
-                                     "PSIZE", "POINTCOORD", "CLIP"};
-
-void print_varying(const GxpBinding& b) {
-    std::cout << varying_names[b.varying];
-    if (b.varying == GXP_VARYING_COLOR || b.varying == GXP_VARYING_TEXCOORD ||
-        b.varying == GXP_VARYING_CLIP) std::cout << b.varying_index;
-}
-
 void print_binding(const GxpBinding* b, void* context) {
     if (b->kind == GXP_BIND_PARAMETER) {
         const auto& p = b->parameter;
@@ -101,7 +92,7 @@ void print_binding(const GxpBinding* b, void* context) {
     } else {
         if (b->kind == GXP_BIND_TEXTURE_QUERY) std::cout << "texture query unit=" << b->resource << " via ";
         else std::cout << (b->kind == GXP_BIND_INPUT ? "input " : "output ");
-        print_varying(*b);
+        std::cout << varying_name(*b);
     }
     if (b->bank == GXP_BANK_NONE) {
         std::cout << " -> unresolved\n";
@@ -143,29 +134,7 @@ bool bindings(const GxpProgram& program) {
     return gxp_visit_bindings(&program, print_binding, &refs) == GXP_SUCCESS;
 }
 
-const char* expression(const GxpValue& v) {
-    if (v.kind == GXP_VALUE_ABS) return "abs";
-    if (v.kind == GXP_VALUE_NEGATE) return "neg";
-    switch (v.opcode) {
-    case GXP_OP_VPCK: return v.format == GXP_FMT_F16 ? "half" : "float";
-    case GXP_OP_VMUL: case GXP_OP_FMUL: return "mul";
-    case GXP_OP_VADD: case GXP_OP_FADD: return "add";
-    case GXP_OP_VMAD: case GXP_OP_FMAD: case GXP_OP_VMAD2:
-    case GXP_OP_VMAD3: case GXP_OP_VMAD4: return "mad";
-    case GXP_OP_VDP: case GXP_OP_VDP3: case GXP_OP_VDP4: case GXP_OP_VSSQ:
-        return v.argument_count == 6 ? "dot3" : "dot4";
-    case GXP_OP_VMIN: return "min";
-    case GXP_OP_VMAX: return "max";
-    case GXP_OP_VFRC: return "fract";
-    case GXP_OP_VRCP: case GXP_OP_FRCP: return "rcp";
-    case GXP_OP_VRSQ: case GXP_OP_FRSQ: return "rsqrt";
-    case GXP_OP_VLOG: case GXP_OP_FLOG: return "log2";
-    case GXP_OP_VEXP: case GXP_OP_FEXP: return "exp2";
-    default: return "unknown";
-    }
-}
-
-bool values(const GxpProgram& program) {
+bool values(const GxpProgram& program, bool pseudocode) {
     std::size_t count = 0;
     if (gxp_reconstruct(&program, nullptr, 0, &count) != GXP_SUCCESS ||
         count > 128 * 1024 * 1024 / sizeof(GxpValue)) {
@@ -178,6 +147,7 @@ bool values(const GxpProgram& program) {
     if (gxp_visit_bindings(&program, [](const GxpBinding* row, void* context) {
         static_cast<std::vector<GxpBinding>*>(context)->push_back(*row);
     }, &resources) != GXP_SUCCESS) return false;
+    if (pseudocode) return print_pseudocode(program, nodes, resources);
 
     // Follow output roots backwards without recursively duplicating expressions.
     std::vector<bool> used(count + 1);
@@ -208,7 +178,7 @@ bool values(const GxpProgram& program) {
             } else {
                 if (b.kind == GXP_BIND_TEXTURE_QUERY) std::cout << "sample(unit" << b.resource << ", ";
                 else std::cout << "in.";
-                print_varying(b);
+                std::cout << varying_name(b);
                 if (b.kind == GXP_BIND_TEXTURE_QUERY) std::cout << ")";
             }
             if (b.components > 1) std::cout << "." << "xyzw"[v.component];
@@ -219,7 +189,7 @@ bool values(const GxpProgram& program) {
         if (!used[i] || v.kind == GXP_VALUE_INPUT || v.kind == GXP_VALUE_CONSTANT) continue;
         if (v.kind == GXP_VALUE_OUTPUT) {
             std::cout << "out.";
-            print_varying(resources[v.binding]);
+            std::cout << varying_name(resources[v.binding]);
             std::cout << "." << "xyzw"[v.component] << " = ";
             reference(v.arguments[0]);
             std::cout << '\n';
@@ -366,7 +336,7 @@ int main(int argc, char** argv) {
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
     if ((argc != 3 && !expand && !deps) ||
         (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
-         command != "bindings" && command != "values")) {
+         command != "bindings" && command != "values" && command != "pseudocode")) {
         std::cerr << usage;
         return 2;
     }
@@ -388,7 +358,8 @@ int main(int argc, char** argv) {
     }
     if (command == "info") info(program);
     else if (command == "bindings") return bindings(program) ? 0 : 1;
-    else if (command == "values") return values(program) ? 0 : 1;
+    else if (command == "values" || command == "pseudocode")
+        return values(program, command == "pseudocode") ? 0 : 1;
     else if (command == "cfg") {
         if (!cfg(program.primary, GXP_PRIMARY, deps) || !cfg(program.secondary, GXP_SECONDARY, deps)) return 1;
     }

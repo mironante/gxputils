@@ -117,6 +117,14 @@ Call `gxp_reconstruct(program, NULL, 0, &count)` to size the result. Provide tha
 
 The graph describes symbolic dependencies. It does not simulate GPU rounding, arbitrary bit reinterpretation, interpolation, texture filtering or dynamic flow. The separate CFG analysis below can inspect shaders that need control-flow joins.
 
+### Expression simplification
+
+`gxp_simplify_values(values, &count, scratch, capacity)` edits a reconstructed graph in place. Allocate a separate array of at least `count` scratch words of type `uint32_t`. The pass checks argument bounds and definition order before editing. It redirects references, walks backwards from every output and gap, then compacts the live records and updates `count`. Keep a copy if the original IDs matter. Binding indices and instruction locations survive compaction.
+
+The display rules remove same-format multiplication by one and addition of zero, collapse double negation and repeated absolute value, and fold negation and absolute value of constants. They retain multiplication by zero, conversions and multiply-add boundaries. These algebraic rewrites can change signed zero or exceptional floating-point behavior. Use the original graph for work that depends on hardware precision.
+
+`gxputils pseudocode FILE.gxp` groups adjacent independent lanes from the same instruction, renders dot operands as vectors and labels texture queries by sampler when available. Temporary names are generated. The listing preserves gaps even if the output no longer uses the affected register. An unresolved output component appears as `?`. An empty output list means the reader found no reflected outputs.
+
 ## Control-flow analysis
 
 Run `gxputils cfg shader.gxp` or call `gxp_control_flow` separately for each stream. Provide an array of `code.size / 8` basic blocks as scratch and result storage. The first `count` entries describe the blocks in program order. The library uses no heap allocation or recursive traversal.

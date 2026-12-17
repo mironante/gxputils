@@ -32,6 +32,7 @@ Put the executable directory on your PATH and replace `shader.gxp` with your own
 gxputils info shader.gxp
 gxputils bindings shader.gxp
 gxputils values shader.gxp
+gxputils pseudocode shader.gxp
 gxputils validate shader.gxp
 gxputils disasm shader.gxp
 gxputils disasm shader.gxp --expand-repeats
@@ -67,6 +68,19 @@ out.COLOR0.x = %5
 Each numbered value can feed several expressions. A `?` means the value could not be established. The CLI reports gaps and continues to display any known outputs. The C API now includes `gxp_reconstruct` and extends `GxpBinding` with storage type and literal data. Rebuild clients and use the current binding order when matching value IDs to resources.
 
 `validate` checks the signature, version, declared length, parameter table, names, instruction ranges and the binding tables used by the reader. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
+
+### Read shader pseudocode
+
+Run `build/Windows/Release/gxputils.exe pseudocode build/Windows/values.gxp` after the Windows tests. The same fixture now reads as a vector assignment.
+
+```text
+fragment {
+    half4 v1 = half4(testTint);
+    out.COLOR0 = v1;
+}
+```
+
+The listing groups lanes, shows swizzles and dot products, and keeps precision conversions visible. A `?` marks an unresolved component. Use `values` to inspect the original scalar graph and `cfg` to investigate branches. This is [symbolic pseudocode](docs/USSE.md#expression-simplification), unsuitable for compiling as Cg or GLSL.
 
 ## Embed libgxp
 

@@ -148,6 +148,12 @@ typedef struct {
 GxpResult gxp_reconstruct(const GxpProgram *program, GxpValue *values, size_t capacity,
                          size_t *count);
 
+/* Simplify a reconstructed graph in place for symbolic display. Supply one
+ * disjoint scratch word per record. On success *count is the compacted size
+ * and IDs refer to the new order. Output and gap records are preserved. */
+GxpResult gxp_simplify_values(GxpValue *values, size_t *count, uint32_t *scratch,
+                             size_t capacity);
+
 typedef enum {
     GXP_PRED_ALWAYS, GXP_PRED_P0, GXP_PRED_P1, GXP_PRED_P2, GXP_PRED_P3,
     GXP_PRED_NOT_P0, GXP_PRED_NOT_P1, GXP_PRED_PN, GXP_PRED_NOT_P2

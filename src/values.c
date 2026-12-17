@@ -293,3 +293,78 @@ GxpResult gxp_reconstruct(const GxpProgram *program, GxpValue *values, size_t ca
     *count = b.count;
     return values && capacity < b.count ? GXP_INSUFFICIENT_STORAGE : GXP_SUCCESS;
 }
+
+/* Arguments have already been redirected to their simplest earlier IDs.
+ * Keep mixed-precision operations and multiply-add rounding boundaries. */
+static uint32_t simplify(GxpValue *values, GxpValue *v) {
+    if (v->kind == GXP_VALUE_NEGATE || v->kind == GXP_VALUE_ABS) {
+        if (v->argument_count != 1 || !v->arguments[0]) return 0;
+        const GxpValue *a = &values[v->arguments[0] - 1];
+        if (v->format != a->format) return 0;
+        if (a->kind == GXP_VALUE_CONSTANT) {
+            v->constant = a->constant;
+            if (v->kind == GXP_VALUE_NEGATE || v->constant < 0) v->constant = -v->constant;
+            else if (v->constant == 0) v->constant = 0;
+            v->kind = GXP_VALUE_CONSTANT;
+            v->argument_count = 0;
+            v->arguments[0] = 0;
+        } else if (a->kind == v->kind && a->argument_count == 1) {
+            return v->kind == GXP_VALUE_NEGATE ? a->arguments[0] : v->arguments[0];
+        }
+        return 0;
+    }
+    if (v->kind != GXP_VALUE_OPERATION || v->argument_count != 2 ||
+        !v->arguments[0] || !v->arguments[1]) return 0;
+    for (unsigned j = 0; j < 2; ++j) {
+        const GxpValue *c = &values[v->arguments[j] - 1];
+        uint32_t other = v->arguments[1 - j];
+        if (c->kind != GXP_VALUE_CONSTANT || c->format != v->format ||
+            values[other - 1].format != v->format) continue;
+        if ((v->opcode == GXP_OP_VMUL || v->opcode == GXP_OP_FMUL) && c->constant == 1)
+            return other;
+        if ((v->opcode == GXP_OP_VADD || v->opcode == GXP_OP_FADD) && c->constant == 0)
+            return other;
+    }
+    return 0;
+}
+
+GxpResult gxp_simplify_values(GxpValue *values, size_t *count, uint32_t *scratch,
+                             size_t capacity) {
+    if (!count || (*count && (!values || !scratch))) return GXP_INVALID_ARGUMENT;
+    size_t n = *count;
+    if (n >= UINT32_MAX || n > SIZE_MAX / sizeof *values) return GXP_INVALID_SIZE;
+    if (capacity < n) return GXP_INSUFFICIENT_STORAGE;
+    /* Check the whole graph before mutating any of it. */
+    for (size_t i = 0; i < n; ++i) {
+        if (values[i].argument_count > 8) return GXP_INVALID_ARGUMENT;
+        for (unsigned j = 0; j < values[i].argument_count; ++j)
+            if (values[i].arguments[j] > i) return GXP_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        GxpValue *v = &values[i];
+        for (unsigned j = 0; j < v->argument_count; ++j)
+            if (v->arguments[j]) v->arguments[j] = scratch[v->arguments[j] - 1];
+        uint32_t replacement = simplify(values, v);
+        scratch[i] = replacement ? replacement : (uint32_t)i + 1;
+    }
+    /* Reuse the redirect table first for liveness, then for compact IDs. */
+    if (n) memset(scratch, 0, n * sizeof *scratch);
+    for (size_t i = n; i > 0; --i) {
+        const GxpValue *v = &values[i - 1];
+        if (v->kind == GXP_VALUE_OUTPUT || v->kind == GXP_VALUE_GAP) scratch[i - 1] = 1;
+        if (!scratch[i - 1]) continue;
+        for (unsigned j = 0; j < v->argument_count; ++j)
+            if (v->arguments[j]) scratch[v->arguments[j] - 1] = 1;
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (!scratch[i]) continue;
+        GxpValue v = values[i];
+        for (unsigned j = 0; j < v.argument_count; ++j)
+            if (v.arguments[j]) v.arguments[j] = scratch[v.arguments[j] - 1];
+        values[kept++] = v;
+        scratch[i] = (uint32_t)kept;
+    }
+    *count = kept;
+    return GXP_SUCCESS;
+}

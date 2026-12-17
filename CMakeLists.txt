@@ -30,7 +30,7 @@ if(GXP_BUILD_VITA_SAMPLE)
 endif()
 
 if(GXP_BUILD_CLI)
-    add_executable(gxputils src/main.cpp)
+    add_executable(gxputils src/main.cpp src/pseudocode.cpp)
     target_link_libraries(gxputils PRIVATE gxp::core)
     target_compile_definitions(gxputils PRIVATE GXP_VERSION="${PROJECT_VERSION}")
 endif()
@@ -60,6 +60,13 @@ if(GXP_BUILD_TESTS)
         add_test(NAME info COMMAND gxputils info synthetic.gxp)
         add_test(NAME bindings COMMAND gxputils bindings bindings.gxp)
         add_test(NAME values COMMAND gxputils values values.gxp)
+        add_test(NAME pseudocode COMMAND gxputils pseudocode values.gxp)
+        set_tests_properties(pseudocode PROPERTIES FIXTURES_REQUIRED synthetic_gxp
+                             PASS_REGULAR_EXPRESSION "half4[(]testTint[)].*out.COLOR0 = "
+                             FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
+        add_test(NAME pseudocode_gap COMMAND gxputils pseudocode flow.gxp)
+        set_tests_properties(pseudocode_gap PROPERTIES FIXTURES_REQUIRED synthetic_gxp
+                             PASS_REGULAR_EXPRESSION "Unresolved primary")
         set_tests_properties(values PROPERTIES FIXTURES_REQUIRED synthetic_gxp
                              PASS_REGULAR_EXPRESSION "half[(]testTint.w[)].*out.COLOR0.w = %8"
                              FAIL_REGULAR_EXPRESSION "Partial|Unresolved")

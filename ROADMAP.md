@@ -37,6 +37,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Reflect GXM parameter bindings, sampler words, non-dependent texture queries and stage interfaces through `gxp_visit_bindings` and `bindings`. Count encoded register references in both streams.
 - [x] Reconstruct scalar expressions for supported straight-line operations through register reuse, secondary setup, repeats and dual issue. Expose outputs through `values` and `gxp_reconstruct`.
 - [x] Check the clear-color, position and texture-query expression structure against local shader pairs.
+- [x] Simplify straight-line expressions with `gxp_simplify_values` and display typed vectors, swizzles, dot products and unresolved lanes with `pseudocode`.
 - [ ] Resolve memory-only uniforms, packed varyings and texture-buffer layouts before assigning backend bindings.
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
 - [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.

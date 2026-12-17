@@ -153,7 +153,65 @@ static int check_bindings(void) {
     return 0;
 }
 
+static int test_simplify(void) {
+    GxpValue v[13] = {0};
+    uint32_t scratch[13];
+    size_t count = 13;
+    for (unsigned i = 0; i < count; ++i) v[i].format = GXP_FMT_F32;
+    v[0].kind = GXP_VALUE_INPUT;
+    v[1].kind = GXP_VALUE_CONSTANT;
+    v[1].constant = 1;
+    v[2].kind = GXP_VALUE_OPERATION;
+    v[2].opcode = GXP_OP_VMUL;
+    v[2].argument_count = 2;
+    v[2].arguments[0] = 2;
+    v[2].arguments[1] = 1;
+    v[3].kind = GXP_VALUE_CONSTANT;
+    v[4] = v[2];
+    v[4].opcode = GXP_OP_FADD;
+    v[4].arguments[0] = 3;
+    v[4].arguments[1] = 4;
+    for (unsigned i = 5; i <= 6; ++i) {
+        v[i].kind = GXP_VALUE_NEGATE;
+        v[i].argument_count = 1;
+        v[i].arguments[0] = i;
+    }
+    v[7].kind = GXP_VALUE_OUTPUT;
+    v[7].argument_count = 1;
+    v[7].arguments[0] = 7;
+    v[8].kind = GXP_VALUE_GAP;
+    v[9] = v[7];
+    v[9].arguments[0] = 0;
+    v[10] = v[2]; /* Dead expression. */
+    v[11] = v[2];
+    v[11].arguments[0] = 4; /* Keep x * 0. */
+    v[12] = v[7];
+    v[12].arguments[0] = 13;
+    CHECK(gxp_simplify_values(v, &count, scratch, 12) == GXP_INSUFFICIENT_STORAGE);
+    CHECK(gxp_simplify_values(v, &count, scratch, 13) == GXP_INVALID_ARGUMENT);
+    CHECK(count == 13 && v[4].arguments[0] == 3);
+    v[12].arguments[0] = 12;
+    CHECK(gxp_simplify_values(v, &count, scratch, 13) == GXP_SUCCESS);
+    CHECK(count == 7 && v[2].kind == GXP_VALUE_OUTPUT && v[2].arguments[0] == 1);
+    CHECK(v[3].kind == GXP_VALUE_GAP && v[4].arguments[0] == 0);
+    CHECK(v[5].opcode == GXP_OP_VMUL && v[5].arguments[0] == 2 && v[6].arguments[0] == 6);
+    CHECK(gxp_simplify_values(v, &count, scratch, 13) == GXP_SUCCESS && count == 7);
+    v[1].constant = 1;
+    v[5].format = GXP_FMT_F16;
+    CHECK(gxp_simplify_values(v, &count, scratch, 13) == GXP_SUCCESS && count == 7);
+    v[5].kind = GXP_VALUE_ABS;
+    v[5].argument_count = 1;
+    v[5].format = GXP_FMT_F32;
+    v[1].constant = -2;
+    CHECK(gxp_simplify_values(v, &count, scratch, 13) == GXP_SUCCESS && count == 6);
+    CHECK(v[4].kind == GXP_VALUE_CONSTANT && v[4].constant == 2 && v[5].arguments[0] == 5);
+    count = 0;
+    CHECK(gxp_simplify_values(NULL, &count, NULL, 0) == GXP_SUCCESS);
+    return 0;
+}
+
 int main(void) {
+    CHECK(test_simplify() == 0);
     CHECK(!check_values());
     CHECK(!check_bindings());
     /* Deliberately unaligned input. */
