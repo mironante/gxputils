@@ -1,0 +1,121 @@
+"""Exercise the compiler's scalar F32 subset through the independent GXP decoder."""
+import math
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def cli(*args):
+    return subprocess.check_output([sys.argv[1], *args], text=True)
+
+
+def compile_shader(source, stage, directory, name=None):
+    path = directory / ((name or stage) + ".cg")
+    path.write_text(source, encoding="ascii")
+    binary = path.with_suffix(".gxp")
+    cli("compile", path, "--stage", stage, "-o", binary)
+    cli("validate", binary)
+    bindings = cli("bindings", binary)
+    listing = cli("disasm", binary)
+    assert "partial 0, unknown 0" in listing
+    return bindings, listing
+
+
+def evaluate(program, attributes, uniforms):
+    """Evaluate decoded lanes with host arithmetic, without modeling GPU precision or timing."""
+    bindings, listing = program
+    regs = {("pa", i): x for i, x in enumerate(attributes)}
+    regs.update({("sa", i): x for i, x in enumerate(uniforms)})
+    for bits, slot in re.findall(r"literal 0x([0-9a-f]+) -> sa(\d+)", bindings):
+        regs["sa", int(slot)] = struct.unpack("<f", struct.pack("<I", int(bits, 16)))[0]
+
+    def key(token):
+        bank, index, lane = re.fullmatch(r"(pa|sa|r|o)(\d+)\.([xy])\3*", token).groups()
+        return bank, int(index) + (lane == "y")
+
+    def read(token):
+        return -regs[key(token[1:])] if token.startswith("-") else regs[key(token)]
+
+    ops = {
+        "VMUL": lambda x, y: x * y, "VADD": lambda x, y: x + y,
+        "VMOV": lambda x: x, "VMAX": max, "VMIN": min,
+        "VRCP": lambda x: 1 / x, "VRSQ": lambda x: 1 / math.sqrt(x),
+        "VLOG": lambda x: math.log2(x) if x else -math.inf, "VEXP": lambda x: 2 ** x,
+    }
+    for line in listing.splitlines():
+        if not re.match(r"^[0-9a-f]{8} ", line):
+            continue
+        _, _, op, args = line.split(maxsplit=3)
+        if op in ("PHAS", "NOP", "EMIT"):
+            continue
+        if op == "VPCK":
+            assert args == "F16 pa0.xyzw, F32 r0+r2.xyzw repeat=0 end"
+            return [regs["r", i] for i in range(4)]
+        dest, *src = args.replace("F32 ", "").split(" repeat=")[0].split(", ")
+        regs[key(dest)] = ops[op](*map(read, src))
+    return [regs["o", i] for i in range(sum(bank == "o" for bank, _ in regs))]
+
+
+def main(directory):
+    vertex = compile_shader("""
+uniform float4x4 basis;
+struct Result { float2 uv : TEXCOORD1; float4 pos : POSITION; float3 color : COLOR0; };
+Result main(float4 posIn : POSITION, float2 uv : TEXCOORD0) {
+    Result r;
+    r.pos = mul(basis, posIn);
+    r.color = basis._23_21_24 + r.pos.yzx;
+    r.uv = uv;
+    return r;
+}
+""", "vertex", directory)
+    assert "output COLOR0 -> o4..o7" in vertex[0]
+    assert "output TEXCOORD1 -> o8..o9" in vertex[0]
+    # Distinct entries reveal transposition and wrong row or lane selections.
+    actual = evaluate(vertex, [1, 2, 3, 4, 0.25, 0.75], range(1, 17))
+    assert actual == [30, 70, 110, 150, 77, 115, 38, 1, 0.25, 0.75], actual
+
+    lighting = compile_shader("""
+uniform float4x4 m;
+struct Outputs { float3 b : COLOR1; float4 p : POSITION; float3 a : COLOR0; };
+Outputs main(float4 v : POSITION) {
+    Outputs r;
+    float4x4 t = transpose(m) * (1.0 / determinant(m));
+    r.p = mul(m, v);
+    r.a = float3(t[0].w, t[1].w, t[2].w);
+    float3 n = normalize(v.xyz);
+    r.b = reflect(n, n) * pow(max(v.w, 0.0), v.y);
+    return r;
+}
+""", "vertex", directory, "lighting")
+    matrix = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 4, 6, 8, 1]
+    actual = evaluate(lighting, [0, 2, 0, 3], matrix)
+    expected = [0, 2, 0, 15, 2, 3, 4, 1, 0, -9, 0, 1]
+    assert len(actual) == len(expected) and all(
+        math.isclose(a, b, abs_tol=1e-6) for a, b in zip(actual, expected)), actual
+
+    fragment = compile_shader("""
+uniform sampler2D diffuse : TEXUNIT2;
+float4 main(float2 uv : TEXCOORD1, float3 tint : COLOR0) : COLOR {
+    return tex2D(diffuse, uv) * float4(tint, 1.0) + float4(tint.zyx, 0.5);
+}
+""", "fragment", directory)
+    assert "texture query unit=2 via TEXCOORD1 -> pa0..pa3" in fragment[0]
+    assert "input COLOR0 -> pa4..pa7" in fragment[0]
+    actual = evaluate(fragment, [1, 2, 3, 4, 5, 6, 7], [])
+    assert actual == [12, 18, 26, 4.5], actual
+
+    bad = directory / "bad.cg"
+    bad.write_text("uniform float4x4 m; float4 main() : POSITION { return m._11_22_33_44; }")
+    output = bad.with_suffix(".gxp")
+    result = subprocess.run([sys.argv[1], "compile", bad, "--stage", "vertex", "-o", output],
+                            capture_output=True, text=True)
+    assert result.returncode == 1 and "multi-row matrix swizzle" in result.stderr, result.stderr
+    assert not output.exists()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        main(Path(tmp))

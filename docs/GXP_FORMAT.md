@@ -45,3 +45,7 @@ The mapping follows [Vita3K's parameter parser](https://github.com/Vita3K/Vita3K
 - [Fragment descriptors](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L389) use a u16 count at 0x0c and a field-relative offset at 0x10 within the varying record. Each 16-byte descriptor can supply an interpolated input, a texture query or both. They consume consecutive PA ranges. [Fragment color](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L1476) normally uses PA registers. Native color uses the output bank.
 
 The CLI counts each explicit source and destination base of decoded operations, including both sides of VDUAL. It does not expand repeats, evaluate predicates, filter unreachable instructions or follow values through register reuse. Overlapping ranges can show the same references. These are GXM bindings and estimates. Runtime buffer addresses, texture-buffer descriptors and target API descriptor sets remain unresolved.
+
+## Experimental compiler layout
+
+The [extended backend](COMPILER.md#extended-lowering) emits separate fragment descriptors for F32 texture queries and interpolators. Each occupies four PA words. Vertex outputs reserve four words each for position and enabled colors, followed by unpacked texture coordinates in semantic order. Default uniforms occupy container 14 and scalar constants use container 19. The writer can therefore produce different descriptor counts, literal tables and register assignments from another compiler for the same source.

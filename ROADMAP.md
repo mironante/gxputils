@@ -58,7 +58,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 - [x] Integrate a pinned open-shacccg desktop backend for `compile FILE.cg --stage vertex|fragment -o NEW.gxp`. Document [tested cases and licenses](docs/COMPILER.md).
 - [x] Validate GXP 1.4 and 1.5 compiler output and compare original and reconstructed Cg on Windows and Linux.
-- [ ] Extend compilation coverage for texture arithmetic, multiple varyings and matrix composite operations.
+- [x] Extend compilation coverage for direct texture arithmetic, multiple varyings and matrix composite operations.
+- [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
 - [ ] Add SPIR-V input and GLSL via glslang.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
 

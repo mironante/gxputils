@@ -98,6 +98,9 @@ if(GXP_BUILD_TESTS)
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cg_errors.cmake")
         set_tests_properties(cg_vertex cg_fragment cg_errors PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
         if(GXP_ENABLE_OPENSHACCCG)
+            find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            add_test(NAME compiler_math COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler_math.py" $<TARGET_FILE:gxputils>)
             add_test(NAME compile_cg COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_cg.cmake")
             set_tests_properties(compile_cg PROPERTIES FIXTURES_REQUIRED synthetic_gxp)

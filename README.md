@@ -143,7 +143,7 @@ gxputils compile color.cg --stage fragment -o color.gxp
 gxputils validate color.gxp
 ```
 
-The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Simple position and uniform color shaders are covered by public tests. Texturing, multiple varyings and complex matrix operations can still fail during SPIR-V processing or Vita code generation. A successful build does not establish rendering equivalence.
+The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Public tests cover simple shaders, direct `tex2D` sampling with color arithmetic, multiple vertex outputs and matrix expressions. See [supported operations and limits](docs/COMPILER.md#extended-lowering). Rendering on Vita remains unverified.
 
 ## Embed libgxp
 

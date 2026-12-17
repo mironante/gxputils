@@ -53,7 +53,17 @@ The compiler uses the upstream command-line defaults for optimization level 3, f
 | `0x2103` | SPIRV-Cross validation failure |
 | `0x2210` / `0x2220` | Unsupported vertex / fragment lowering |
 
-Both source forms of simple clear shaders compiled on Windows and WSL. More complex tests exposed unsupported sampler arithmetic, composite extraction and multiple varying stores. A matrix-heavy input also produced a SPIR-V type mismatch. Compare the original source through the same compiler before attributing a failure to decompilation. Frontend acceptance alone cannot guarantee GXP generation, target compatibility or numerical accuracy.
+## Extended lowering
+
+The compiler preset inserts two hooks into build-directory copies of the pinned frontend and backend. The checkout stays unchanged. The frontend preserves explicit `TEXUNIT` numbers and turns same-row matrix swizzles such as `m._23_21_24` into a row lookup and a vector swizzle. This keeps integer selectors out of floating-point SPIR-V constructors. SPIRV-Tools validation stays enabled.
+
+When the upstream SPIRV-Cross path cannot compile a shader, the extension handles a straight-line F32 subset. It tracks scalar lanes through composite construction, constant extraction, shuffles, transposes, matrix products, determinants, dot products, normalize, reflect and pow. It emits USSE through the upstream encoders and GXP 1.5 writer.
+
+- Vertex outputs use `POSITION`, `COLOR0`, `COLOR1` and two- to four-component `TEXCOORD0` through `TEXCOORD9`.
+- Fragment arithmetic can combine direct `tex2D` samples on float2 texture coordinates with interpolated colors and default uniforms. The extension uses one float4 color output packed to half precision.
+- Computed sampling coordinates, dynamic indexing, arbitrary branches and swizzles across matrix rows are outside this subset. Register pressure can also prevent compilation.
+
+Run `ctest --preset compiler -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produced different instruction streams. Hardware rendering remains unverified.
 
 ## Pinned source and licensing
 
