@@ -118,7 +118,16 @@ The branch at instruction 2 has displacement −2. The analyzer adds signed BR o
 - `target` is a block index or `UINT32_MAX`. A `next` edge goes to the following block. Predicated exits allow fallthrough. Calls with a link save include a possible continuation after return. RET has no statically resolved return target.
 - KILL and decoded instruction end markers terminate the taken path. PHAS describes phase setup and falls through in this model. Unknown words split blocks and conservatively allow the following instruction. Partial words mark their block incomplete.
 - Reachability starts at B0. A depth-first edge to an active ancestor marks that ancestor as a cycle header, including self-loops. The traversal does not infer loop bounds, simulate predicates, or distinguish recursion from other cycles.
-- `--deps` reports the latest explicit write to a matching register bank and number in the same block. For example, `0 -> 1 op0.src0` means operation 0 of instruction 1 reads a base register written by instruction 0. Both VDUAL operations read before either writes. Partial and unknown words clear the tracked writes. These are candidate dependencies. Masks, indexed addressing, repeated accesses, conditional writes, memory aliases and incoming values require further analysis.
+
+### Register dependencies
+
+`cfg --deps` reports possible writers for each reachable explicit register read. The synthetic `dependencies.gxp` fixture contains a jump over an unreachable write. Its first dependency is `0 -> 3 op0.src0 (B0 -> B2)`. Instruction 0 in B0 supplies the first source of operation 0 at instruction 3 in B2. A label such as `p0` identifies an execution predicate. A same-block writer at or after its reader is marked `loop-carried`.
+
+The analyzer searches backward from the reader along reachable predecessor edges. It stops each path at an unconditional write to the same register bank and number. A predicated write adds a candidate and leaves earlier writers possible. Branches can yield several candidates. Shared predecessor blocks are visited once per read, so reconverging paths do not duplicate a writer. A loop can also reach the reader's own instruction from a previous iteration. Both VDUAL operations read before either writes.
+
+For C or C++ callers, pass the results of `gxp_control_flow` to `gxp_dependencies` with one `GxpDependencyScratch` entry per instruction. The visitor receives one `GxpDependency` at a time in reader order. Copy the record to retain it. The analysis uses caller-owned storage and an iterative worklist.
+
+This analysis tracks register bases. An unconditional masked write replaces the earlier base definition even if other lanes survive. It does not expand repeats, resolve indexed addresses, correlate predicate values or infer memory aliases. Unknown and partial instructions stop a search. Calls propagate into their targets, but continuation edges stop the search because callee writes and return targets remain unresolved. A read with no reported writer can therefore indicate an external input or a gap in the analysis.
 
 ## Dual issue, bitwise operations and repeats
 

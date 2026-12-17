@@ -45,7 +45,9 @@ Use `--expand-repeats` to see estimated registers and destination masks for each
 
 `gxp_disasm` returns [structured operations](docs/USSE.md#structured-operations) alongside each listing. C and C++ callers can inspect opcodes, register banks, immediates, swizzles, predicates and branch offsets directly. Rebuild existing callers with the current `gxp.h` because `GxpInstruction` has grown.
 
-`cfg` prints a [control-flow graph](docs/USSE.md#control-flow-analysis) for each stream. Block ranges use zero-based instruction indices. Add `--deps` to see possible dependencies between explicit register reads and earlier writes within a block. Unresolved targets are reported in the listing.
+`cfg` prints a [control-flow graph](docs/USSE.md#control-flow-analysis) for each stream. Block ranges use zero-based instruction indices. Add `--deps` to trace [possible register dependencies](docs/USSE.md#register-dependencies) across branches and loops. Unresolved targets are reported in the listing.
+
+After running the desktop tests on Windows, try `build/Windows/Release/gxputils.exe cfg build/Windows/dependencies.gxp --deps`. The generated shader jumps over block B1. Instruction 3 reads the register written by instruction 0 in B0.
 
 `validate` checks the signature, version, declared length, parameter table, names and instruction ranges. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 

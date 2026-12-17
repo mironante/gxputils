@@ -13,7 +13,103 @@ static void put(uint8_t *data, unsigned pc, uint64_t word) {
     for (unsigned i = 0; i < 8; ++i) data[8 * pc + i] = (uint8_t)(word >> (8 * i));
 }
 
+typedef struct {
+    GxpDependency edges[32];
+    unsigned count;
+} Log;
+
+static void collect(const GxpDependency *edge, void *context) {
+    Log *log = context;
+    if (log->count < 32) log->edges[log->count] = *edge;
+    ++log->count;
+}
+
+static int analyze(GxpBytes code, GxpStream stream, Log *log) {
+    GxpBasicBlock blocks[8];
+    GxpDependencyScratch scratch[8];
+    size_t count;
+    log->count = 0;
+    CHECK(gxp_control_flow(code, stream, blocks, 8, &count) == GXP_SUCCESS);
+    CHECK(gxp_dependencies(code, stream, blocks, count, scratch, 8, collect, log) == GXP_SUCCESS);
+    return 0;
+}
+
+#define MOV(dst, src) ((UINT64_C(7) << 59) | BIT(24) | ((uint64_t)(dst) << 18) | ((uint64_t)(src) << 6))
+
+static int dependencies(void) {
+    uint8_t bytes[64] = {0};
+    GxpBytes code = {bytes, 48};
+    Log log;
+    /* Two arms write r1. Only the two reaching definitions survive the join. */
+    put(bytes, 0, MOV(1, 6));
+    put(bytes, 1, P0 | BA | 4);
+    put(bytes, 2, MOV(1, 7));
+    put(bytes, 3, BA | 5);
+    put(bytes, 4, MOV(1, 8));
+    put(bytes, 5, MOV(2, 1));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 2);
+    CHECK(log.edges[0].writer != log.edges[1].writer);
+    for (unsigned i = 0; i < 2; ++i) {
+        const GxpDependency *e = log.edges + i;
+        CHECK(e->reader == 5 && e->reader_block == 3 && e->number == 1 && e->bank == GXP_BANK_TEMP);
+        CHECK((e->writer == 2 && e->writer_block == 1) || (e->writer == 4 && e->writer_block == 2));
+    }
+    /* Reconverging paths must not duplicate a shared definition. */
+    put(bytes, 2, NOP);
+    put(bytes, 4, NOP);
+    CHECK(!analyze(code, GXP_SECONDARY, &log) && log.count == 1);
+    CHECK(log.edges[0].writer == 0 && log.edges[0].bank == GXP_BANK_SECONDARY);
+    put(bytes, 4, P0 | MOV(1, 8));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 2);
+    put(bytes, 1, BA | 5);
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 1 && log.edges[0].writer == 0);
+
+    /* The first iteration reads the preheader, later iterations read the latch. */
+    put(bytes, 1, MOV(2, 1));
+    put(bytes, 2, BA | 3);
+    put(bytes, 3, MOV(1, 7));
+    put(bytes, 4, P0 | BA | 1);
+    put(bytes, 5, RET);
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 2);
+    CHECK(log.edges[0].reader == 1 && log.edges[1].reader == 1);
+    CHECK(log.edges[0].writer + log.edges[1].writer == 3);
+    put(bytes, 1, MOV(1, 1));
+    put(bytes, 2, BA | 1);
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 2);
+    CHECK(log.edges[0].writer + log.edges[1].writer == 1);
+
+    /* Unknown and partial words stop a search, as does a call continuation. */
+    code.size = 24;
+    put(bytes, 2, MOV(2, 1));
+    put(bytes, 1, UINT64_MAX);
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && !log.count);
+    put(bytes, 1, UINT64_C(14) << 59);
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && !log.count);
+    code.size = 32;
+    put(bytes, 1, BA | BIT(41) | 3);
+    put(bytes, 3, RET);
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && !log.count);
+
+    /* VTST writes p0, consumed by a predicated move after a jump. */
+    put(bytes, 0, (UINT64_C(9) << 59) | BIT(15));
+    put(bytes, 1, BA | 3);
+    put(bytes, 3, P0 | MOV(1, 2));
+    CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 1);
+    CHECK(log.edges[0].bank == GXP_BANK_PREDICATE && log.edges[0].source == UINT8_MAX);
+    CHECK(log.edges[0].writer == 0 && log.edges[0].reader == 3);
+    GxpDependencyScratch scratch[4];
+    GxpBasicBlock blocks[4];
+    size_t n;
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, blocks, 4, &n) == GXP_SUCCESS);
+    CHECK(gxp_dependencies(code, GXP_PRIMARY, blocks, n, scratch, 3, collect, &log) == GXP_INVALID_SIZE);
+    blocks[0].target = 42;
+    CHECK(gxp_dependencies(code, GXP_PRIMARY, blocks, n, scratch, 4, collect, &log) == GXP_INVALID_ARGUMENT);
+    CHECK(gxp_dependencies((GxpBytes){NULL,0}, GXP_PRIMARY, NULL, 0, NULL, 0, collect, &log) == GXP_SUCCESS);
+    return 0;
+}
+
 int main(void) {
+    CHECK(!dependencies());
     uint8_t data[64] = {0};
     GxpBytes code = {data, sizeof data};
     GxpBasicBlock b[8];

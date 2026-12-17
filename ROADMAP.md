@@ -32,8 +32,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 ## 0.3 — SPIR-V and GLSL output
 
 - [x] Build per-stream basic blocks and report branches, call continuations, reachability and cycle headers through `gxp_control_flow` and `cfg`.
-- [x] Trace possible register dependencies within blocks using `cfg --deps`.
-- [ ] Resolve return edges, phase transitions and cross-block data flow with register masks, repeats and predication.
+- [x] Trace register and predicate dependencies across reachable blocks, joins and loops with `gxp_dependencies` and `cfg --deps`. Retain alternative writers for predicated writes.
+- [ ] Resolve return edges, phase transitions, per-lane register masks, repeated accesses and correlations between predicate values.
 - [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.
 - [ ] Implement `decompile --target spirv`, validate with SPIRV-Tools and emit GLSL via SPIRV-Cross.
 - [ ] Compare clear color, position expansion, texture lighting and matrix/specular calculations with the paired Cg sources.

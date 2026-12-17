@@ -96,6 +96,18 @@ int main(int argc, char** argv) {
                 graph.write(reinterpret_cast<const char*>(flow.data()), flow.size());
                 graph.close();
                 CHECK(graph);
+                // Jump from the first VMAD2 to the second, skipping one word.
+                std::fill(flow.begin() + 0xa8, flow.begin() + 0xb8, 0);
+                flow[0x3c] = 4;
+                flow[0x28] += 8;
+                flow.insert(flow.begin() + 0xb8, 8, 0);
+                flow[8] += 8;
+                flow[0xa8] = 3;
+                flow[0xaf] = 0xf8;
+                std::ofstream deps("dependencies.gxp", std::ios::binary);
+                deps.write(reinterpret_cast<const char*>(flow.data()), flow.size());
+                deps.close();
+                CHECK(deps);
             }
         }
         GxpProgram p{};

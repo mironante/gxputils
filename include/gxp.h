@@ -170,6 +170,32 @@ typedef struct {
 GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *blocks,
                            size_t capacity, size_t *count);
 
+typedef struct {
+    uint32_t writer, reader; /* Instruction indices, relative to this stream. */
+    uint32_t writer_block, reader_block;
+    GxpBank bank;
+    uint32_t number;
+    uint8_t operation, source; /* Reader slots. UINT8_MAX for the execution predicate. */
+} GxpDependency;
+
+typedef void (*GxpDependencyVisitor)(const GxpDependency *edge, void *context);
+
+/* Opaque working storage. Provide one entry per instruction, disjoint from
+ * code and blocks. No initialization required. */
+typedef struct {
+    uint32_t incoming, link, pending, visited;
+    uint16_t writes[2];
+    uint8_t conditional, barrier;
+} GxpDependencyScratch;
+
+/* Pass the unmodified gxp_control_flow results for the same stream. Visits
+ * possible explicit register dependencies in reader order, reachable blocks
+ * only. The edge pointer is valid only during the callback. */
+GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
+                           const GxpBasicBlock *blocks, size_t count,
+                           GxpDependencyScratch *scratch, size_t capacity,
+                           GxpDependencyVisitor visit, void *context);
+
 /* VDUAL source slots are distinct from the internal register numbers they
  * select. Read both operations' sources before applying either write. */
 typedef enum {

@@ -1,7 +1,6 @@
 #include <gxp.h>
 #include <cstdint>
 #include <iterator>
-#include <map>
 #include <string_view>
 #include <fstream>
 #include <iostream>
@@ -88,42 +87,14 @@ void disasm(const GxpProgram& program, GxpStream stream, bool expand) {
     std::cout << "Decoded " << code.size / 8 - partial - unknown << ", partial " << partial
               << ", unknown " << unknown << '\n';
 }
-// Report possible dependencies between explicitly named register bases.
-// Read both VDUAL operations before recording either destination.
-void dependencies(GxpBytes code, GxpStream stream, const GxpBasicBlock& block) {
-    using Key = std::pair<GxpBank, std::uint32_t>;
-    std::map<Key, std::uint32_t> writers;
-    for (auto pc = block.first; pc <= block.last; ++pc) {
-        GxpInstruction inst{};
-        if (gxp_disasm(code, stream, pc, &inst) != GXP_SUCCESS) return;
-        if (inst.status != GXP_USSE_DECODED) {
-            writers.clear();
-            continue;
-        }
-        const auto read = [&](Key key, const char* label, unsigned slot) {
-            if (auto it = writers.find(key); it != writers.end())
-                std::cout << "    " << it->second << " -> " << pc << " " << label << slot << '\n';
-        };
-        switch (inst.condition) {
-        case GXP_PRED_P0: case GXP_PRED_NOT_P0: read({GXP_BANK_PREDICATE, 0}, "p", 0); break;
-        case GXP_PRED_P1: case GXP_PRED_NOT_P1: read({GXP_BANK_PREDICATE, 1}, "p", 1); break;
-        case GXP_PRED_P2: case GXP_PRED_NOT_P2: read({GXP_BANK_PREDICATE, 2}, "p", 2); break;
-        case GXP_PRED_P3: read({GXP_BANK_PREDICATE, 3}, "p", 3); break;
-        default: break;
-        }
-        for (unsigned k = 0; k < inst.operation_count; ++k) {
-            const auto& op = inst.operations[k];
-            for (unsigned j = 0; j < op.source_count; ++j)
-                read({op.sources[j].bank, op.sources[j].value}, k ? "op1.src" : "op0.src", j);
-        }
-        for (unsigned k = 0; k < inst.operation_count; ++k) {
-            const auto& op = inst.operations[k];
-            for (auto dst : {&op.destination, &op.predicate_destination}) {
-                if (dst->bank != GXP_BANK_NONE && dst->bank != GXP_BANK_INDEXED1 &&
-                    dst->bank != GXP_BANK_INDEXED2) writers[{dst->bank, dst->value}] = pc;
-            }
-        }
-    }
+void print_dependency(const GxpDependency* edge, void*) {
+    std::cout << "    " << edge->writer << " -> " << edge->reader << " ";
+    if (edge->source == UINT8_MAX) std::cout << "p" << edge->number;
+    else std::cout << "op" << unsigned(edge->operation) << ".src" << unsigned(edge->source);
+    if (edge->writer_block != edge->reader_block)
+        std::cout << " (B" << edge->writer_block << " -> B" << edge->reader_block << ")";
+    else if (edge->writer >= edge->reader) std::cout << " loop-carried";
+    std::cout << '\n';
 }
 
 bool cfg(GxpBytes code, GxpStream stream, bool deps) {
@@ -159,7 +130,16 @@ bool cfg(GxpBytes code, GxpStream stream, bool deps) {
         if (b.fallthrough)
             std::cout << (b.exit_kind == GXP_FLOW_CALL ? " continuation B" : " next B") << i + 1;
         std::cout << '\n';
-        if (deps) dependencies(code, stream, b);
+    }
+    if (deps) {
+        std::vector<GxpDependencyScratch> scratch(code.size / 8);
+        std::cout << "  Possible register dependencies\n";
+        const auto result = gxp_dependencies(code, stream, blocks.data(), count,
+                                              scratch.data(), scratch.size(), print_dependency, nullptr);
+        if (result != GXP_SUCCESS) {
+            std::cerr << gxp_result_string(result) << '\n';
+            return false;
+        }
     }
     return true;
 }
