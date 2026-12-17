@@ -29,7 +29,7 @@ if(GXP_BUILD_VITA_SAMPLE)
     vita_create_vpk(gxp-inspect.vpk GXPI00001 eboot.bin NAME "GXP Inspector" VERSION "01.00")
 endif()
 
-set(listing_sources src/pseudocode.cpp src/math_patterns.cpp src/vector_patterns.cpp)
+set(listing_sources src/pseudocode.cpp src/math_patterns.cpp src/vector_patterns.cpp src/cg.cpp)
 if(GXP_BUILD_CLI)
     add_executable(gxputils src/main.cpp ${listing_sources})
     target_link_libraries(gxputils PRIVATE gxp::core)
@@ -65,6 +65,16 @@ if(GXP_BUILD_TESTS)
             set_tests_properties(local_math PROPERTIES PASS_REGULAR_EXPRESSION
                 "inverse[(].*normalize[(].*reflect[(].*pow[(].*out.COLOR0.xyz = .*out.COLOR1.xyz = "
                 FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
+            foreach(shader IN ITEMS clear_v clear_f vertexShader fragmentShader)
+                add_test(NAME local_cg_${shader} COMMAND gxputils decompile
+                         "${samples_dir}/${shader}.gxp" --target cg)
+                set_tests_properties(local_cg_${shader} PROPERTIES
+                    FAIL_REGULAR_EXPRESSION "[?]|Partial|Unresolved")
+            endforeach()
+            set_tests_properties(local_cg_vertexShader PROPERTIES PASS_REGULAR_EXPRESSION
+                "float4x4 gxpInverse4.*float3 COLOR0 : COLOR0.*normalize[(].*reflect[(].*pow[(].*return OUT")
+            set_tests_properties(local_cg_fragmentShader PROPERTIES PASS_REGULAR_EXPRESSION
+                "uniform sampler2D .*TEXUNIT0.*float3 COLOR0 : COLOR0.*tex2D[(].*return ")
         endif()
     endif()
     if(GXP_BUILD_CLI)
@@ -76,6 +86,15 @@ if(GXP_BUILD_TESTS)
                              PASS_REGULAR_EXPRESSION "out.COLOR0 = half4[(]testTint[)]"
                              FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
         add_test(NAME pseudocode_gap COMMAND gxputils pseudocode flow.gxp)
+        add_test(NAME cg_vertex COMMAND gxputils decompile passthrough.gxp --target cg)
+        add_test(NAME cg_fragment COMMAND gxputils decompile values.gxp --target cg)
+        add_test(NAME cg_errors COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cg_errors.cmake")
+        set_tests_properties(cg_vertex cg_fragment cg_errors PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
+        set_tests_properties(cg_vertex PROPERTIES PASS_REGULAR_EXPRESSION
+            "float4 testTint : POSITION.*Output main[(]Input IN[)].*OUT.POSITION = IN.testTint.*return OUT")
+        set_tests_properties(cg_fragment PROPERTIES PASS_REGULAR_EXPRESSION
+            "uniform float4 testTint.*half4 main[(][)] : COLOR.*return half4[(]testTint[)]")
         set_tests_properties(pseudocode_gap PROPERTIES FIXTURES_REQUIRED synthetic_gxp
                              PASS_REGULAR_EXPRESSION "Unresolved primary")
         set_tests_properties(values PROPERTIES FIXTURES_REQUIRED synthetic_gxp

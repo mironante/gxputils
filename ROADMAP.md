@@ -50,7 +50,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 ## 0.4 — Cg output
 
-- [ ] Emit readable Cg, recover semantics and surviving names, simplify temporaries and reconstruct expressions where supported.
+- [x] Implement `decompile FILE.gxp --target cg` for supported straight-line vertex and fragment shaders. Recover surviving names, stage semantics, uniforms and math expressions.
+- [ ] Compile generated source with a Vita Cg compiler and check stage linkage and reflected resource layouts.
 - [ ] Compare behavior and interfaces. Optimization can erase macros, functions and local names.
 
 ## 0.5–0.6 — Compilation

@@ -82,6 +82,15 @@ struct Graph {
         std::cout.rdbuf(previous);
         return ok ? out.str() : "";
     }
+
+    bool fragment(std::string& source, std::string& error) const {
+        auto copy = nodes;
+        auto resources = bindings;
+        resources.back().varying = GXP_VARYING_COLOR;
+        GxpProgram program{};
+        program.stage = GXP_STAGE_FRAGMENT;
+        return decompile_cg(program, copy, resources, source, error);
+    }
 };
 
 int matrix(unsigned n) {
@@ -225,6 +234,11 @@ int inverse_element() {
     auto text = g.render();
     CHECK(text.find("inverse(basis)") != std::string::npos);
     CHECK(text.find("inverseMatrix[1].x") != std::string::npos);
+    std::string source, error;
+    CHECK(g.fragment(source, error));
+    CHECK(source.find("uniform float3x3 basis;") != std::string::npos);
+    CHECK(source.find("float3x3 gxpInverse3(float3x3 m)") != std::string::npos);
+    CHECK(source.find("return inverseMatrix[1].x;") != std::string::npos);
     auto broken = g;
     broken.nodes[det-1].arguments[4] = a;
     CHECK(broken.render().find("inverse(") == std::string::npos);
@@ -235,9 +249,51 @@ int inverse_element() {
     CHECK(g.render().find("inverse(") == std::string::npos);
     return 0;
 }
+int cg_interfaces() {
+    Graph g;
+    auto x = g.input("return", 1, 1);
+    auto y = g.input("return", 1, 1);
+    auto z = g.input("a;\n#error", 1, 1);
+    uint32_t ids[]{x,y,z};
+    g.output(ids, 3);
+    std::string source, error;
+    CHECK(g.fragment(source, error));
+    CHECK(source.find("float3(return_2, return_3, a___error)") != std::string::npos);
+    CHECK(source.find('#') == std::string::npos);
+    g.nodes.back().arguments[0] = 0;
+    CHECK(!g.fragment(source, error) && source.empty());
+    CHECK(error.find("COLOR0.z") != std::string::npos);
+
+    Graph texture;
+    GxpBinding sampler{};
+    sampler.kind = GXP_BIND_PARAMETER;
+    sampler.parameter.category = GXP_CATEGORY_SAMPLER;
+    sampler.parameter.name = "diffuseMap";
+    sampler.parameter.array_size = 1;
+    sampler.resource = 2;
+    texture.bindings.push_back(sampler);
+    auto texel = texture.input("query", 1, 4);
+    auto& query = texture.bindings.back();
+    query.kind = GXP_BIND_TEXTURE_QUERY;
+    query.resource = 2;
+    query.varying = GXP_VARYING_TEXCOORD;
+    query.varying_index = 1;
+    uint32_t color[]{texel,texel+1,texel+2,texel+3};
+    texture.output(color, 4);
+    CHECK(texture.fragment(source, error));
+    CHECK(source.find("uniform sampler2D diffuseMap : TEXUNIT2;") != std::string::npos);
+    CHECK(source.find("float2 TEXCOORD1 : TEXCOORD1;") != std::string::npos);
+    CHECK(source.find("return tex2D(diffuseMap, IN.TEXCOORD1.xy);") != std::string::npos);
+    texture.bindings[0].cube = 1;
+    CHECK(!texture.fragment(source, error) && source.empty());
+    texture.bindings[0].resource = 1;
+    CHECK(!texture.fragment(source, error) && source.empty());
+    return 0;
+}
 } // namespace
 
 int main() {
+    CHECK(cg_interfaces() == 0);
     CHECK(split_vectors() == 0);
     CHECK(matrix(3) == 0 && matrix(4) == 0);
     CHECK(functions() == 0 && inverse_element() == 0);

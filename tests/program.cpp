@@ -134,6 +134,21 @@ int main(int argc, char** argv) {
                 deps.write(reinterpret_cast<const char*>(flow.data()), flow.size());
                 deps.close();
                 CHECK(deps);
+            } else {
+                auto vertex = data;
+                vertex[0x44] = 0;
+                vertex[0xb6] = 11; // POSITION
+                vertex[0x2c] = static_cast<std::uint8_t>(vertex.size() - 0x2c);
+                vertex.resize(vertex.size() + 28);
+                vertex[8] += 28;
+                // VMOV F32 o0.xyzw, pa0.xyzw
+                const auto mov = (7ULL << 59) | (5ULL << 40) | (4ULL << 35) |
+                                 (1ULL << 32) | (2ULL << 30) | (15ULL << 24);
+                for (unsigned i = 0; i < 8; ++i) vertex[0xa0+i] = static_cast<std::uint8_t>(mov >> (8*i));
+                std::ofstream shader("passthrough.gxp", std::ios::binary);
+                shader.write(reinterpret_cast<const char*>(vertex.data()), vertex.size());
+                shader.close();
+                CHECK(shader);
             }
         }
         GxpProgram p{};

@@ -2,7 +2,7 @@
 
 Inspect PlayStation Vita GXP 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures and disassemble USSE instructions. The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. Compilation, decompilation and native GXM rendering are [planned](ROADMAP.md).
+**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions and [decompile supported straight-line shaders to Cg](#decompile-to-cg). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. GXP compilation, GLSL and SPIR-V output and native GXM rendering are [planned](ROADMAP.md).
 
 ## Build and test
 
@@ -33,6 +33,7 @@ gxputils info shader.gxp
 gxputils bindings shader.gxp
 gxputils values shader.gxp
 gxputils pseudocode shader.gxp
+gxputils decompile shader.gxp --target cg
 gxputils validate shader.gxp
 gxputils disasm shader.gxp
 gxputils disasm shader.gxp --expand-repeats
@@ -93,6 +94,33 @@ The simplifier reuses identical calculations. The formatter inlines short single
 The formatter also recognizes [common math functions](docs/USSE.md#math-functions) such as `normalize`, `reflect`, `pow` and `inverse`. It generates local names from operations and available parameter names. For example, a transformed input named `normal` can produce `float3 unitNormal = normalize(transformedNormal);`. These names and function calls are inferred. Use `values` to check the arithmetic behind them.
 
 The formatter can combine separate `xy` and `z` instructions into one vector expression such as `out.COLOR0.xyz = scale * color;`. Vertex colors reserve four register words. A shorter mask shows which components the program writes. Both `values` and `pseudocode` omit an untouched suffix only after a complete straight-line analysis with a resolved prefix. The physical ranges in `bindings` stay unchanged. See [output widths and vector arithmetic](docs/USSE.md#output-widths-and-vector-arithmetic) for the limits.
+
+## Decompile to Cg
+
+Run the desktop tests first to generate two public examples. On Windows, try these commands in PowerShell.
+
+```powershell
+build/Windows/Release/gxputils.exe decompile build/Windows/passthrough.gxp --target cg
+build/Windows/Release/gxputils.exe decompile build/Windows/values.gxp --target cg
+```
+
+The second command prints a complete fragment shader.
+
+```c
+// Reconstructed fragment shader
+uniform float4 testTint;
+
+half4 main() : COLOR
+{
+    return half4(testTint);
+}
+```
+
+The CLI writes source to stdout and diagnostics to stderr. To save a shader from a POSIX shell, run `gxputils decompile shader.gxp --target cg > shader.cg`. In Windows PowerShell, use `gxputils decompile shader.gxp --target cg | Set-Content -Encoding ascii shader.cg`. Choose a new filename because shell redirection can truncate existing files even on failure.
+
+The experimental Cg backend supports straight-line vertex and fragment expressions, float and half values, uniform arrays, inferred matrices and ordinary non-dependent 2D texture samples. It generates stage interfaces and a `main` entry point. Review inferred widths, matrix layouts, sampler units and fallback attribute semantics before integrating the result. Native Vita compilation and rendering equivalence remain unverified.
+
+An unresolved instruction, missing output or unsupported binding produces exit code 1 and no source. Use `pseudocode` to inspect partial results. See [Cg reconstruction](docs/USSE.md#cg-reconstruction) for supported interfaces and assumptions.
 
 ## Embed libgxp
 

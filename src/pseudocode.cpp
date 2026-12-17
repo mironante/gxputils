@@ -1,4 +1,6 @@
 #include "listing.hpp"
+#include "cg.hpp"
+#include <sstream>
 #include "math_patterns.hpp"
 #include <set>
 #include <algorithm>
@@ -110,7 +112,7 @@ unsigned group_width(const std::vector<GxpValue>& nodes, std::size_t start) {
 
 std::string operation(const std::vector<GxpValue>& nodes, std::size_t start,
                       const std::vector<Reference>& refs, unsigned width,
-                      const listing::VectorOp* vector = nullptr) {
+                      bool cg, const listing::VectorOp* vector = nullptr) {
     const auto& v = nodes[start];
     if (v.argument_count > 3) {
         unsigned n = v.argument_count / 2;
@@ -135,6 +137,9 @@ std::string operation(const std::vector<GxpValue>& nodes, std::size_t start,
     if (op == "mul") return args[0] + " * " + args[1];
     if (op == "add") return args[0] + " + " + args[1];
     if (op == "neg") return "-" + args[0];
+    if (cg && op == "fract") op = "frac";
+    if (cg && op == "rcp") return "(1.0 / " + args[0] + ")";
+    if (cg && op == "mad") return "(" + args[0] + " * " + args[1] + " + " + args[2] + ")";
     if (op == "half" || op == "float") op = type(v.format, width);
     for (unsigned j = 1; j < v.argument_count; ++j) args[0] += ", " + args[j];
     return op + "(" + args[0] + ")";
@@ -230,7 +235,7 @@ std::string operation_name(const GxpValue& v) {
 // Index complete products by the earliest result. Shared vector inputs
 // necessarily precede that result, even for interleaved instruction streams.
 std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resources,
-                                     const std::vector<bool>& live, Names& names) {
+                                     const std::vector<bool>& live, Names& names, cg::Interface* target) {
     std::map<uint32_t, Product> plan;
     using Pair = std::pair<uint32_t, uint32_t>;
     std::map<Pair, std::array<uint32_t, 16>> grids;
@@ -256,6 +261,10 @@ std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resour
         auto first = *std::min_element(grid.begin(), grid.begin() + n * n);
         if (!first) continue;
         plan[first] = {identifier(resources[a], a), identifier(resources[b], b), {}, n, n, grid};
+        if (target) {
+            target->matrices.insert(a);
+            target->matrices.insert(b);
+        }
         plan[first].name = names.make("matrixProduct");
         for (unsigned r = 0; r < n; ++r) {
             Lanes row{};
@@ -295,9 +304,19 @@ std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resour
         auto first = *std::min_element(ids.begin(), ids.begin() + rows);
         if (!first) continue;
         auto name = derived ? plan.at(binding).name : identifier(resources[binding], binding);
+        if (target && !derived) target->matrices.insert(binding);
         if (derived ? rows != n : (rows != resources[binding].parameter.array_size ||
-                                   n != resources[binding].components))
-            name = "float" + std::to_string(rows) + "x" + std::to_string(n) + "(" + name + ")";
+                                   n != resources[binding].components)) {
+            auto args = name;
+            if (target) {
+                args.clear();
+                for (unsigned r = 0; r < rows; ++r) {
+                    if (r) args += ", ";
+                    args += name + "[" + std::to_string(r) + "]." + std::string("xyzw", n);
+                }
+            }
+            name = "float" + std::to_string(rows) + "x" + std::to_string(n) + "(" + args + ")";
+        }
         Product p{name, {}, args, rows, n};
         std::copy_n(ids.begin(), rows, p.results.begin());
         plan[first] = p;
@@ -306,13 +325,15 @@ std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resour
 }
 } // namespace
 
-bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
-                      const std::vector<GxpBinding>& resources) {
+static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
+                      const Bindings& original, std::ostream& out, cg::Interface* target) {
     auto count = nodes.size();
     std::vector<uint32_t> scratch(count);
     if (gxp_simplify_values(nodes.data(), &count, scratch.data(), count) != GXP_SUCCESS)
         return false;
     nodes.resize(count);
+    if (target && !target->prepare(program, nodes, original)) return false;
+    const auto& resources = target ? target->bindings : original;
     const auto calls = listing::recognize(nodes, resources);
     std::vector<uint32_t> owner(count + 1);
     for (const auto& [first, call] : calls)
@@ -365,11 +386,11 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
 
     std::vector<Reference> refs(count + 1);
     refs[0].base = "?";
-    const auto matrix = products(nodes, resources, live, names);
+    const auto matrix = products(nodes, resources, live, names, target);
     std::map<uint32_t, std::string> inverses;
     std::map<Lanes, std::string> transformed;
     bool outputs = false, partial = false;
-    std::cout << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment") << " {\n";
+    if (!target) out << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment") << " {\n";
     for (std::size_t i = 0; i < count;) {
         const auto& v = nodes[i];
         auto& ref = refs[i + 1];
@@ -380,10 +401,10 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
         }
         if (auto vec = vectors.find(i + 1); vec != vectors.end()) {
             const auto& op = vec->second;
-            auto rhs = operation(nodes, i, refs, op.width, &op);
+            auto rhs = operation(nodes, i, refs, op.width, target != nullptr, &op);
             if (!feeds_output(op.results.data(), op.width)) {
                 auto name = names.make(operation_name(v));
-                std::cout << "    " << type(v.format, op.width) << " " << name << " = " << rhs << ";\n";
+                out << "    " << type(v.format, op.width) << " " << name << " = " << rhs << ";\n";
                 rhs = name;
             }
             for (unsigned k = 0; k < op.width; ++k) refs[op.results[k]] = {rhs, op.width, k};
@@ -396,7 +417,12 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 if (name.empty()) {
                     name = names.make("inverseMatrix");
                     auto n = unsigned(b.components);
-                    std::cout << "    float" << n << "x" << n << " " << name << " = inverse("
+                    if (target) {
+                        target->matrices.insert(call.binding);
+                        target->inverses.insert(n);
+                    }
+                    auto fn = target ? "gxpInverse" + std::to_string(n) : "inverse";
+                    out << "    float" << n << "x" << n << " " << name << " = " << fn << "("
                               << identifier(b, call.binding) << ");\n";
                 }
                 ref = {name + "[" + std::to_string(call.row) + "]", b.components, call.column};
@@ -419,7 +445,7 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 if (call.right[0])
                     args += std::string(normalize ? " - " : ", ") +
                             pack(refs, call.right.data(), call.width, GXP_FMT_F32);
-                std::cout << "    " << type(GXP_FMT_F32, call.width) << " " << name << " = "
+                out << "    " << type(GXP_FMT_F32, call.width) << " " << name << " = "
                           << fn << "(" << args << ");\n";
                 for (unsigned k = 0; k < call.width; ++k)
                     refs[call.results[k]] = {name, call.width, k};
@@ -437,9 +463,9 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
                     transformed[lanes] = label;
                 }
                 auto variable = grid ? p.name : names.make("transformed" + (label.empty() ? "Vector" : label));
-                std::cout << "    float" << p.rows;
-                if (grid) std::cout << "x" << p.columns;
-                std::cout << " " << variable << " = " << name << ";\n";
+                out << "    float" << p.rows;
+                if (grid) out << "x" << p.columns;
+                out << " " << variable << " = " << name << ";\n";
                 name = variable;
             }
             for (unsigned r = 0; r < p.rows; ++r) {
@@ -453,19 +479,21 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
             GxpInstruction inst{};
             auto code = v.stream == GXP_PRIMARY ? program.primary : program.secondary;
             if (gxp_disasm(code, v.stream, v.instruction, &inst) != GXP_SUCCESS) return false;
-            std::cout << "    // Unresolved " << (v.stream == GXP_PRIMARY ? "primary" : "secondary")
+            out << "    // Unresolved " << (v.stream == GXP_PRIMARY ? "primary" : "secondary")
                       << "[" << v.instruction << "] " << inst.mnemonic << "\n";
             partial = true;
         } else if (v.kind == GXP_VALUE_INPUT) {
             const auto& b = resources[v.binding];
-            ref = {"in." + varying_name(b), b.components, v.component};
+            ref = {(target ? "IN." : "in.") + varying_name(b), b.components, v.component};
             if (b.kind == GXP_BIND_PARAMETER) {
                 ref.base = identifier(b, v.binding);
                 if (b.parameter.array_size > 1) ref.base += "[" + std::to_string(v.element) + "]";
             } else if (b.kind == GXP_BIND_TEXTURE_QUERY) {
                 auto it = samplers.find(b.resource);
                 auto name = it == samplers.end() ? "unit" + std::to_string(b.resource) : it->second;
-                ref.base = "sample(" + name + ", " + ref.base + ")";
+                ref.base = target ? "tex2D(" + name + ", " + ref.base + ".xy)" :
+                                    "sample(" + name + ", " + ref.base + ")";
+                if (target && b.type == 1) ref.base = "half4(" + ref.base + ")";
             }
         } else if (v.kind == GXP_VALUE_CONSTANT) {
             ref.base = literal(v.constant);
@@ -478,14 +506,18 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 if (!ids[k]) partial = true;
             }
             const auto& b = resources[v.binding];
-            std::cout << "    out." << varying_name(b);
-            if (width != b.components) std::cout << "." << std::string_view("xyzw").substr(v.component, width);
-            std::cout << " = " << pack(refs, ids, width, v.format) << ";\n";
+            if (target && program.stage == GXP_STAGE_FRAGMENT) out << "    return ";
+            else {
+                out << (target ? "    OUT." : "    out.") << varying_name(b);
+                if (width != b.components) out << "." << std::string_view("xyzw").substr(v.component, width);
+                out << " = ";
+            }
+            out << pack(refs, ids, width, v.format) << ";\n";
         } else {
             width = group_width(nodes, i);
             for (unsigned k = 1; k < width; ++k)
                 if (!live[i + 1 + k] || owner[i + 1 + k]) width = k;
-            auto rhs = operation(nodes, i, refs, width);
+            auto rhs = operation(nodes, i, refs, width, target != nullptr);
             // Limit expansion and retain typed boundaries for half arithmetic.
             uint32_t ids[4];
             for (unsigned k = 0; k < width; ++k) ids[k] = static_cast<uint32_t>(i + 1 + k);
@@ -497,14 +529,34 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 ref.base = op == "mul" || op == "add" || op == "neg" ? "(" + rhs + ")" : rhs;
             } else {
                 auto name = names.make(operation_name(v));
-                std::cout << "    " << type(v.format, width) << " " << name << " = " << rhs << ";\n";
+                out << "    " << type(v.format, width) << " " << name << " = " << rhs << ";\n";
                 for (unsigned k = 0; k < width; ++k) refs[i + k + 1] = {name, width, k};
             }
         }
         i += width;
     }
-    if (!outputs) std::cout << "    // No reflected outputs\n";
-    if (partial) std::cout << "    // Partial reconstruction\n";
-    std::cout << "}\n";
+    if (target) return outputs && !partial;
+    if (!outputs) out << "    // No reflected outputs\n";
+    if (partial) out << "    // Partial reconstruction\n";
+    out << "}\n";
+    return true;
+}
+
+bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
+                      const Bindings& resources) {
+    return render(program, nodes, resources, std::cout, nullptr);
+}
+
+bool decompile_cg(const GxpProgram& program, std::vector<GxpValue>& nodes,
+                  const Bindings& resources, std::string& source, std::string& error) {
+    cg::Interface target;
+    std::ostringstream body;
+    source.clear();
+    error.clear();
+    if (!render(program, nodes, resources, body, &target)) {
+        error = target.error.empty() ? "incomplete expression graph" : target.error;
+        return false;
+    }
+    source = target.source(body.str());
     return true;
 }

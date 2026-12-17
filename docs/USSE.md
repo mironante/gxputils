@@ -156,6 +156,17 @@ The inverse matcher compares signed products of matrix entries against determina
 
 Names such as `transformedPosition` and `unitNormal` come from input labels and graph relationships. The formatter reserves parameter names and appends numeric suffixes to resolve collisions. Generated names do not establish the original source identifiers.
 
+## Cg reconstruction
+
+`gxputils decompile FILE.gxp --target cg` uses the simplified C graph and the desktop formatter's vector and math analysis. It buffers the shader until the interface and expressions are complete. Gaps, zero references, non-finite literals, absent stage results and unsupported live bindings fail the conversion. A diagnostic such as `unresolved instruction at primary[0]` identifies the stream and instruction index to check with `disasm`.
+
+- **Vertex inputs** use the attribute semantic and index from the parameter table. Semantic numbers follow `SceGxmParameterSemantic` in the [VitaSDK GXM header](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h). A missing semantic gets an `ATTR` index based on the order of active attributes. The highest referenced lane determines the minimum input width. Attribute arrays are unsupported.
+- **Vertex outputs** use an `Output` structure with position and supported color, texture coordinate and point size semantics. Fragment shaders return a single `COLOR` value. Color and texture coordinate inputs use the lanes referenced by the compiled shader. Check the two stage interfaces together when linking.
+- **Parameters** keep usable names. Attribute field names come from the last part of a dotted path. The formatter sanitizes identifiers, handles common reserved words and resolves collisions. Uniform arrays become matrices when dot products or signed cofactors establish matrix use. A generated helper calculates the inverse from transposed cofactors and a determinant. Original uniform packing and binary offsets are not reproduced.
+- **Texture queries** use `tex2D` with the matching sampler unit and the first two lanes of the reflected texture coordinate. This assumes an ordinary 2D lookup. Cube samplers, sampler arrays and missing sampler bindings are rejected. Projected coordinates and specialized filtering modes are outside the supported subset.
+
+Source generation can change floating-point rounding, including multiply-add contraction. A successful exit reports source generation only. Verify the target compiler profile, stage linkage and rendered results before using a reconstructed shader.
+
 ## Control-flow analysis
 
 Run `gxputils cfg shader.gxp` or call `gxp_control_flow` separately for each stream. Provide an array of `code.size / 8` basic blocks as scratch and result storage. The first `count` entries describe the blocks in program order. The library uses no heap allocation or recursive traversal.

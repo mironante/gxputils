@@ -10,6 +10,7 @@
 
 namespace {
 constexpr auto usage = "Usage: gxputils info|validate|bindings|values|pseudocode|disasm|cfg FILE.gxp\n"
+                       "       gxputils decompile FILE.gxp --target cg\n"
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
@@ -134,7 +135,7 @@ bool bindings(const GxpProgram& program) {
     return gxp_visit_bindings(&program, print_binding, &refs) == GXP_SUCCESS;
 }
 
-bool values(const GxpProgram& program, bool pseudocode) {
+bool values(const GxpProgram& program, std::string_view command) {
     std::size_t count = 0;
     if (gxp_reconstruct(&program, nullptr, 0, &count) != GXP_SUCCESS ||
         count > 128 * 1024 * 1024 / sizeof(GxpValue)) {
@@ -147,7 +148,16 @@ bool values(const GxpProgram& program, bool pseudocode) {
     if (gxp_visit_bindings(&program, [](const GxpBinding* row, void* context) {
         static_cast<std::vector<GxpBinding>*>(context)->push_back(*row);
     }, &resources) != GXP_SUCCESS) return false;
-    if (pseudocode) return print_pseudocode(program, nodes, resources);
+    if (command == "pseudocode") return print_pseudocode(program, nodes, resources);
+    if (command == "decompile") {
+        std::string source, error;
+        if (!decompile_cg(program, nodes, resources, source, error)) {
+            std::cerr << "Cannot decompile to Cg: " << error << '\n';
+            return false;
+        }
+        std::cout << source;
+        return std::cout.good();
+    }
 
     // Follow output roots backwards without recursively duplicating expressions.
     std::vector<bool> used(count + 1);
@@ -334,9 +344,11 @@ int main(int argc, char** argv) {
     }
     const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
-    if ((argc != 3 && !expand && !deps) ||
+    const bool cg = argc == 5 && command == "decompile" && std::string_view(argv[3]) == "--target" &&
+                    std::string_view(argv[4]) == "cg";
+    if ((argc != 3 && !expand && !deps && !cg) ||
         (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
-         command != "bindings" && command != "values" && command != "pseudocode")) {
+         command != "bindings" && command != "values" && command != "pseudocode" && !cg)) {
         std::cerr << usage;
         return 2;
     }
@@ -358,8 +370,8 @@ int main(int argc, char** argv) {
     }
     if (command == "info") info(program);
     else if (command == "bindings") return bindings(program) ? 0 : 1;
-    else if (command == "values" || command == "pseudocode")
-        return values(program, command == "pseudocode") ? 0 : 1;
+    else if (command == "values" || command == "pseudocode" || cg)
+        return values(program, command) ? 0 : 1;
     else if (command == "cfg") {
         if (!cfg(program.primary, GXP_PRIMARY, deps) || !cfg(program.secondary, GXP_SECONDARY, deps)) return 1;
     }
