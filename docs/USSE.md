@@ -133,6 +133,21 @@ The desktop formatter recognizes F32 dot products of width three or four. It tre
 
 The listing inlines single-use F32 scalars up to 48 characters, preserving grouping with parentheses. A vector conversion or matrix-vector result can feed an output directly when all lanes have that single use in order. Shared results, longer expressions and half arithmetic retain typed temporaries.
 
+### Math functions
+
+The desktop formatter checks the simplified graph for the following F32 patterns. It retains shared intermediates that are still needed elsewhere. The original scalar graph and the C API are unchanged.
+
+| Display | Required evidence |
+| --- | --- |
+| `normalize(v)` | All three or four lanes of `v` scaled by `rsqrt(dot(v, v))`. |
+| `reflect(i, n)` | Every result lane matches `i - 2 * dot(i, n) * n`, including the sign and lane order. The normal can be the first dot operand. |
+| `pow(x, y)` | `exp2(log2(x) * y)`. A multiply-add must have a zero offset. |
+| `inverse(m)[r][c]` | The signed cofactor at row `c`, column `r` multiplied by the reciprocal determinant of the same square 3×3 or 4×4 uniform. |
+
+The inverse matcher compares signed products of matrix entries against determinant permutations. It can identify a single surviving inverse element. Expansion is bounded to 24 terms per polynomial, 256 visited nodes per candidate and depth 24. Unsupported or incomplete patterns retain the lower-level arithmetic. These rewrites describe algebraic intent. They do not guarantee GPU rounding or behavior for zero-length vectors, singular matrices or nonpositive logarithm inputs.
+
+Names such as `transformedPosition` and `unitNormal` come from input labels and graph relationships. The formatter reserves parameter names and appends numeric suffixes to resolve collisions. Generated names do not establish the original source identifiers.
+
 ## Control-flow analysis
 
 Run `gxputils cfg shader.gxp` or call `gxp_control_flow` separately for each stream. Provide an array of `code.size / 8` basic blocks as scratch and result storage. The first `count` entries describe the blocks in program order. The library uses no heap allocation or recursive traversal.

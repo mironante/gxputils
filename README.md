@@ -84,11 +84,13 @@ The listing groups lanes, shows swizzles and dot products, and keeps precision c
 For vertex shaders, the formatter can recover matrix products from groups of dot products, even when their instructions are interleaved. For example, a position transform can read as follows.
 
 ```text
-float4x4 m1 = mul(projection, view);
-out.POSITION = mul(m1, position);
+float4x4 matrixProduct = mul(projection, view);
+out.POSITION = mul(matrixProduct, position);
 ```
 
 The simplifier reuses identical calculations. The formatter inlines short single-use expressions and retains temporaries for shared results. Matrix dimensions describe the observed calculations. The original declaration can differ.
+
+The formatter also recognizes [common math functions](docs/USSE.md#math-functions) such as `normalize`, `reflect`, `pow` and `inverse`. It generates local names from operations and available parameter names. For example, a transformed input named `normal` can produce `float3 unitNormal = normalize(transformedNormal);`. These names and function calls are inferred. Use `values` to check the arithmetic behind them.
 
 ## Embed libgxp
 

@@ -1,4 +1,6 @@
 #include "listing.hpp"
+#include <algorithm>
+#include <initializer_list>
 #include <iostream>
 #include <sstream>
 
@@ -13,6 +15,30 @@ struct Graph {
         v.format = GXP_FMT_F32;
         nodes.push_back(v);
         return static_cast<uint32_t>(nodes.size());
+    }
+
+    uint32_t op(GxpOpcode opcode, std::initializer_list<uint32_t> args) {
+        GxpValue v{};
+        v.kind = GXP_VALUE_OPERATION;
+        v.opcode = opcode;
+        v.argument_count = static_cast<uint8_t>(args.size());
+        std::copy(args.begin(), args.end(), v.arguments);
+        return append(v);
+    }
+
+    uint32_t literal(float value) {
+        GxpValue v{};
+        v.kind = GXP_VALUE_CONSTANT;
+        v.constant = value;
+        return append(v);
+    }
+
+    uint32_t negative(uint32_t id) {
+        GxpValue v{};
+        v.kind = GXP_VALUE_NEGATE;
+        v.argument_count = 1;
+        v.arguments[0] = id;
+        return append(v);
     }
 
     uint32_t input(const char* name, unsigned rows, unsigned n) {
@@ -34,6 +60,7 @@ struct Graph {
 
     void output(const uint32_t* ids, unsigned n) {
         GxpBinding b{};
+        b.kind = GXP_BIND_OUTPUT;
         b.varying = GXP_VARYING_POSITION;
         b.components = static_cast<uint8_t>(n);
         GxpValue v{};
@@ -85,8 +112,8 @@ int matrix(unsigned n) {
     }
     g.output(result, n);
     auto text = g.render();
-    CHECK(text.find("m1 = mul(left, right)") != std::string::npos);
-    CHECK(text.find("out.POSITION = mul(m1, point)") != std::string::npos);
+    CHECK(text.find("matrixProduct = mul(left, right)") != std::string::npos);
+    CHECK(text.find("out.POSITION = mul(matrixProduct, point)") != std::string::npos);
     CHECK(text.find("dot(") == std::string::npos);
     auto broken = g;
     broken.nodes[cells[1][1] - 1].arguments[n] = b;
@@ -97,10 +124,83 @@ int matrix(unsigned n) {
     CHECK(text.find("dot(") != std::string::npos && text.find("?") != std::string::npos);
     return 0;
 }
+int functions() {
+    Graph g;
+    auto x = g.input("normal", 1, 3);
+    auto y = g.input("incident", 1, 3);
+    auto zero = g.literal(0);
+    auto square = g.op(GXP_OP_VDP3, {x,x+1,x+2,x,x+1,x+2});
+    auto scale = g.op(GXP_OP_VRSQ, {square});
+    uint32_t unit[3], reflected[3];
+    for (unsigned i = 0; i < 3; ++i) unit[i] = g.op(GXP_OP_VMAD, {scale, x+i, zero});
+    auto dot = g.op(GXP_OP_VDP3, {y,y+1,y+2,unit[0],unit[1],unit[2]});
+    auto two = g.literal(2);
+    auto factor = g.op(GXP_OP_VMUL, {two, dot});
+    for (unsigned i = 0; i < 3; ++i)
+        reflected[i] = g.op(GXP_OP_VMAD, {factor, g.negative(unit[i]), y+i});
+    g.output(reflected, 3);
+    auto text = g.render();
+    CHECK(text.find("unitNormal = normalize(normal)") != std::string::npos);
+    CHECK(text.find("reflect(incident, unitNormal)") != std::string::npos);
+    CHECK(text.find("rsqrt(") == std::string::npos);
+    auto broken = g;
+    broken.nodes[square-1].arguments[5] = y;
+    CHECK(broken.render().find("normalize(") == std::string::npos);
+    broken = g;
+    broken.nodes[reflected[1]-1].arguments[2] = y;
+    CHECK(broken.render().find("reflect(") == std::string::npos);
+    g.nodes[two-1].constant = -2;
+    CHECK(g.render().find("reflect(") == std::string::npos);
+
+    Graph p;
+    auto base = p.input("power", 1, 1);
+    auto exponent = p.input("exponent", 1, 1);
+    auto bias = p.literal(0);
+    auto log = p.op(GXP_OP_FLOG, {base});
+    auto product = p.op(GXP_OP_FMAD, {exponent, log, bias});
+    auto power = p.op(GXP_OP_FEXP, {product});
+    uint32_t outputs[] = {power, log};
+    p.output(outputs, 2);
+    text = p.render();
+    CHECK(text.find("power2 = pow(power, exponent)") != std::string::npos);
+    CHECK(text.find("log2(power)") != std::string::npos);
+    p.nodes[bias-1].constant = 1;
+    CHECK(p.render().find("pow(") == std::string::npos);
+    return 0;
+}
+
+int inverse_element() {
+    Graph g;
+    auto m = g.input("basis", 3, 3);
+    auto minor = [&](unsigned i, unsigned j) {
+        auto a = g.op(GXP_OP_VMUL, {m+3+i,m+6+j});
+        return g.op(GXP_OP_VMAD, {g.negative(m+3+j),m+6+i,a});
+    };
+    auto a = minor(1,2);
+    auto b = minor(2,0);
+    auto c = minor(0,1);
+    auto det = g.op(GXP_OP_VDP3, {m,m+1,m+2,a,b,c});
+    auto reciprocal = g.op(GXP_OP_VRCP, {det});
+    auto cell = g.op(GXP_OP_VMUL, {reciprocal,b});
+    g.output(&cell, 1);
+    auto text = g.render();
+    CHECK(text.find("inverse(basis)") != std::string::npos);
+    CHECK(text.find("inverseMatrix[1].x") != std::string::npos);
+    auto broken = g;
+    broken.nodes[det-1].arguments[4] = a;
+    CHECK(broken.render().find("inverse(") == std::string::npos);
+    // Keep the determinant intact and reverse only the numerator sign.
+    g.nodes.pop_back();
+    auto wrong = g.op(GXP_OP_VMUL, {reciprocal, g.negative(b)});
+    g.output(&wrong, 1);
+    CHECK(g.render().find("inverse(") == std::string::npos);
+    return 0;
+}
 } // namespace
 
 int main() {
     CHECK(matrix(3) == 0 && matrix(4) == 0);
+    CHECK(functions() == 0 && inverse_element() == 0);
     Graph g;
     auto x = g.input("point", 1, 3);
     GxpValue v{};
@@ -117,7 +217,7 @@ int main() {
     auto y = g.append(v);
     g.output(&y, 1);
     auto text = g.render();
-    CHECK(text.find("float v1 = point.x + point.y;") != std::string::npos);
-    CHECK(text.find("out.POSITION = (v1 * v1);") != std::string::npos);
+    CHECK(text.find("float sum = point.x + point.y;") != std::string::npos);
+    CHECK(text.find("out.POSITION = (sum * sum);") != std::string::npos);
     return 0;
 }

@@ -1,4 +1,6 @@
 #include "listing.hpp"
+#include "math_patterns.hpp"
+#include <set>
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -174,15 +176,59 @@ bool dot(const GxpValue& v) {
            (v.opcode == GXP_OP_VDP || v.opcode == GXP_OP_VDP3 || v.opcode == GXP_OP_VDP4);
 }
 
+struct Names {
+    std::set<std::string> used;
+    std::map<std::string, unsigned> counters;
+
+    std::string make(std::string stem) {
+        auto& serial = counters[stem];
+        for (;;) {
+            ++serial;
+            auto name = serial == 1 ? stem : stem + std::to_string(serial);
+            if (used.insert(name).second) return name;
+        }
+    }
+};
+
+// Derive a readable suffix only from a consistent sequence of input lanes.
+std::string input_label(const Values& nodes, const Bindings& resources, const Lanes& ids) {
+    if (!ids[0]) return {};
+    const auto& first = nodes[ids[0] - 1];
+    if (first.kind != GXP_VALUE_INPUT) return {};
+    const auto& b = resources[first.binding];
+    if (b.kind != GXP_BIND_PARAMETER || b.parameter.array_size != 1) return {};
+    for (unsigned k = 0; k < 3; ++k) {
+        if (!ids[k]) return {};
+        const auto& v = nodes[ids[k] - 1];
+        if (v.kind != GXP_VALUE_INPUT || v.binding != first.binding || v.component != k) return {};
+    }
+    auto name = identifier(b, first.binding);
+    name = name.substr(name.find_last_of('.') + 1);
+    if (name.empty() || name.size() > 32) return {};
+    if (name[0] >= 'a' && name[0] <= 'z') name[0] -= 'a' - 'A';
+    return name;
+}
+
+std::string operation_name(const GxpValue& v) {
+    std::string op = expression(v);
+    if (op == "mul") return "product";
+    if (op == "mad") return "weightedSum";
+    if (op == "add") return "sum";
+    if (op == "neg") return "negated";
+    if (op == "dot3" || op == "dot4") return "dotProduct";
+    return op + "Result";
+}
+
 // Index complete products by the earliest result. Shared vector inputs
 // necessarily precede that result, even for interleaved instruction streams.
-std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resources) {
+std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resources,
+                                     const std::vector<bool>& live, Names& names) {
     std::map<uint32_t, Product> plan;
     using Pair = std::pair<uint32_t, uint32_t>;
     std::map<Pair, std::array<uint32_t, 16>> grids;
     for (uint32_t id = 1; id <= nodes.size(); ++id) {
         const auto& v = nodes[id - 1];
-        if (!dot(v)) continue;
+        if (!live[id] || !dot(v)) continue;
         unsigned n = v.argument_count / 2;
         auto row = slice(nodes, resources, v.arguments, n, false);
         auto col = slice(nodes, resources, v.arguments + n, n, true);
@@ -196,14 +242,13 @@ std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resour
     // Record the provenance of each computed row so a following vector
     // multiply can consume the product without expanding it back into dots.
     std::map<Lanes, Slice> computed;
-    unsigned serial = 0;
     for (const auto& [pair, grid] : grids) {
         auto [a, b] = pair;
         unsigned n = resources[a].components;
         auto first = *std::min_element(grid.begin(), grid.begin() + n * n);
         if (!first) continue;
         plan[first] = {identifier(resources[a], a), identifier(resources[b], b), {}, n, n, grid};
-        plan[first].name = "m" + std::to_string(++serial);
+        plan[first].name = names.make("matrixProduct");
         for (unsigned r = 0; r < n; ++r) {
             Lanes row{};
             std::copy_n(grid.begin() + r * n, n, row.begin());
@@ -215,7 +260,7 @@ std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resour
     std::map<Key, Lanes> vectors;
     for (uint32_t id = 1; id <= nodes.size(); ++id) {
         const auto& v = nodes[id - 1];
-        if (!dot(v)) continue;
+        if (!live[id] || !dot(v)) continue;
         unsigned n = v.argument_count / 2;
         for (unsigned side : {0u, n}) {
             auto matrix = v.arguments + side;
@@ -260,15 +305,33 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
     if (gxp_simplify_values(nodes.data(), &count, scratch.data(), count) != GXP_SUCCESS)
         return false;
     nodes.resize(count);
-    const auto matrix = products(nodes, resources);
+    const auto calls = listing::recognize(nodes, resources);
+    std::vector<uint32_t> owner(count + 1);
+    for (const auto& [first, call] : calls)
+        for (auto result : call.results)
+            if (result) owner[result] = first;
+    std::vector<bool> live(count + 1);
     // Keep the sole consumer ID, or a sentinel for shared values.
     auto& consumer = scratch;
     consumer.assign(count + 1, 0);
-    for (uint32_t id = 1; id <= count; ++id) {
+    for (auto id = static_cast<uint32_t>(count); id; --id) {
         const auto& node = nodes[id - 1];
-        for (unsigned j = 0; j < node.argument_count; ++j) {
-            auto& use = consumer[node.arguments[j]];
+        if (node.kind == GXP_VALUE_OUTPUT || node.kind == GXP_VALUE_GAP) live[id] = true;
+        if (!live[id]) continue;
+        auto mark = [&](uint32_t arg) {
+            if (!arg) return;
+            live[arg] = true;
+            auto& use = consumer[arg];
             use = use ? UINT32_MAX : id;
+        };
+        if (owner[id]) {
+            live[owner[id]] = true;
+            if (id != owner[id]) continue;
+            const auto& call = calls.at(id);
+            for (auto arg : call.left) mark(arg);
+            for (auto arg : call.right) mark(arg);
+        } else {
+            for (unsigned j = 0; j < node.argument_count; ++j) mark(node.arguments[j]);
         }
     }
     auto feeds_output = [&](const uint32_t* ids, unsigned width) {
@@ -280,32 +343,82 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
         return true;
     };
     std::map<uint32_t, std::string> samplers;
+    Names names;
     for (std::size_t i = 0; i < resources.size(); ++i) {
         const auto& b = resources[i];
+        if (b.kind == GXP_BIND_PARAMETER) {
+            auto name = identifier(b, i);
+            names.used.insert(name.substr(0, name.find('.')));
+        }
         if (b.kind == GXP_BIND_PARAMETER && b.parameter.category == GXP_CATEGORY_SAMPLER)
             samplers.emplace(b.resource, identifier(b, i));
     }
 
     std::vector<Reference> refs(count + 1);
     refs[0].base = "?";
-    unsigned temp = 0;
+    const auto matrix = products(nodes, resources, live, names);
+    std::map<uint32_t, std::string> inverses;
+    std::map<Lanes, std::string> transformed;
     bool outputs = false, partial = false;
     std::cout << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment") << " {\n";
     for (std::size_t i = 0; i < count;) {
         const auto& v = nodes[i];
         auto& ref = refs[i + 1];
         unsigned width = 1;
-        if (!ref.base.empty()) { // Already defined by a matrix expression.
+        if (!live[i + 1] || !ref.base.empty()) {
             ++i;
             continue;
         }
-        if (auto it = matrix.find(i + 1); it != matrix.end()) {
+        if (auto match = calls.find(i + 1); match != calls.end()) {
+            const auto& call = match->second;
+            using listing::Function;
+            if (call.function == Function::InverseElement) {
+                const auto& b = resources[call.binding];
+                auto& name = inverses[call.binding];
+                if (name.empty()) {
+                    name = names.make("inverseMatrix");
+                    auto n = unsigned(b.components);
+                    std::cout << "    float" << n << "x" << n << " " << name << " = inverse("
+                              << identifier(b, call.binding) << ");\n";
+                }
+                ref = {name + "[" + std::to_string(call.row) + "]", b.components, call.column};
+            } else {
+                bool normalize = call.function == Function::Normalize;
+                bool reflect = call.function == Function::Reflect;
+                auto fn = normalize ? "normalize" : reflect ? "reflect" : "pow";
+                auto args = pack(refs, call.left.data(), call.width, GXP_FMT_F32);
+                auto label = input_label(nodes, resources, call.left);
+                std::string stem = reflect ? "reflectedDirection" : "power";
+                if (normalize) {
+                    stem = "unitVector";
+                    if (call.right[0] && !label.empty()) stem = "directionTo" + label;
+                    else if (!call.right[0] && !label.empty()) stem = "unit" + label;
+                    else if (!call.right[0] && transformed.contains(call.left))
+                        stem = "unit" + transformed.at(call.left);
+                }
+                auto name = names.make(stem);
+                if (call.negateLeft) args = "-" + args;
+                if (call.right[0])
+                    args += std::string(normalize ? " - " : ", ") +
+                            pack(refs, call.right.data(), call.width, GXP_FMT_F32);
+                std::cout << "    " << type(GXP_FMT_F32, call.width) << " " << name << " = "
+                          << fn << "(" << args << ");\n";
+                for (unsigned k = 0; k < call.width; ++k)
+                    refs[call.results[k]] = {name, call.width, k};
+            }
+        } else if (auto it = matrix.find(i + 1); it != matrix.end()) {
             const auto& p = it->second;
             bool grid = !p.right.empty();
             auto rhs = grid ? p.right : pack(refs, p.vector.data(), p.columns, GXP_FMT_F32);
             auto name = "mul(" + p.left + ", " + rhs + ")";
             if (grid || !feeds_output(p.results.data(), p.rows)) {
-                auto variable = grid ? p.name : "v" + std::to_string(++temp);
+                auto label = input_label(nodes, resources, p.vector);
+                if (!grid && !label.empty()) {
+                    Lanes lanes{};
+                    std::copy_n(p.results.begin(), p.rows, lanes.begin());
+                    transformed[lanes] = label;
+                }
+                auto variable = grid ? p.name : names.make("transformed" + (label.empty() ? "Vector" : label));
                 std::cout << "    float" << p.rows;
                 if (grid) std::cout << "x" << p.columns;
                 std::cout << " " << variable << " = " << name << ";\n";
@@ -352,6 +465,8 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
             std::cout << " = " << pack(refs, ids, width, v.format) << ";\n";
         } else {
             width = group_width(nodes, i);
+            for (unsigned k = 1; k < width; ++k)
+                if (!live[i + 1 + k] || owner[i + 1 + k]) width = k;
             auto rhs = operation(nodes, i, refs, width);
             // Limit expansion and retain typed boundaries for half arithmetic.
             uint32_t ids[4];
@@ -363,7 +478,7 @@ bool print_pseudocode(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 std::string_view op = expression(v);
                 ref.base = op == "mul" || op == "add" || op == "neg" ? "(" + rhs + ")" : rhs;
             } else {
-                auto name = "v" + std::to_string(++temp);
+                auto name = names.make(operation_name(v));
                 std::cout << "    " << type(v.format, width) << " " << name << " = " << rhs << ";\n";
                 for (unsigned k = 0; k < width; ++k) refs[i + k + 1] = {name, width, k};
             }
