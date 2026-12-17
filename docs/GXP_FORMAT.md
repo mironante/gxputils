@@ -7,9 +7,14 @@ All offsets below are hexadecimal byte positions. The current reader uses a 0x9c
 | 00–05 | GXP followed by a zero byte, major 1, minor 5 |
 | 08 | Declared length in bytes (u32) |
 | 14 | Bit 0 selects fragment when set and vertex when clear |
+| 18 | Buffer access flags, two bits per buffer |
+| 1c–23 | Texture unit access flags, four bits per unit |
 | 24 / 28 | Parameter count and relative table offset |
+| 2c | Field-relative varying metadata offset, zero if absent |
 | 3c / 40 | Primary instruction count and relative start |
 | 44 / 48 / 4c | Secondary instruction count, relative start and relative end |
+| 80 / 84 | Dependent sampler word count and table offset, four bytes per record |
+| 90 / 94 | Parameter container count and table offset, eight bytes per record |
 
 Each USSE instruction occupies eight bytes. The reader exposes raw byte spans, including unaligned data. Parameter records occupy 16 bytes each.
 
@@ -24,3 +29,17 @@ Each USSE instruction occupies eight bytes. The reader exposes raw byte spans, i
 For example, clear_f.gxp stores 0xa4 at 0x28. The first record begins at 0xcc, and its name begins 0x10 bytes later at 0xdc. The name terminator falls inside the declared 234 bytes. The file has two extra padding bytes.
 
 These notes describe the sample layout and the checks implemented in [program.c](../src/program.c). See [Vita3K GXM types](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/include/gxm/types.h) and [VitaSDK GXM enums](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h) for field definitions.
+
+## Resource bindings
+
+Call `gxp_visit_bindings(&program, visitor, context)` after successful parsing. The visitor receives a temporary `const GxpBinding *` and the context pointer. Copy the record if needed. Parameter names still borrow the original bytes. The reader checks table ranges against the declared program size before visiting any records. A truncated range returns `GXP_INVALID_BINDINGS` during parsing.
+
+The mapping follows [Vita3K's parameter parser](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/gxp_parser.cpp#L96). Binding ranges use 32-bit words. `GXP_BANK_NONE` represents an unresolved or inapplicable base. A zero word count means the span is unknown.
+
+- Vertex attributes start at the primary attribute register (`pa`) given by the resource index. The CLI uses [VitaSDK semantic names](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h#L1186).
+- Uniforms use the container ID from the parameter. Container fields at offsets 0, 4 and 6 are the ID, first secondary attribute register (`sa`) and mapped word count, all little-endian u16. Add the uniform resource index to the base and limit the span to the mapped portion. Array elements align to words, with floating vectors aligned to pairs of words. C10 and aggregates have unresolved lengths. Uniform buffer parameters use their resource index as the container ID. Access bits 0 and 1 indicate register and memory access respectively.
+- A sampler resource index identifies a texture unit. Access bits 0 and 1 indicate non-dependent and dependent reads. A dependent sampler record contains two u16 fields. The first encodes four layout words per unit. The second locates the word within container 19.
+- [Vertex output flags](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/src/gxp.cpp#L129) occupy the varying record at offsets 0x10 and 0x14. The reader estimates consecutive `o` registers in [stage output order](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L1596). It leaves clip-plane locations and offsets from the first packed texture coordinate onward unresolved.
+- [Fragment descriptors](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L389) use a u16 count at 0x0c and a field-relative offset at 0x10 within the varying record. Each 16-byte descriptor can supply an interpolated input, a texture query or both. They consume consecutive PA ranges. [Fragment color](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/spirv_recompiler.cpp#L1476) normally uses PA registers. Native color uses the output bank.
+
+The CLI counts each explicit source and destination base of decoded operations, including both sides of VDUAL. It does not expand repeats, evaluate predicates, filter unreachable instructions or follow values through register reuse. Overlapping ranges can show the same references. These are GXM bindings and estimates. Runtime buffer addresses, texture-buffer descriptors and target API descriptor sets remain unresolved.

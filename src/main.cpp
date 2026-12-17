@@ -1,4 +1,5 @@
 #include <gxp.h>
+#include <algorithm>
 #include <cstdint>
 #include <iterator>
 #include <string_view>
@@ -8,10 +9,17 @@
 #include <vector>
 
 namespace {
-constexpr auto usage = "Usage: gxputils info|validate|disasm|cfg FILE.gxp\n"
+constexpr auto usage = "Usage: gxputils info|validate|bindings|disasm|cfg FILE.gxp\n"
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
+
+void print_name(const char* name) {
+    for (unsigned char c : std::string_view(name))
+        std::cout << (c >= 32 && c < 127 ? static_cast<char>(c) : '?');
+}
+
+constexpr const char* categories[] = {"attribute", "uniform", "sampler", "unknown", "uniform_buffer"};
 
 void info(const GxpProgram& program) {
     std::cout << "GXP 1.5 " << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment")
@@ -19,7 +27,6 @@ void info(const GxpProgram& program) {
               << "\nPrimary instructions: " << program.primary.size / 8
               << "\nSecondary instructions: " << program.secondary.size / 8
               << "\nParameters: " << program.parameter_count << '\n';
-    constexpr const char* categories[] = {"attribute", "uniform", "sampler", "unknown", "uniform_buffer"};
     constexpr const char* types[] = {"float", "half", "c10", "uint32", "int32", "uint16", "int16",
                                      "uint8", "int8", "aggregate"};
     for (std::size_t i = 0; i < program.parameter_count; ++i) {
@@ -33,10 +40,100 @@ void info(const GxpProgram& program) {
             if (p.array_size > 1) std::cout << "[" << p.array_size << "]";
             std::cout << " ";
         }
-        for (unsigned char c : std::string_view(p.name))
-            std::cout << (c >= 32 && c < 127 ? static_cast<char>(c) : '?');
+        print_name(p.name);
         std::cout << " (resource " << p.resource_index << ")\n";
     }
+}
+
+struct References {
+    struct Counts { unsigned reads{}, writes{}; };
+    Counts banks[2][GXP_BANK_SECONDARY + 1][256]{};
+
+    void record(GxpStream stream, const GxpOperation& op) {
+        const auto& dst = op.destination;
+        if (dst.bank <= GXP_BANK_SECONDARY && dst.value < 256)
+            ++banks[stream][dst.bank][dst.value].writes;
+        for (unsigned j = 0; j < op.source_count; ++j) {
+            const auto& src = op.sources[j];
+            if (src.bank <= GXP_BANK_SECONDARY && src.value < 256)
+                ++banks[stream][src.bank][src.value].reads;
+        }
+    }
+};
+
+void print_binding(const GxpBinding* b, void* context) {
+    constexpr const char* names[] = {"unknown", "POSITION", "COLOR", "FOG", "TEXCOORD",
+                                     "PSIZE", "POINTCOORD", "CLIP"};
+    if (b->kind == GXP_BIND_PARAMETER) {
+        const auto& p = b->parameter;
+        std::cout << (p.category < std::size(categories) ? categories[p.category] : "unknown") << " ";
+        print_name(p.name);
+        if (p.category == GXP_CATEGORY_ATTRIBUTE && p.semantic) {
+            constexpr const char* semantics[] = {"NONE", "ATTR", "BCOL", "BINORMAL", "BLENDINDICES",
+                "BLENDWEIGHT", "COLOR", "DIFFUSE", "FOGCOORD", "NORMAL", "POINTSIZE", "POSITION",
+                "SPECULAR", "TANGENT", "TEXCOORD"};
+            if (p.semantic < std::size(semantics))
+                std::cout << " " << semantics[p.semantic] << unsigned(p.semantic_index);
+            else std::cout << " semantic=" << unsigned(p.semantic);
+        } else if (p.category == GXP_CATEGORY_UNIFORM)
+            std::cout << " buffer=" << unsigned(p.container) << " offset=" << b->resource;
+        else if (p.category == GXP_CATEGORY_UNIFORM_BUFFER)
+            std::cout << " buffer=" << b->resource;
+        else if (p.category == GXP_CATEGORY_SAMPLER) {
+            std::cout << " unit=" << b->resource << (b->cube ? " cube" : " 2D");
+            if (b->access & 1) std::cout << " non-dependent";
+            if (b->access & 2) std::cout << " dependent";
+            std::cout << '\n';
+            return;
+        }
+        if (b->access & 2) std::cout << " memory";
+    } else if (b->kind == GXP_BIND_SAMPLER_WORD) {
+        std::cout << "sampler unit=" << b->resource << " word=" << unsigned(b->layout_word);
+    } else {
+        if (b->kind == GXP_BIND_TEXTURE_QUERY) std::cout << "texture query unit=" << b->resource << " via ";
+        else std::cout << (b->kind == GXP_BIND_INPUT ? "input " : "output ");
+        std::cout << names[b->varying];
+        if (b->varying == GXP_VARYING_COLOR || b->varying == GXP_VARYING_TEXCOORD ||
+            b->varying == GXP_VARYING_CLIP) std::cout << b->varying_index;
+    }
+    if (b->bank == GXP_BANK_NONE) {
+        std::cout << " -> unresolved\n";
+        return;
+    }
+    const char* prefix = b->bank == GXP_BANK_OUTPUT ? "o" : b->bank == GXP_BANK_PRIMARY ? "pa" : "sa";
+    std::cout << " -> " << prefix << b->first;
+    const auto end = std::uint64_t(b->first) + b->words;
+    if (!b->words) std::cout << " (unknown span)";
+    else if (b->words > 1) std::cout << ".." << prefix << end - 1;
+    const auto& refs = *static_cast<const References*>(context);
+    for (auto stream : {GXP_PRIMARY, GXP_SECONDARY}) {
+        References::Counts total{};
+        for (auto i = b->first; i < std::min<std::uint64_t>(end, 256); ++i) {
+            const auto& hits = refs.banks[stream][b->bank][i];
+            total.reads += hits.reads;
+            total.writes += hits.writes;
+        }
+        if (total.reads || total.writes)
+            std::cout << (stream == GXP_PRIMARY ? " primary" : " secondary")
+                      << "(r=" << total.reads << ",w=" << total.writes << ")";
+    }
+    std::cout << '\n';
+}
+
+bool bindings(const GxpProgram& program) {
+    References refs{};
+    for (auto stream : {GXP_PRIMARY, GXP_SECONDARY}) {
+        auto code = stream == GXP_PRIMARY ? program.primary : program.secondary;
+        for (std::size_t pc = 0; pc < code.size / 8; ++pc) {
+            GxpInstruction inst{};
+            if (gxp_disasm(code, stream, pc, &inst) != GXP_SUCCESS) return false;
+            if (inst.status == GXP_USSE_DECODED)
+                for (unsigned k = 0; k < inst.operation_count; ++k) refs.record(stream, inst.operations[k]);
+        }
+    }
+    std::cout << (program.stage == GXP_STAGE_VERTEX ? "Vertex" : "Fragment")
+              << " bindings (encoded register references)\n";
+    return gxp_visit_bindings(&program, print_binding, &refs) == GXP_SUCCESS;
 }
 
 void disasm(const GxpProgram& program, GxpStream stream, bool expand) {
@@ -167,7 +264,7 @@ int main(int argc, char** argv) {
     const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
     if ((argc != 3 && !expand && !deps) ||
-        (command != "info" && command != "validate" && command != "disasm" && command != "cfg")) {
+        (command != "info" && command != "validate" && command != "disasm" && command != "cfg" && command != "bindings")) {
         std::cerr << usage;
         return 2;
     }
@@ -188,6 +285,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (command == "info") info(program);
+    else if (command == "bindings") return bindings(program) ? 0 : 1;
     else if (command == "cfg") {
         if (!cfg(program.primary, GXP_PRIMARY, deps) || !cfg(program.secondary, GXP_SECONDARY, deps)) return 1;
     }

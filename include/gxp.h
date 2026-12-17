@@ -20,7 +20,8 @@ typedef enum {
     GXP_INVALID_SECONDARY,
     GXP_INVALID_SECONDARY_END,
     GXP_INVALID_NAME,
-    GXP_OUT_OF_RANGE
+    GXP_OUT_OF_RANGE,
+    GXP_INVALID_BINDINGS
 } GxpResult;
 
 typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
@@ -86,6 +87,33 @@ typedef enum {
     GXP_BANK_INDEXED1, GXP_BANK_INDEXED2, GXP_BANK_INDEX, GXP_BANK_INTERNAL,
     GXP_BANK_CONSTANT, GXP_BANK_GLOBAL, GXP_BANK_IMMEDIATE, GXP_BANK_PREDICATE
 } GxpBank;
+
+typedef enum {
+    GXP_BIND_PARAMETER, GXP_BIND_INPUT, GXP_BIND_OUTPUT,
+    GXP_BIND_TEXTURE_QUERY, GXP_BIND_SAMPLER_WORD
+} GxpBindingKind;
+
+typedef enum {
+    GXP_VARYING_UNKNOWN, GXP_VARYING_POSITION, GXP_VARYING_COLOR, GXP_VARYING_FOG,
+    GXP_VARYING_TEXCOORD, GXP_VARYING_POINT_SIZE, GXP_VARYING_POINT_COORD, GXP_VARYING_CLIP
+} GxpVarying;
+
+typedef struct {
+    GxpBindingKind kind;
+    GxpParameter parameter; /* Only for GXP_BIND_PARAMETER. Name borrows program bytes. */
+    GxpBank bank; /* NONE when no register address is known. */
+    uint32_t first, words; /* Register base and mapped 32-bit words. */
+    GxpVarying varying;
+    uint16_t varying_index;
+    uint32_t resource; /* Parameter index in its resource space, or texture unit. */
+    uint8_t layout_word, cube, components;
+    uint8_t access; /* Buffer flags or texture unit flags, zero when unavailable. */
+} GxpBinding;
+
+/* Enumerate named parameters, sampler words and stage interfaces in a parsed
+ * program. Each record is valid only during the callback. Copy it to retain it. */
+typedef void (*GxpBindingVisitor)(const GxpBinding *binding, void *context);
+GxpResult gxp_visit_bindings(const GxpProgram *program, GxpBindingVisitor visit, void *context);
 
 typedef enum {
     GXP_FMT_NONE, GXP_FMT_F32, GXP_FMT_F16, GXP_FMT_C10, GXP_FMT_U8, GXP_FMT_S8,

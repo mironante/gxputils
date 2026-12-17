@@ -30,6 +30,7 @@ Put the executable directory on your PATH and replace `shader.gxp` with your own
 
 ```sh
 gxputils info shader.gxp
+gxputils bindings shader.gxp
 gxputils validate shader.gxp
 gxputils disasm shader.gxp
 gxputils disasm shader.gxp --expand-repeats
@@ -38,6 +39,10 @@ gxputils cfg shader.gxp --deps
 ```
 
 `info` lists the shader stage, instruction counts and parameters. A matrix can appear as `float4[4]` and a padded attribute can have more components than its source declaration.
+
+`bindings` maps named parameters and stage interfaces to GXM register ranges and texture units. Use it on both shaders to compare vertex outputs with fragment inputs. For example, `texture query unit=0 via TEXCOORD0 -> pa4..pa7` means the GPU makes a sample available in primary attribute registers before the fragment instructions run.
+
+The `primary(r=...,w=...)` and `secondary(...)` counts describe encoded register references. Registers can be reused, and a swizzle can access a word beyond the encoded base. A missing count does not establish that a resource is unused. See [binding details and limits](docs/GXP_FORMAT.md#resource-bindings) for the C API.
 
 `disasm` prints file offsets, raw 64-bit words and assembly for each nonempty instruction stream. It counts partial and unknown words separately. Redirect stdout to save a listing with `gxputils disasm shader.gxp > shader.asm`. See [USSE coverage](docs/USSE.md) for limitations.
 
@@ -51,7 +56,7 @@ After running the desktop tests on Windows, try `build/Windows/Release/gxputils.
 
 Rebuild library clients with the updated header. The dependency analysis adds component masks and iteration indices to `GxpDependency` and changes the size of `GxpDependencyScratch`.
 
-`validate` checks the signature, version, declared length, parameter table, names and instruction ranges. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
+`validate` checks the signature, version, declared length, parameter table, names, instruction ranges and the binding tables used by the reader. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 
 ## Embed libgxp
 

@@ -71,6 +71,15 @@ int main(int argc, char** argv) {
                 out.write(reinterpret_cast<const char*>(data.data()), data.size());
                 out.close();
                 CHECK(out);
+                auto bindings = data;
+                bindings[0x90] = 1;
+                bindings[0x94] = static_cast<std::uint8_t>(bindings.size() - 0x94);
+                bindings.insert(bindings.end(), {0, 0, 0, 0, 8, 0, 4, 0});
+                bindings[8] += 8;
+                std::ofstream resources("bindings.gxp", std::ios::binary);
+                resources.write(reinterpret_cast<const char*>(bindings.data()), bindings.size());
+                resources.close();
+                CHECK(resources);
                 auto repeated = data;
                 // VDP3 r0.x with one external repeat.
                 repeated[0xa4] = 0x80;
@@ -119,6 +128,22 @@ int main(int argc, char** argv) {
         CHECK(p.parameter_count == s.count);
         CHECK(p.primary.size == s.primary * 8);
         CHECK(p.secondary.size == s.secondary * 8);
+        std::vector<GxpBinding> resources;
+        CHECK(gxp_visit_bindings(&p, [](const GxpBinding* b, void* ctx) {
+            static_cast<std::vector<GxpBinding>*>(ctx)->push_back(*b);
+        }, &resources) == GXP_SUCCESS);
+        CHECK(resources.size() >= s.count);
+        if (use_local) {
+            CHECK(resources.back().kind == GXP_BIND_OUTPUT);
+            if (s.first == GXP_CATEGORY_SAMPLER) {
+                CHECK(resources.size() == 5 && resources[2].kind == GXP_BIND_TEXTURE_QUERY);
+                CHECK(resources[2].resource == resources[0].resource && resources[2].first == 4);
+            }
+            if (s.count == 10) {
+                CHECK(resources[3].words == 16 && resources[5].first == 32);
+                CHECK(resources.back().varying == GXP_VARYING_TEXCOORD && resources.back().first == 12);
+            }
+        }
         for (auto stream : {GXP_PRIMARY, GXP_SECONDARY}) {
             auto code = stream == GXP_PRIMARY ? p.primary : p.secondary;
             std::vector<GxpBasicBlock> blocks(code.size / 8);

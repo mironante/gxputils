@@ -34,6 +34,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Build per-stream basic blocks and report branches, call continuations, reachability and cycle headers through `gxp_control_flow` and `cfg`.
 - [x] Trace register and predicate dependencies across reachable blocks, joins and loops with `gxp_dependencies` and `cfg --deps`. Retain alternative writers for predicated writes.
 - [x] Track logical register components through masks, swizzles and supported repeats. Propagate SMLSI controls across the graph and preserve uncertainty at joins.
+- [x] Reflect GXM parameter bindings, sampler words, non-dependent texture queries and stage interfaces through `gxp_visit_bindings` and `bindings`. Count encoded register references in both streams.
+- [ ] Track resource values through register reuse and resolve memory-only uniforms, packed varyings and texture-buffer layouts before assigning backend bindings.
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
 - [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.
 - [ ] Implement `decompile --target spirv`, validate with SPIRV-Tools and emit GLSL via SPIRV-Cross.
