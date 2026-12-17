@@ -103,6 +103,23 @@ int internal_inputs(GxpBytes code, GxpStream stream, size_t index) {
 
 This representation describes instruction operands. A later translation pass must resolve control flow, register dependencies, shader bindings and execution semantics.
 
+## Control-flow analysis
+
+Run `gxputils cfg shader.gxp` or call `gxp_control_flow` separately for each stream. Provide an array of `code.size / 8` basic blocks as scratch and result storage. The first `count` entries describe the blocks in program order. The library uses no heap allocation or recursive traversal.
+
+Block numbers start at zero in each stream. The inclusive range is in instruction units. For example, the synthetic CLI fixture prints the following line.
+
+```text
+  B0 [0..2] loop-header BR -> B0
+```
+
+The branch at instruction 2 has displacement −2. The analyzer adds signed BR offsets to the current instruction index, following [Vita3K's branch analysis](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_program_analyzer.cpp#L314). It treats BA as an absolute index within the stream. A destination outside that range prints `invalid-target` and sets `incomplete`. The graph omits that edge. The CLI still succeeds when it can display an incomplete graph.
+
+- `target` is a block index or `UINT32_MAX`. A `next` edge goes to the following block. Predicated exits allow fallthrough. Calls with a link save include a possible continuation after return. RET has no statically resolved return target.
+- KILL and decoded instruction end markers terminate the taken path. PHAS describes phase setup and falls through in this model. Unknown words split blocks and conservatively allow the following instruction. Partial words mark their block incomplete.
+- Reachability starts at B0. A depth-first edge to an active ancestor marks that ancestor as a cycle header, including self-loops. The traversal does not infer loop bounds, simulate predicates, or distinguish recursion from other cycles.
+- `--deps` reports the latest explicit write to a matching register bank and number in the same block. For example, `0 -> 1 op0.src0` means operation 0 of instruction 1 reads a base register written by instruction 0. Both VDUAL operations read before either writes. Partial and unknown words clear the tracked writes. These are candidate dependencies. Masks, indexed addressing, repeated accesses, conditional writes, memory aliases and incoming values require further analysis.
+
 ## Dual issue, bitwise operations and repeats
 
 VDUAL prints two operations separated by `||`. Both share the encoded source slots. Read both sets of operands before considering either destination written. A dual word counts once.

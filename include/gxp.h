@@ -149,6 +149,27 @@ typedef struct {
  * The result does not borrow storage from the input. */
 GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstruction *out);
 
+typedef enum {
+    GXP_FLOW_NEXT, GXP_FLOW_BRANCH, GXP_FLOW_CALL, GXP_FLOW_RETURN,
+    GXP_FLOW_KILL, GXP_FLOW_END, GXP_FLOW_UNKNOWN
+} GxpFlowExit;
+
+typedef struct {
+    uint32_t first, last; /* Inclusive instruction indices within this stream. */
+    uint32_t target; /* Branch/call block index, UINT32_MAX if absent or invalid. */
+    uint32_t parent; /* Depth-first traversal parent, UINT32_MAX if none. */
+    GxpFlowExit exit_kind;
+    uint8_t fallthrough; /* Also models a possible return from a call. */
+    uint8_t reachable, incomplete, loop_header;
+} GxpBasicBlock;
+
+/* Provide one block slot per eight-byte instruction, disjoint from code.
+ * Only the first *count blocks are results, in program order. Empty streams
+ * accept NULL storage. A fallthrough goes to the next block in this array.
+ * Reachability and loop headers describe the static graph from block zero. */
+GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *blocks,
+                           size_t capacity, size_t *count);
+
 /* VDUAL source slots are distinct from the internal register numbers they
  * select. Read both operations' sources before applying either write. */
 typedef enum {

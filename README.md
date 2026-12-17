@@ -33,6 +33,8 @@ gxputils info shader.gxp
 gxputils validate shader.gxp
 gxputils disasm shader.gxp
 gxputils disasm shader.gxp --expand-repeats
+gxputils cfg shader.gxp
+gxputils cfg shader.gxp --deps
 ```
 
 `info` lists the shader stage, instruction counts and parameters. A matrix can appear as `float4[4]` and a padded attribute can have more components than its source declaration.
@@ -42,6 +44,8 @@ gxputils disasm shader.gxp --expand-repeats
 Use `--expand-repeats` to see estimated registers and destination masks for each iteration of supported vector, move, pack and bitwise instructions. A `?` marks an unresolved register.
 
 `gxp_disasm` returns [structured operations](docs/USSE.md#structured-operations) alongside each listing. C and C++ callers can inspect opcodes, register banks, immediates, swizzles, predicates and branch offsets directly. Rebuild existing callers with the current `gxp.h` because `GxpInstruction` has grown.
+
+`cfg` prints a [control-flow graph](docs/USSE.md#control-flow-analysis) for each stream. Block ranges use zero-based instruction indices. Add `--deps` to see possible dependencies between explicit register reads and earlier writes within a block. Unresolved targets are reported in the listing.
 
 `validate` checks the signature, version, declared length, parameter table, names and instruction ranges. It does not check every GXP section, decode opcodes or establish GPU compatibility. The CLI accepts files up to 64 MiB. Exit codes are 0 for success, 1 for input errors and 2 for usage errors.
 

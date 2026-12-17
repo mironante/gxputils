@@ -80,6 +80,22 @@ int main(int argc, char** argv) {
                 trace.write(reinterpret_cast<const char*>(repeated.data()), repeated.size());
                 trace.close();
                 CHECK(trace);
+                // Two VMAD2 instructions and a relative branch back two words.
+                auto flow = data;
+                flow[0x3c] = 3;
+                flow[0x28] += 8;
+                flow.insert(flow.begin() + 0xb0, 8, 0);
+                flow[8] += 8;
+                flow[0xa4] = 0x80;
+                flow[0xb0] = 0xfe;
+                flow[0xb1] = 0xff;
+                flow[0xb2] = 0x0f;
+                flow[0xb4] = 0x40;
+                flow[0xb7] = 0xf8;
+                std::ofstream graph("flow.gxp", std::ios::binary);
+                graph.write(reinterpret_cast<const char*>(flow.data()), flow.size());
+                graph.close();
+                CHECK(graph);
             }
         }
         GxpProgram p{};
@@ -91,6 +107,14 @@ int main(int argc, char** argv) {
         CHECK(p.secondary.size == s.secondary * 8);
         for (auto stream : {GXP_PRIMARY, GXP_SECONDARY}) {
             auto code = stream == GXP_PRIMARY ? p.primary : p.secondary;
+            std::vector<GxpBasicBlock> blocks(code.size / 8);
+            std::size_t count = 0;
+            CHECK(gxp_control_flow(code, stream, blocks.data(), blocks.size(), &count) == GXP_SUCCESS);
+            CHECK(count == (code.size ? 1u : 0u));
+            if (count) {
+                CHECK(blocks[0].first == 0 && blocks[0].last + 1 == code.size / 8);
+                CHECK(blocks[0].reachable && !blocks[0].incomplete);
+            }
             for (std::size_t i = 0; i < code.size / 8; ++i) {
                 GxpInstruction inst{};
                 CHECK(gxp_disasm(code, stream, i, &inst) == GXP_SUCCESS);

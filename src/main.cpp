@@ -1,6 +1,7 @@
 #include <gxp.h>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <string_view>
 #include <fstream>
 #include <iostream>
@@ -8,7 +9,8 @@
 #include <vector>
 
 namespace {
-constexpr auto usage = "Usage: gxputils info|validate|disasm FILE.gxp\n"
+constexpr auto usage = "Usage: gxputils info|validate|disasm|cfg FILE.gxp\n"
+                       "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
 
@@ -86,6 +88,81 @@ void disasm(const GxpProgram& program, GxpStream stream, bool expand) {
     std::cout << "Decoded " << code.size / 8 - partial - unknown << ", partial " << partial
               << ", unknown " << unknown << '\n';
 }
+// Report possible dependencies between explicitly named register bases.
+// Read both VDUAL operations before recording either destination.
+void dependencies(GxpBytes code, GxpStream stream, const GxpBasicBlock& block) {
+    using Key = std::pair<GxpBank, std::uint32_t>;
+    std::map<Key, std::uint32_t> writers;
+    for (auto pc = block.first; pc <= block.last; ++pc) {
+        GxpInstruction inst{};
+        if (gxp_disasm(code, stream, pc, &inst) != GXP_SUCCESS) return;
+        if (inst.status != GXP_USSE_DECODED) {
+            writers.clear();
+            continue;
+        }
+        const auto read = [&](Key key, const char* label, unsigned slot) {
+            if (auto it = writers.find(key); it != writers.end())
+                std::cout << "    " << it->second << " -> " << pc << " " << label << slot << '\n';
+        };
+        switch (inst.condition) {
+        case GXP_PRED_P0: case GXP_PRED_NOT_P0: read({GXP_BANK_PREDICATE, 0}, "p", 0); break;
+        case GXP_PRED_P1: case GXP_PRED_NOT_P1: read({GXP_BANK_PREDICATE, 1}, "p", 1); break;
+        case GXP_PRED_P2: case GXP_PRED_NOT_P2: read({GXP_BANK_PREDICATE, 2}, "p", 2); break;
+        case GXP_PRED_P3: read({GXP_BANK_PREDICATE, 3}, "p", 3); break;
+        default: break;
+        }
+        for (unsigned k = 0; k < inst.operation_count; ++k) {
+            const auto& op = inst.operations[k];
+            for (unsigned j = 0; j < op.source_count; ++j)
+                read({op.sources[j].bank, op.sources[j].value}, k ? "op1.src" : "op0.src", j);
+        }
+        for (unsigned k = 0; k < inst.operation_count; ++k) {
+            const auto& op = inst.operations[k];
+            for (auto dst : {&op.destination, &op.predicate_destination}) {
+                if (dst->bank != GXP_BANK_NONE && dst->bank != GXP_BANK_INDEXED1 &&
+                    dst->bank != GXP_BANK_INDEXED2) writers[{dst->bank, dst->value}] = pc;
+            }
+        }
+    }
+}
+
+bool cfg(GxpBytes code, GxpStream stream, bool deps) {
+    if (!code.size) return true;
+    std::vector<GxpBasicBlock> blocks(code.size / 8);
+    std::size_t count = 0;
+    if (auto result = gxp_control_flow(code, stream, blocks.data(), blocks.size(), &count);
+        result != GXP_SUCCESS) {
+        std::cerr << gxp_result_string(result) << '\n';
+        return false;
+    }
+    std::cout << (stream == GXP_PRIMARY ? "Primary" : "Secondary") << " (" << count
+              << (count == 1 ? " block)\n" : " blocks)\n");
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& b = blocks[i];
+        GxpInstruction inst{};
+        if (gxp_disasm(code, stream, b.last, &inst) != GXP_SUCCESS) return false;
+        std::cout << "  B" << i << " [" << b.first << ".." << b.last << "]";
+        if (!b.reachable) std::cout << " unreachable";
+        if (b.loop_header) std::cout << " loop-header";
+        if (b.incomplete) std::cout << " incomplete";
+        if (b.exit_kind != GXP_FLOW_NEXT) {
+            if (*inst.predicate) std::cout << " (" << inst.predicate << ")";
+            std::cout << " " << inst.mnemonic;
+        }
+        if (b.exit_kind == GXP_FLOW_BRANCH || b.exit_kind == GXP_FLOW_CALL) {
+            if (b.exit_kind == GXP_FLOW_CALL) std::cout << " call";
+            if (b.target != UINT32_MAX) std::cout << " -> B" << b.target;
+            else std::cout << " invalid-target (" << inst.operands << ")";
+        } else if (b.exit_kind == GXP_FLOW_END) std::cout << " end";
+        else if (b.exit_kind == GXP_FLOW_UNKNOWN) std::cout << " unresolved";
+        else if (b.exit_kind == GXP_FLOW_NEXT && !b.fallthrough) std::cout << " stream-end";
+        if (b.fallthrough)
+            std::cout << (b.exit_kind == GXP_FLOW_CALL ? " continuation B" : " next B") << i + 1;
+        std::cout << '\n';
+        if (deps) dependencies(code, stream, b);
+    }
+    return true;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -99,7 +176,9 @@ int main(int argc, char** argv) {
         return 0;
     }
     const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
-    if ((argc != 3 && !expand) || (command != "info" && command != "validate" && command != "disasm")) {
+    const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
+    if ((argc != 3 && !expand && !deps) ||
+        (command != "info" && command != "validate" && command != "disasm" && command != "cfg")) {
         std::cerr << usage;
         return 2;
     }
@@ -120,6 +199,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (command == "info") info(program);
+    else if (command == "cfg") {
+        if (!cfg(program.primary, GXP_PRIMARY, deps) || !cfg(program.secondary, GXP_SECONDARY, deps)) return 1;
+    }
     else if (command == "disasm") {
         disasm(program, GXP_PRIMARY, expand);
         disasm(program, GXP_SECONDARY, expand);
