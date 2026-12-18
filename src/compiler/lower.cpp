@@ -426,6 +426,141 @@ struct Lowering : Graph {
         return result;
     }
 
+    // Prepared SPIR-V is in SSA form. Keep the incoming value IDs until all
+    // blocks are parsed, since a loop phi refers to a later definition.
+    struct Condition { Id left, right; CompareOp op; };
+    struct Flow {
+        Id label, first;
+        Id limit = 0, test = 0, yes = 0, no = 0;
+        bool returns = false;
+    };
+    struct Transfer { Id dest, source; };
+    std::vector<Flow> flow;
+    std::map<Id, Condition> conditions;
+    std::map<std::pair<Id,Id>, std::vector<Transfer>> transfers;
+    Id storeBlock = 0;
+
+    void moveWord(Slot dst, Slot src) {
+        VmovSemantic move;
+        move.dst = dst.pair();
+        move.dest_mask = dst.mask();
+        move.src = src.pair();
+        move.swizzle = src.lane();
+        emit(move);
+    }
+
+    void flowCode() {
+        require(inputs.empty() || !fragment, "fragment iterators in control flow");
+        require(samples.empty() && !flow.empty() && flow.back().returns &&
+                storeBlock == flow.back().label, "expected a single final output block");
+        // r0..3 hold the final color, r4 and r6 stage independent comparison
+        // lanes. All other definitions retain their own word across edges.
+        unsigned next = 8;
+        auto reserve = [&](unsigned count) {
+            require(count <= 120-next, "control-flow temporary bank exhausted");
+            unsigned base = next;
+            next += count;
+            return base;
+        };
+        for (Id i = 1; i < nodes.size(); ++i) {
+            auto& node = nodes[i];
+            if (node.op == Math::Literal) {
+                require(image.secondary_register_count < 120, "literal bank exhausted");
+                node.slot = {Bank::SecondaryAttribute, image.secondary_register_count++};
+                literals.push_back({unsigned(literals.size()), node.a});
+            } else if (node.op != Math::Input) {
+                require(node.op != Math::Transform, "scheduled transform in control flow");
+                node.slot = {Bank::Temp, reserve(1)};
+            }
+        }
+        std::set<Id> assigned;
+        for (const auto& [edge, copies] : transfers)
+            for (auto [dest, source] : copies) {
+                auto& v = values.at(dest);
+                require(v.lanes.size() == values.at(source).lanes.size(), "phi width mismatch");
+                if (assigned.insert(dest).second) assign(v, Bank::Temp, reserve(unsigned(v.lanes.size())));
+            }
+
+        unsigned high = next;
+        auto copyEdge = [&](Id from, Id to) {
+            auto it = transfers.find({from,to});
+            if (it == transfers.end()) return;
+            // Parallel copies keep all incoming values intact until the
+            // entire edge has been read, including loop-carried swaps.
+            unsigned tmp = next;
+            for (auto [dst,src] : it->second)
+                for (auto id : values.at(src).lanes) {
+                    require(tmp < 120, "phi scratch exhausted");
+                    moveWord({Bank::Temp,tmp++},nodes.at(id).slot);
+                }
+            high = std::max(high,tmp);
+            tmp = next;
+            for (auto [dst,src] : it->second)
+                for (auto id : values.at(dst).lanes)
+                    moveWord(nodes.at(id).slot,{Bank::Temp,tmp++});
+        };
+
+        std::map<Id,size_t> labels;
+        struct Patch { size_t pc; Id dest; Predicate pred; };
+        std::vector<Patch> patches;
+        auto jump = [&](Id target, Predicate pred = Predicate::Always) {
+            patches.push_back({code.size(),target,pred});
+            code.push_back(0);
+        };
+        for (size_t i = 0; i < flow.size(); ++i) {
+            const auto& f = flow[i];
+            labels[f.label] = code.size();
+            for (Id id = f.first; id < f.limit; ++id) {
+                const auto& n = nodes[id];
+                if (n.op != Math::Input && n.op != Math::Literal)
+                    arithmetic(n,nodes.at(n.a).slot,nodes.at(n.b).slot);
+            }
+            if (f.returns) {
+                require(i+1 == flow.size(), "early return in structured lowering");
+                outputMoves();
+                break;
+            }
+            Id fallthrough = i+1 < flow.size() ? flow[i+1].label : 0;
+            if (!f.test) {
+                copyEdge(f.label,f.yes);
+                if (f.yes != fallthrough) jump(f.yes);
+                continue;
+            }
+            auto cmp = conditions.at(f.test);
+            moveWord({Bank::Temp,4},nodes.at(cmp.left).slot);
+            moveWord({Bank::Temp,6},nodes.at(cmp.right).slot);
+            VtstF32Semantic test;
+            test.lhs = {Bank::Temp,2};
+            test.rhs = {Bank::Temp,3};
+            test.op = cmp.op;
+            emit(test);
+            bool positive = f.yes != fallthrough;
+            Id taken = positive ? f.yes : f.no;
+            Id other = positive ? f.no : f.yes;
+            Predicate guard = positive ? Predicate::P0 : Predicate::NotP0;
+            if (!transfers.count({f.label,taken})) {
+                jump(taken,guard);
+                copyEdge(f.label,other);
+                if (other != fallthrough) jump(other);
+            } else {
+                // A conditional edge with phi copies needs its own block.
+                size_t pc = code.size();
+                code.push_back(0);
+                copyEdge(f.label,other);
+                jump(other);
+                require(encode_branch_semantic({guard,int32_t(code.size()-pc)},&code[pc]), "invalid edge branch");
+                copyEdge(f.label,taken);
+                jump(taken);
+            }
+        }
+        for (auto p : patches) {
+            int64_t offset = int64_t(labels.at(p.dest)) - int64_t(p.pc);
+            require(offset >= -(1<<19) && offset < (1<<19) &&
+                    encode_branch_semantic({p.pred,int32_t(offset)},&code[p.pc]), "branch out of range");
+        }
+        image.temp_register_count = uint16_t(high);
+    }
+
     // Only called after SPIRV-Tools validation. OpCompositeExtract indices are
     // literals, whereas OpAccessChain indices are IDs of integer constants.
     void instruction(Op op, const Id *w, unsigned n) {
@@ -496,7 +631,55 @@ struct Lowering : Graph {
                 for (unsigned c = 0; c < v.columns(); ++c) result.push_back(v.at(c, r));
             break;
         }
+        case OpCompositeInsert:
+            require(n == 6 && values.at(w[3]).lanes.size() == 1, "expected scalar vector insert");
+            result = values.at(w[4]).lanes;
+            result.at(w[5]) = values.at(w[3]).lanes.front();
+            break;
+        case OpLabel:
+            if (!flow.empty()) {
+                flow.back().limit = Id(nodes.size());
+                // Expressions created in one branch may not dominate another.
+                cache.clear();
+                require(!optimizeVertex, "retry with block-local allocation");
+            }
+            flow.push_back({w[1],Id(nodes.size())});
+            return;
+        case OpLoopMerge: case OpSelectionMerge: return;
+        case OpSwitch:
+            require(n == 3, "only a default switch edge is supported");
+            flow.back().yes = w[2];
+            return;
+        case OpBranch:
+            flow.back().yes = w[1];
+            return;
+        case OpBranchConditional:
+            flow.back().test = w[1];
+            flow.back().yes = w[2];
+            flow.back().no = w[3];
+            return;
+        case OpFOrdGreaterThan: case OpFOrdLessThan: {
+            const auto& a = values.at(w[3]).lanes;
+            const auto& b = values.at(w[4]).lanes;
+            require(a.size() == 1 && b.size() == 1, "expected scalar comparison");
+            conditions[w[2]] = {a.front(),b.front(),op == OpFOrdGreaterThan ? CompareOp::Greater : CompareOp::Less};
+            return;
+        }
+        case OpPhi: {
+            const auto& t = shape(w[1]);
+            require(t.columns == 1, "unsupported matrix phi");
+            values.emplace(w[2],input(t.vecsize));
+            for (unsigned i = 3; i+1 < n; i += 2)
+                transfers[{w[i+1],flow.back().label}].push_back({w[2],w[i]});
+            return;
+        }
+        case OpReturn:
+            flow.back().limit = Id(nodes.size());
+            flow.back().returns = true;
+            return;
         case OpStore:
+            require(!storeBlock || storeBlock == flow.back().label, "multiple output blocks");
+            storeBlock = flow.back().label;
             require(stored.emplace(w[1], values.at(w[2])).second, "repeated output store");
             return;
         case OpExtInst: case OpFNegate: case OpFAdd: case OpFSub: case OpFMul: case OpFDiv:
@@ -504,7 +687,7 @@ struct Lowering : Graph {
         case OpDot: case OpMatrixTimesScalar: case OpVectorTimesScalar:
             result = math(op, w);
             break;
-        case OpLabel: case OpReturn: case OpFunctionEnd: return;
+        case OpFunctionEnd: return;
         default: throw std::runtime_error("unsupported SPIR-V opcode " + std::to_string(op));
         }
         const auto &type = shape(w[1]);
@@ -625,7 +808,10 @@ struct Lowering : Graph {
             record(v, 0x0c00000f | (iter << 12) | (((combined && s.kind == 6 ? 4 : v.rows) - 1) << 22) |
                       (s.kind == 6 ? 0x100000 : 0), 0, 0x30, 0);
         }
-        require(iface[12], "no fragment inputs");
+        if (!iface[12]) {
+            require(inputs.empty() && samples.empty(), "unresolved fragment inputs");
+            return; // Uniform-only fragment programs have no iterator records.
+        }
         unsigned count = iface[12] - 1;
         // Bit 25 marks only the final iterator. Texture queries precede the
         // iterator records and a query-only shader has no iterator to mark.
@@ -825,10 +1011,13 @@ struct Lowering : Graph {
 
     void generate() {
         emit(PhaseSemantic{});
-        vectorPath = fragment ? fragmentMad() : vertexCopies();
-        if (!vectorPath && optimizeVertex) {
-            if (!schedule()) outputMoves();
-        } else if (!vectorPath) scalarCode();
+        if (flow.size() > 1) flowCode();
+        else {
+            vectorPath = fragment ? fragmentMad() : vertexCopies();
+            if (!vectorPath && optimizeVertex) {
+                if (!schedule()) outputMoves();
+            } else if (!vectorPath) scalarCode();
+        }
         if (!fragment) {
             uint64_t word;
             require(encode({Opcode::Emit}, &word), "cannot encode EMIT");

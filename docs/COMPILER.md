@@ -105,6 +105,8 @@ The desktop preset builds the [editable desktop core](../third_party/open-shaccc
 
 The [Vita triangle](../examples/vita/triangle/) exercises a second color varying. The upstream location-based profile can encode fragment `COLOR1` as `TEXCOORD1`. The adapter sends that case to semantic-aware lowering. The host test checks both stage interfaces and evaluates the triangle and background colors.
 
+The bundled backend compiles all [20 public Cg fixtures](../tests/shaders/). The multi-block path handles ordered scalar F32 less-than and greater-than tests, structured selections and loops with a shared output block. Incoming edges copy scalar and vector phi values through scratch words before overwriting destinations. The path reserves distinct temporaries for computed lanes and rejects allocations beyond 120 words. Uniform-only fragments need no varying iterator. The corpus checks GXP structure and Cg, GLSL and SPIR-V export with both the bundled compiler and the optional SDK. Instruction equality and hardware rendering across the entire corpus remain unverified.
+
 When the upstream SPIRV-Cross path cannot compile a shader, the extension handles a straight-line F32 subset. It tracks scalar lanes through composite construction, constant extraction, shuffles, transposes, matrix products, determinants, dot products, normalize, reflect and pow. It emits USSE through the upstream encoders and GXP 1.5 writer.
 
 - Vertex outputs use `POSITION`, `COLOR0`, `COLOR1` and two- to four-component `TEXCOORD0` through `TEXCOORD9`.
