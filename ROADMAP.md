@@ -29,7 +29,8 @@ The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they 
 - [ ] Verify effective register addresses, repeat swizzles and dual execution against hardware or independent traces.
 - [x] Inventory all 32 major opcode values, including reserved groups, and exercise each in C tests.
 - [x] Add conditional moves, packing, tests, packed and integer arithmetic, texture, memory and control listings. Preserve unknown words.
-- [ ] Complete unresolved RLP, I8MAD2, PCOEFF and PTOFF operand layouts when supported by field descriptions or verified examples. Keep the [coverage table](docs/USSE.md) current.
+- [x] Compare synthetic RLP, I8MAD2, PCOEFF and PTOFF against the SDK disassembler. Decode RLP widths, registers and predicate operand plus I8MAD2 routing and modifier fields.
+- [ ] Verify RLP repeat behavior, I8MAD2 selector interactions and implicit effects of PCOEFF and PTOFF. Keep the [coverage table](docs/USSE.md) current.
 - [ ] Verify remaining partial and conflicting encodings before translating those operations to SPIR-V.
 - [x] Measure instruction coverage for all four local samples using the listing summaries.
 
@@ -48,7 +49,9 @@ The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they 
 - [ ] Resolve memory-only uniforms, packed varyings and texture-buffer layouts before assigning backend bindings.
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
 - [x] Lift operations to native typed register IR with CFG traversal, repeat state, predicates and dual issue. Show Vita bindings alongside `gxputils ir` and use lifted operations for value reconstruction.
-- [ ] Merge register values across branches and loops and emit SPIR-V directly from the typed IR.
+- [x] Build register SSA with live-in phi nodes, entry and loop edges, predicate definitions, guarded writes and a `gxputils ssa` listing.
+- [ ] Use SSA for structured branch and loop reconstruction, including shader outputs at exits.
+- [ ] Emit SPIR-V directly from the typed IR.
 - [x] Export the supported straight-line subset through reconstructed Cg, SPIRV-Cross and glslang with SPIRV-Tools validation. See [GLSL and SPIR-V](docs/COMPILER.md#glsl-and-spir-v).
 - [x] Compare reconstructed clear color, position expansion, texture lighting and matrix/specular expressions with the paired Cg sources.
 - [ ] Verify numerical equivalence of generated shaders against reference outputs, including precision and exceptional inputs.

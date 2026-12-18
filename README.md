@@ -32,6 +32,7 @@ Put the executable directory on your PATH and replace `shader.gxp` with your own
 gxputils info shader.gxp
 gxputils info shader.gxp --json
 gxputils ir shader.gxp
+gxputils ssa shader.gxp
 gxputils bindings shader.gxp
 gxputils values shader.gxp
 gxputils pseudocode shader.gxp
@@ -52,6 +53,8 @@ The `primary(r=...,w=...)` and `secondary(...)` counts describe encoded register
 `disasm` prints file offsets, raw 64-bit words and assembly for each nonempty instruction stream. It counts partial and unknown words separately. Redirect stdout to save a listing with `gxputils disasm shader.gxp > shader.asm`. See [USSE coverage](docs/USSE.md) for limitations.
 
 Use `info --json` for [machine-readable reflection](docs/GXP_FORMAT.md#json-reflection). The `ir` command prints [typed register operations](docs/USSE.md#native-register-ir) grouped by basic block. Unsupported operations remain opaque.
+
+Use `gxputils ssa shader.gxp` to [trace register versions](docs/USSE.md#register-ssa) through branches and loops. A `phi` lists the reaching values by predecessor block. A predicated write produces a `select` with the predicate, proposed value and previous value. This analysis runs separately from source generation.
 
 Use `--expand-repeats` to see estimated registers and destination masks for each iteration of supported vector, VCOMP, move, pack and bitwise instructions. A `?` marks an unresolved register.
 

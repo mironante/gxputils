@@ -40,11 +40,11 @@ The major opcode is bits 63 through 59. The table uses decimal values. Each row 
 | 8 | VPCK | Source and destination types, register pair for F32, encoded component selectors and scale |
 | 9, 15 | VTST, VTSTMSK | ALU operation, sign and zero tests, destination predicate or mask, channel and write enable |
 | 10–13 | AND, OR, XOR, SHL, ROL, SHR, ASR | U16/U32, immediate and register operands |
-| 14 | RLP | Partial. The wiki gives the U32 mnemonic and predicate only |
+| 14 | RLP | Partial. U16/U32, destination, source, predicate operand and repeat field |
 | 16–18 | SOP2, SOP3, SOP2M | Separate color and alpha operations, selector and modifier fields, masked destination |
 | 19–21 | I8MAD, I16MAD, I32MAD | Integer multiply-add with format, saturation, source selectors and repeat fields |
 | 22–24, 27 | Reserved | Preserved as raw words |
-| 25 | I8MAD2 | Partial. The wiki identifies U8, saturation and predicate. Vita3K provides no operand layout |
+| 25 | I8MAD2 | Partial. U8, source routing, saturation, color and alpha selectors, complement bits and repeats |
 | 26 | I32MAD2 | Signedness, source negation, SN selector and repeat count |
 | 28 | SMP | 1D, 2D and cube coordinates, sampler, LOD mode, conversion, gather and info modes |
 | 29–30 | LDA, LDL, LDT, STA, STL, STT | Width, operands, address mode, fetch count and cache fields |
@@ -66,12 +66,20 @@ The [SGX545 ISA XML at ec4f94e](https://github.com/The1TrueJoe/powervr_sgx/blob/
 
 | Family | Candidate fields on SGX545, low bit numbered 0 | What still needs a Vita trace |
 | --- | --- | --- |
-| RLP | Major 14, destination 27–21, source 13–7, predicate operand 15–14, partial flag 34 | Distinguish the predicate operand from the execution predicate. Check count versus mask selection at bit 53. |
-| I8MAD2 | Major 25 is called FPMA on SGX545. It shares the integer multiply-add layout and saturation bit 43. | Verify register routing and color/alpha selectors before treating it like I8MAD. |
+| RLP | Major 14, destination 27–21, source 13–7, predicate operand 15–14, partial flag 34 | Check repeat behavior and the role of bit 53. |
+| I8MAD2 | Major 25 is called FPMA on SGX545. It shares the integer multiply-add layout and saturation bit 43. | Check interactions between addend substitution, negation and complement. |
 | PCOEFF | Three source numbers occupy 20–14, 13–7 and 6–0. Bits 35–37 select inputs. | Check source banks, pairing and selector meanings. |
 | PTOFF | Bit 47 distinguishes it from PCOEFF. Source fields are zero and bits 43, 50 and 55 can vary. | Verify which fields must be zero and whether any operands are implicit. |
 
-All four retain `GXP_USSE_PARTIAL` and their original word. The decoder leaves unverified source lists empty. A zero source count on a partial word gives no evidence about its actual register reads.
+### Vita SDK disassembly probes
+
+We varied fields of synthetic primary instructions using `psp2shaderperf -disasm` (SDK 3.5.0). These observations establish assembly syntax. They do not verify execution on hardware.
+
+- **RLP** uses destination bits 27–21 and source bits 13–7. Bits 15–14 select a predicate source independent of the execution guard. Bit 34 changes U32 x to U16 xy. Bits 47–44 control the printed repeat count. The SDK can print predicate numbers above three on repeats, so repeated addresses remain unresolved.
+- **I8MAD2** prints as `mad.u8`. The default operands after the destination are the slots at 13–7, 6–0 and 20–14, in that order. Bit 35 negates the last slot. Bits 46–44 encode extra iterations and bit 43 saturates. In `details.mad8`, the low two color selector bits preserve bits 52–53 and the next two preserve 37 and 36. Bit 41 selects the alpha addend. Complement masks follow printed source order, using bits 56, 47, 42 for RGB and 39, 40, 38 for alpha. The source list exposes the base slots even when the selectors substitute another addend.
+- **PCOEFF and PTOFF** print without operands, including after varying the candidate SGX545 source fields. Bit 47 selects PTOFF. An empty listing cannot establish the absence of implicit reads or writes.
+
+All four retain `GXP_USSE_PARTIAL` and the raw word. The IR keeps their effects opaque. To run the [synthetic comparison](../tests/sdk_disasm.py), configure the desktop preset with `-DGXP_PSP2SHADERPERF=/path/to/psp2shaderperf.exe`, build it and run `ctest --preset desktop -R sdk_disasm`. No SDK files or private shaders are required for the regular decoder tests.
 
 ## Structured operations
 
@@ -113,7 +121,27 @@ This representation describes instruction operands. A later translation pass mus
 
 In C, call `gxp_lift` with a decoded instruction, incoming repeat state and iteration. For a stream, supply the basic blocks and dependency scratch space to `gxp_visit_ir`. It propagates repeat state across edges and visits packets in stream order, including unreachable blocks. Copy the packet during the callback to retain it. Use the block index to look up successors and `gxp_visit_bindings` to relate registers to resources.
 
-A `GxpIrPacket` retains the word, decode status, predicate, iteration and end flag. Operations carry typed operands, lane masks and reduction widths. Both sides of a dual issue (`||`) read the incoming registers before either writes. Unsupported operations and ambiguous repeated addresses stay `GXP_IR_OPAQUE`. Value reconstruction consumes this register IR. Merging values across branches and loops and emitting SPIR-V directly from the IR remain open.
+A `GxpIrPacket` retains the word, decode status, predicate, iteration and end flag. Operations carry typed operands, lane masks and reduction widths. Both sides of a dual issue (`||`) read the incoming registers before either writes. Unsupported operations and ambiguous repeated addresses stay `GXP_IR_OPAQUE`. Value reconstruction consumes this register IR. The SSA pass below handles register joins separately. Direct SPIR-V emission remains open.
+
+## Register SSA
+
+`gxputils ssa shader.gxp` prints one graph per stream. Each % ID identifies a single definition. Follow IDs in either direction through the listing, since loop edges and input records can refer forward. This example comes from the synthetic loop in `flow.gxp`.
+
+```text
+B0 0.0 %1 r0:f32 = mad %2, %2, %2
+B0 %2 r0:f32 = phi entry:%5, B0:%3
+B0 1.0 %3 r0:f32 = mad %1, %1, %1
+B0 2.0 %4 branch
+B0 %5 r0:f32 = input
+```
+
+Here the first iteration reads %5. Later iterations read %3 from the previous pass. Only reachable blocks participate. A read before a local write creates a provisional phi. After the last writes of all blocks are known, the pass follows incoming edges to resolve the live-in values. It forwards trivial phis and ignores duplicate edges from the same predecessor.
+
+Use `gxp_ssa` with unmodified `gxp_control_flow` blocks and one scratch record per instruction. Set both array pointers and capacities on `GxpSsaGraph`, increasing both capacities and retrying on `GXP_INSUFFICIENT_STORAGE`. Each edge value is a one-based node ID. Skip nodes with nonzero `alias`. Phi predecessors use block indices, with `UINT32_MAX` for stream entry. Operation nodes identify the instruction, iteration, operation slot and logical lane. Use the corresponding IR for constants, swizzles and modifiers. This graph tracks register dependencies, not complete expressions.
+
+- The pass tracks external word addresses, packed halves and bytes, internal lanes and predicate registers. Repeats advance in order. Dual operations read before either write becomes visible.
+- Predicate tests define values. A guarded write emits a candidate and a select with guard, candidate and old value. The condition carries inversion. Branch effects also reference their guard. PN is unknown.
+- Opaque instructions, calls, texture and memory operations, indexed operands and C10 invalidate the tracked state. Conflicting packing can produce unknowns. The graph does not model predicate correlations, implicit output reads at exits, memory SSA or transfers between streams. Source generation still supports straight-line shaders only.
 
 ## Shader value reconstruction
 

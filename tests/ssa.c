@@ -1,0 +1,87 @@
+#include <gxp.h>
+#include <stdio.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); return 1; } } while (0)
+#define F(n,b) ((uint64_t)(n) << (b))
+#define BA F(31,59)
+#define P0 F(1,56)
+#define MOV(d,s,m) (F(7,59) | F(5,40) | F(4,35) | F(m,24) | F(d,18) | F(s,6))
+
+static GxpSsaNode nodes[128];
+static GxpSsaEdge edges[256];
+static GxpSsaGraph g = {nodes, edges, 128, 256, 0, 0};
+
+static GxpResult build(const uint64_t *words, size_t n) {
+    uint8_t bytes[64];
+    GxpBasicBlock blocks[8];
+    GxpDependencyScratch scratch[8];
+    size_t count;
+    for (size_t i = 0; i < n; ++i)
+        for (unsigned j = 0; j < 8; ++j) bytes[8*i+j] = (uint8_t)(words[i] >> (8*j));
+    GxpBytes code = {bytes, 8*n};
+    GxpResult r = gxp_control_flow(code, GXP_PRIMARY, blocks, 8, &count);
+    if (r) return r;
+    return gxp_ssa(code, GXP_PRIMARY, blocks, count, scratch, 8, &g);
+}
+
+static uint32_t find(GxpSsaKind kind, uint32_t pc, unsigned reg) {
+    for (size_t i = 0; i < g.node_count; ++i)
+        if (!nodes[i].alias && nodes[i].kind == kind && nodes[i].pc == pc && nodes[i].number == reg)
+            return (uint32_t)i + 1;
+    return 0;
+}
+
+static uint32_t arg(uint32_t id, unsigned i) {
+    return id && i < nodes[id-1].count ? edges[nodes[id-1].first+i].value : 0;
+}
+
+int main(void) {
+    const uint64_t diamond[] = {MOV(1,6,3), P0 | BA | 4, MOV(1,7,1), BA | 5,
+                                MOV(1,8,2), MOV(2,1,3)};
+    CHECK(build(diamond, 6) == GXP_SUCCESS);
+    uint32_t x = find(GXP_SSA_PHI, UINT32_MAX, 2), y = find(GXP_SSA_PHI, UINT32_MAX, 3);
+    CHECK(x && y && nodes[x-1].block == 3 && nodes[x-1].count == 2);
+    CHECK(arg(find(GXP_SSA_DEF,5,4),0) == x && arg(find(GXP_SSA_DEF,5,5),0) == y);
+    CHECK(arg(x,0) == find(GXP_SSA_DEF,0,2) && arg(x,1) == find(GXP_SSA_DEF,2,2));
+    CHECK(arg(y,0) == find(GXP_SSA_DEF,4,3) && arg(y,1) == find(GXP_SSA_DEF,0,3));
+    CHECK(edges[nodes[x-1].first].predecessor == 2 && edges[nodes[x-1].first+1].predecessor == 1);
+
+    const uint64_t loop[] = {MOV(1,1,1), P0 | BA};
+    CHECK(build(loop, 2) == GXP_SUCCESS);
+    x = find(GXP_SSA_PHI, UINT32_MAX, 2);
+    CHECK(x && arg(x,0) == find(GXP_SSA_INPUT,UINT32_MAX,2));
+    CHECK(arg(x,1) == find(GXP_SSA_DEF,0,2) && arg(arg(x,1),0) == x);
+    CHECK(!find(GXP_SSA_PHI,UINT32_MAX,0));
+
+    const uint64_t conditional[] = {F(9,59) | F(1,15), MOV(1,6,1),
+                                    F(5,56) | MOV(1,7,1), MOV(2,1,1)};
+    CHECK(build(conditional, 4) == GXP_SUCCESS);
+    x = find(GXP_SSA_SELECT,2,2);
+    CHECK(x && nodes[x-1].condition == GXP_PRED_NOT_P0);
+    CHECK(arg(x,0) && arg(x,0) == find(GXP_SSA_DEF,0,0) && nodes[arg(x,0)-1].bank == GXP_BANK_PREDICATE);
+    CHECK(arg(x,1) == find(GXP_SSA_DEF,2,2) && arg(x,2) == find(GXP_SSA_DEF,1,2));
+    CHECK(arg(find(GXP_SSA_DEF,3,4),0) == x);
+
+    const uint64_t gap[] = {MOV(1,2,1), BA | 3, MOV(1,3,1), F(14,59), MOV(2,1,1)};
+    CHECK(build(gap, 5) == GXP_SUCCESS && !find(GXP_SSA_DEF,2,2));
+    x = arg(find(GXP_SSA_DEF,4,4),0);
+    CHECK(x && nodes[x-1].kind == GXP_SSA_UNKNOWN);
+    /* A predicate definition on one path joins the incoming predicate. */
+    const uint64_t pred_join[] = {P0 | BA | 2, F(9,59) | F(1,15), P0 | MOV(3,4,1)};
+    CHECK(build(pred_join,3) == GXP_SUCCESS);
+    x = find(GXP_SSA_PHI,UINT32_MAX,0);
+    CHECK(x && nodes[x-1].bank == GXP_BANK_PREDICATE && nodes[x-1].count == 2);
+    CHECK(arg(find(GXP_SSA_SELECT,2,6),0) == x);
+    const uint64_t repeat[] = {MOV(2,1,1) | F(1,44), MOV(5,3,1)};
+    CHECK(build(repeat,2) == GXP_SUCCESS);
+    x = find(GXP_SSA_DEF,0,6);
+    CHECK(x && nodes[x-1].iteration == 1 && arg(x,0) == find(GXP_SSA_DEF,0,4));
+    CHECK(arg(find(GXP_SSA_DEF,1,10),0) == x);
+    g.node_capacity = 1;
+    CHECK(build(diamond,6) == GXP_INSUFFICIENT_STORAGE && !g.node_count && !g.edge_count);
+    g.node_capacity = 128;
+    g.edge_capacity = 1;
+    CHECK(build(diamond,6) == GXP_INSUFFICIENT_STORAGE && !g.node_count && !g.edge_count);
+    CHECK(build(NULL,0) == GXP_SUCCESS && !g.node_count);
+    return 0;
+}

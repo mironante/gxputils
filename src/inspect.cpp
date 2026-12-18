@@ -69,15 +69,16 @@ void operand(const GxpOperand& reg, unsigned mask = 0) {
     std::cout << ':' << types[reg.format];
 }
 
+constexpr const char* kinds[] = {
+    "opaque", "move", "convert", "add", "mul", "mad", "dot", "min", "max", "fract",
+    "rcp", "rsq", "log", "exp", "select", "and", "or", "xor", "shl", "shr", "asr",
+    "rol", "branch", "call", "return", "kill", "phase", "emit", "repeat_control", "nop",
+    "test", "test_mask", "sample", "load", "store"
+};
+static_assert(std::size(kinds) == GXP_IR_STORE + 1);
+constexpr const char* predicates[] = {"", "p0", "p1", "p2", "p3", "!p0", "!p1", "pn", "!p2"};
+
 void packet(uint32_t index, uint32_t pc, const GxpIrPacket* ir, void* context) {
-    constexpr const char* kinds[] = {
-        "opaque", "move", "convert", "add", "mul", "mad", "dot", "min", "max", "fract",
-        "rcp", "rsq", "log", "exp", "select", "and", "or", "xor", "shl", "shr", "asr",
-        "rol", "branch", "call", "return", "kill", "phase", "emit", "repeat_control", "nop",
-        "test", "test_mask", "sample", "load", "store"
-    };
-    static_assert(std::size(kinds) == GXP_IR_STORE + 1);
-    constexpr const char* predicates[] = {"", "p0", "p1", "p2", "p3", "!p0", "!p1", "pn", "!p2"};
     const auto& block = static_cast<const GxpBasicBlock*>(context)[index];
     if (pc == block.first && !ir->iteration) {
         std::cout << "B" << index;
@@ -151,4 +152,73 @@ bool print_ir(GxpBytes code, GxpStream stream) {
     }
     if (status != GXP_SUCCESS) std::cerr << gxp_result_string(status) << '\n';
     return status == GXP_SUCCESS && std::cout.good();
+}
+
+bool print_ssa(GxpBytes code, GxpStream stream) {
+    if (!code.size) return true;
+    constexpr size_t budget = 128u << 20;
+    constexpr size_t work = sizeof(GxpBasicBlock) + sizeof(GxpDependencyScratch);
+    const auto words = code.size / 8;
+    if (words > budget / work) {
+        std::cerr << "SSA scratch exceeds 128 MiB\n";
+        return false;
+    }
+    std::vector<GxpBasicBlock> blocks(words);
+    std::vector<GxpDependencyScratch> scratch(words);
+    size_t count = 0;
+    auto status = gxp_control_flow(code, stream, blocks.data(), words, &count);
+    if (status != GXP_SUCCESS) {
+        std::cerr << gxp_result_string(status) << '\n';
+        return false;
+    }
+    const auto limit = (budget - words * work) / (sizeof(GxpSsaNode) + 3 * sizeof(GxpSsaEdge));
+    for (size_t size = words * 4 + 16; ; size *= 2) {
+        if (size > limit) size = limit;
+        std::vector<GxpSsaNode> nodes(size);
+        std::vector<GxpSsaEdge> edges(size * 3);
+        GxpSsaGraph graph{nodes.data(), edges.data(), size, edges.size(), 0, 0};
+        status = gxp_ssa(code, stream, blocks.data(), count, scratch.data(), words, &graph);
+        if (status == GXP_INSUFFICIENT_STORAGE && size < limit) continue;
+        if (status != GXP_SUCCESS) {
+            std::cerr << gxp_result_string(status) << " (SSA budget 128 MiB)\n";
+            return false;
+        }
+        std::cout << (stream == GXP_PRIMARY ? "Primary" : "Secondary") << " SSA\n";
+        for (size_t i = 0; i < graph.node_count; ++i) {
+            const auto& n = nodes[i];
+            if (n.alias) continue;
+            std::cout << "B" << n.block << ' ';
+            if (n.pc != UINT32_MAX) std::cout << n.pc << '.' << unsigned(n.iteration) << ' ';
+            std::cout << '%' << i + 1 << ' ';
+            if (n.bank != GXP_BANK_NONE) {
+                GxpOperand reg{};
+                reg.bank = n.bank;
+                reg.value = n.number;
+                reg.format = n.format;
+                unsigned mask = n.bank == GXP_BANK_INTERNAL ? 1u << n.component :
+                                !n.component ? 0 : 1u << (n.component - (n.component >= 3 ? 3 : 1));
+                operand(reg, mask);
+                std::cout << " = ";
+            }
+            if (n.condition) std::cout << "if " << predicates[n.condition] << ' ';
+            switch (n.kind) {
+            case GXP_SSA_INPUT: std::cout << "input"; break;
+            case GXP_SSA_UNKNOWN: std::cout << "unknown"; break;
+            case GXP_SSA_PHI: std::cout << "phi"; break;
+            case GXP_SSA_SELECT: std::cout << "select"; break;
+            default: std::cout << kinds[n.operation]; break;
+            }
+            for (uint32_t j = 0; j < n.count; ++j) {
+                const auto& e = edges[n.first + j];
+                std::cout << (j ? ", " : " ");
+                if (n.kind == GXP_SSA_PHI) {
+                    if (e.predecessor == UINT32_MAX) std::cout << "entry:";
+                    else std::cout << "B" << e.predecessor << ':';
+                }
+                std::cout << '%' << e.value;
+            }
+            std::cout << '\n';
+        }
+        return std::cout.good();
+    }
 }

@@ -186,6 +186,7 @@ typedef union {
     struct { uint8_t mode, moe, range, decrement, drc; } memory;
     struct { uint8_t immediate, temps, wait, mode, rate, no_schedule; } phase;
     struct { uint16_t sideband; uint8_t target, task, increment, free_partition, no_schedule; } emit;
+    struct { uint8_t color_select, alpha_select, color_complement, alpha_complement; } mad8;
     struct { uint8_t feedback, two_sided; } depth;
 } GxpOperationDetails;
 
@@ -357,6 +358,47 @@ GxpResult gxp_lift(const GxpInstruction *instruction, const GxpRepeatState *stat
 typedef void (*GxpIrVisitor)(uint32_t block, uint32_t pc, const GxpIrPacket *packet, void *context);
 GxpResult gxp_visit_ir(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
                        GxpDependencyScratch *scratch, size_t capacity, GxpIrVisitor visit, void *context);
+
+/* Sparse register SSA. IDs are one-based node indices. Zero means absent.
+ * Each node owns edges[first..first+count). A phi edge names the predecessor
+ * block (UINT32_MAX for stream entry). A select reads guard, new, old in
+ * that order. For operations, slot and lane identify register reads after
+ * swizzling. Constants and modifiers stay in the original instruction.
+ * A forwarded phi has alias != 0 and all uses have been redirected. */
+typedef enum {
+    GXP_SSA_INPUT, GXP_SSA_PHI, GXP_SSA_DEF, GXP_SSA_SELECT,
+    GXP_SSA_EFFECT, GXP_SSA_UNKNOWN
+} GxpSsaKind;
+
+typedef struct {
+    GxpSsaKind kind;
+    GxpBank bank;
+    GxpFormat format;
+    GxpIrKind operation;
+    GxpPredicate condition;
+    uint32_t block, pc, number, first, count, alias;
+    /* Physical component: internal 0..3, whole word 0, halves 1..2, bytes 3..6.
+     * lane is the logical destination lane, slot the packet operation. */
+    uint8_t component, lane, iteration, slot;
+    uint32_t previous; /* Private construction link. */
+} GxpSsaNode;
+
+typedef struct {
+    uint32_t value, predecessor;
+    uint8_t slot, lane;
+} GxpSsaEdge;
+
+typedef struct {
+    GxpSsaNode *nodes;
+    GxpSsaEdge *edges;
+    size_t node_capacity, edge_capacity, node_count, edge_count;
+} GxpSsaGraph;
+
+/* Use the same blocks and scratch requirements as gxp_visit_ir. Provide
+ * disjoint caller-owned arrays. On insufficient storage grow both and retry.
+ * No references to the input buffers survive. Only reachable blocks contribute. */
+GxpResult gxp_ssa(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
+                  GxpDependencyScratch *scratch, size_t capacity, GxpSsaGraph *graph);
 
 /* Register annotations for a repeated instruction after gxp_update_repeats.
  * Empty slots are unused or immediate. '?' means unresolved. Returns the

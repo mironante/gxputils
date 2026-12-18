@@ -565,10 +565,25 @@ static void integer_mad(GxpInstruction *out, GxpStream stream, unsigned op) {
              FLAG(56), FLAG(53), FLAG(52), FIELD(38, 2), count, end);
         break;
     case 25:
-        /* The wiki confirms only the predicate, format and saturation bit. */
+        /* SDK mad.u8 displays src1 * src2 + src0. Color and alpha may
+         * independently substitute src1 for the addend. Keep raw selectors. */
         ir->opcode = GXP_OP_I8MAD2;
+        ir->destination = s.destination;
+        ir->source_count = 3;
+        for (unsigned j = 0; j < 3; ++j) ir->sources[j] = s.sources[(j + 1) % 3];
+        set_format(ir, GXP_FMT_U8);
+        ir->sources[2].negate = FLAG(35);
+        ir->repeat_count = (uint8_t)count;
+        ir->write_mask = 15;
+        ir->details.mad8.color_select = (uint8_t)(FIELD(52, 2) | FLAG(37) << 2 | FLAG(36) << 3);
+        ir->details.mad8.alpha_select = FLAG(41);
+        ir->details.mad8.color_complement = (uint8_t)(FLAG(56) | FLAG(47) << 1 | FLAG(42) << 2);
+        ir->details.mad8.alpha_complement = (uint8_t)(FLAG(39) | FLAG(40) << 1 | FLAG(38) << 2);
         out->status = GXP_USSE_PARTIAL;
-        ARGS("U8%s", FLAG(43) ? ".sat" : "");
+        ARGS("U8%s %s, %s, %s, %s%s csel=%u asel=%u cmod=%u amod=%u repeat=%u",
+             FLAG(43) ? ".sat" : "", s.dst, s.s1, s.s2, FLAG(35) ? "-" : "", s.s0,
+             ir->details.mad8.color_select, ir->details.mad8.alpha_select,
+             ir->details.mad8.color_complement, ir->details.mad8.alpha_complement, count);
         break;
     case 26:
         ir->opcode = GXP_OP_I32MAD2;
@@ -964,13 +979,21 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
     case 13:
         bitwise(out, stream);
         break;
-    case 14:
+    case 14: {
+        Slots s = slots(w, stream, 0, 0);
         ir->opcode = GXP_OP_RLP;
-        ir->destination.format = GXP_FMT_U32;
+        use_slots(ir, &s, 1, 1, 1);
+        set_format(ir, FLAG(34) ? GXP_FMT_U16 : GXP_FMT_U32);
+        ir->write_mask = FLAG(34) ? 3 : 1;
+        ir->sources[1] = operand(GXP_BANK_PREDICATE, FIELD(14, 2));
+        ir->source_count = 2;
+        ir->repeat_count = FIELD(44, 4);
         out->condition = (GxpPredicate)(pred);
         out->status = GXP_USSE_PARTIAL;
-        ARGS("U32");
+        ARGS("%s %s, %s, p%u repeat=%u", FLAG(34) ? "U16" : "U32", s.dst, s.s1,
+             FIELD(14, 2), ir->repeat_count);
         break;
+    }
     case 16:
     case 17:
     case 18:

@@ -12,7 +12,7 @@
 
 namespace {
 constexpr auto usage = "Usage: gxputils info FILE.gxp [--json]\n"
-                       "       gxputils validate|bindings|ir|values|pseudocode|disasm|cfg FILE.gxp\n"
+                       "       gxputils validate|bindings|ir|ssa|values|pseudocode|disasm|cfg FILE.gxp\n"
                        "       gxputils decompile FILE.gxp --target cg|glsl [-o NEW]\n"
                        "       gxputils decompile FILE.gxp --target spirv -o NEW.spv\n"
                        "       gxputils compile FILE.cg|.vert|.frag|.glsl|.spv --stage vertex|fragment -o NEW.gxp\n"
@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
         std::string_view(argv[5]) == "-o";
     if ((argc != 3 && !json && !expand && !deps && !decompile && !compile) ||
         (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
-         command != "bindings" && command != "ir" && command != "values" && command != "pseudocode" && !decompile && !compile)) {
+         command != "bindings" && command != "ir" && command != "ssa" && command != "values" && command != "pseudocode" && !decompile && !compile)) {
         std::cerr << usage;
         return 2;
     }
@@ -388,6 +388,9 @@ int main(int argc, char** argv) {
     }
     if (json) return print_json(program) ? 0 : 1;
     if (command == "info") info(program);
+    else if (command == "ssa")
+        return print_ssa(program.secondary, GXP_SECONDARY) &&
+               print_ssa(program.primary, GXP_PRIMARY) ? 0 : 1;
     else if (command == "ir")
         return bindings(program) && print_ir(program.secondary, GXP_SECONDARY) &&
                print_ir(program.primary, GXP_PRIMARY) ? 0 : 1;

@@ -236,9 +236,20 @@ static int check_operations(void) {
         encode(bytes, words[i]);
         CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
         CHECK(inst.word == words[i] && inst.status == GXP_USSE_PARTIAL && inst.operation_count == 1);
-        CHECK(op->opcode == ids[i] && !op->source_count && op->destination.bank == GXP_BANK_NONE);
+        CHECK(op->opcode == ids[i] && op->source_count == (i == 0 ? 2 : i == 1 ? 3 : 0));
+        CHECK(op->destination.bank == (i < 2 ? GXP_BANK_TEMP : GXP_BANK_NONE));
         CHECK(op->saturate == (i == 1));
     }
+    encode(bytes, MAJOR(14) | F(1,56) | F(1,34) | F(2,14) | F(3,7) | F(5,21) | F(2,44));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(inst.condition == GXP_PRED_P0 && op->destination.format == GXP_FMT_U16);
+    CHECK(op->destination.value == 5 && op->sources[0].value == 3 && op->repeat_count == 2);
+    CHECK(op->sources[1].bank == GXP_BANK_PREDICATE && op->sources[1].value == 2);
+    encode(bytes, MAJOR(25) | F(3,7) | F(4,0) | F(2,14) | F(1,34) | F(1,35) | F(1,47) | F(1,41));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(op->sources[0].value == 3 && op->sources[1].value == 4 && op->sources[2].value == 2);
+    CHECK(op->sources[2].bank == GXP_BANK_PRIMARY && op->sources[2].negate);
+    CHECK(op->details.mad8.color_complement == 2 && op->details.mad8.alpha_select);
     CHECK(gxp_disasm(code, GXP_PRIMARY, 1, &inst) == GXP_OUT_OF_RANGE);
     CHECK(!inst.operation_count && op->opcode == GXP_OP_UNKNOWN);
     return 0;
