@@ -1,0 +1,2 @@
+uniform float4x4 projection;
+float4 main(float4 coord : POSITION) : POSITION { return mul(projection, coord); }

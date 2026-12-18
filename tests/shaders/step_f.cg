@@ -1,0 +1,6 @@
+uniform float4 bounds;
+half4 main() : COLOR {
+    float value = bounds.x;
+    if (bounds.y < bounds.z) value = bounds.w;
+    return half4(value, bounds.yzw);
+}

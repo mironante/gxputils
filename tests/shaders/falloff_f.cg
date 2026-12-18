@@ -1,0 +1,9 @@
+uniform float4 energy;
+half4 main() : COLOR {
+    float4 state = energy;
+    while (state.x > energy.z) {
+        state.x -= energy.y;
+        state.w += energy.z;
+    }
+    return half4(state);
+}

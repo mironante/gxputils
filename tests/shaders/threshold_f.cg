@@ -1,0 +1,5 @@
+uniform float4 levels;
+half4 main() : COLOR {
+    if (levels.x > levels.z) return half4(levels);
+    return half4(levels.zwxy);
+}

@@ -1,0 +1,3 @@
+uniform float4 gain;
+uniform float4 biasValue;
+float4 main(float4 coord : POSITION) : POSITION { return coord * gain + biasValue; }

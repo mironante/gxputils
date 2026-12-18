@@ -1,0 +1,3 @@
+uniform float4 light;
+uniform float4 scale;
+half4 main() : COLOR { return half4(light * scale); }

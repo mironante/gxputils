@@ -1,0 +1,11 @@
+struct Result {
+    float4 position : POSITION;
+    float4 paint : COLOR0;
+};
+uniform float4 dye;
+Result main(float4 coord : POSITION) {
+    Result result;
+    result.position = coord;
+    result.paint = dye;
+    return result;
+}

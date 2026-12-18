@@ -90,31 +90,6 @@ if(GXP_BUILD_TESTS)
     target_link_libraries(gxp_tests PRIVATE gxp::core)
     add_test(NAME parser COMMAND gxp_tests)
     set_tests_properties(parser PROPERTIES FIXTURES_SETUP synthetic_gxp)
-    set(samples_dir "${CMAKE_CURRENT_SOURCE_DIR}/samples")
-    if(EXISTS "${samples_dir}/vertexShader.gxp" AND EXISTS "${samples_dir}/fragmentShader.gxp"
-       AND EXISTS "${samples_dir}/clear_v.gxp" AND EXISTS "${samples_dir}/clear_f.gxp")
-        add_test(NAME local_samples COMMAND gxp_tests --local
-                 WORKING_DIRECTORY "${samples_dir}")
-        if(GXP_BUILD_CLI)
-            add_test(NAME local_math COMMAND gxputils pseudocode "${samples_dir}/vertexShader.gxp")
-            set_tests_properties(local_math PROPERTIES PASS_REGULAR_EXPRESSION
-                "inverse[(].*normalize[(].*reflect[(].*pow[(].*out.COLOR0.xyz = .*out.COLOR1.xyz = "
-                FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
-            foreach(shader IN ITEMS clear_v clear_f vertexShader fragmentShader)
-                add_test(NAME local_glsl_${shader} COMMAND gxputils decompile
-                         "${samples_dir}/${shader}.gxp" --target glsl)
-                set_tests_properties(local_glsl_${shader} PROPERTIES PASS_REGULAR_EXPRESSION "#version 450.*void main")
-                add_test(NAME local_cg_${shader} COMMAND gxputils decompile
-                         "${samples_dir}/${shader}.gxp" --target cg)
-                set_tests_properties(local_cg_${shader} PROPERTIES
-                    FAIL_REGULAR_EXPRESSION "[?]|Partial|Unresolved")
-            endforeach()
-            set_tests_properties(local_cg_vertexShader PROPERTIES PASS_REGULAR_EXPRESSION
-                "float4x4 gxpInverse4.*float3 COLOR0 : COLOR0.*normalize[(].*reflect[(].*pow[(].*return OUT")
-            set_tests_properties(local_cg_fragmentShader PROPERTIES PASS_REGULAR_EXPRESSION
-                "uniform sampler2D .*TEXUNIT0.*float3 COLOR0 : COLOR0.*tex2D[(].*return ")
-        endif()
-    endif()
     if(GXP_BUILD_CLI)
         add_test(NAME info COMMAND gxputils info synthetic.gxp)
         add_test(NAME bindings COMMAND gxputils bindings bindings.gxp)
@@ -157,19 +132,9 @@ if(GXP_BUILD_TESTS)
             add_test(NAME compare_psp2cgc COMMAND Python3::Interpreter
                      "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare_cg.py" $<TARGET_FILE:gxputils>
                      --psp2cgc "${GXP_PSP2CGC}" --require-layout --require-backend-streams --require-sdk-streams)
-            foreach(shader IN ITEMS clear_v clear_f vertexShader fragmentShader)
-                if(EXISTS "${samples_dir}/${shader}.gxp" AND EXISTS "${samples_dir}/${shader}.cg")
-                    add_test(NAME local_psp2cgc_${shader} COMMAND Python3::Interpreter
-                             "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
-                             --psp2cgc "${GXP_PSP2CGC}" --require-sdk-streams --require-backend-streams "${samples_dir}/${shader}.gxp")
-                endif()
-            endforeach()
         endif()
-        if(EXISTS "${samples_dir}/vertexShader.gxp" AND EXISTS "${samples_dir}/vertexShader.cg")
-            add_test(NAME local_vertex_pair COMMAND Python3::Interpreter
-                     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
-                     --require-pair-bytes --require-backend-streams "${samples_dir}/vertexShader.gxp")
-        endif()
+        add_test(NAME shader_corpus COMMAND Python3::Interpreter
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus.py" $<TARGET_FILE:gxputils> ${GXP_PSP2CGC})
         add_test(NAME inspect COMMAND Python3::Interpreter -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/inspection_cli.py" $<TARGET_FILE:gxputils>)
         set_tests_properties(inspect PROPERTIES FIXTURES_REQUIRED synthetic_gxp)

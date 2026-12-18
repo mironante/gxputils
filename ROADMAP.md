@@ -32,7 +32,7 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [x] Compare synthetic RLP, I8MAD2, PCOEFF and PTOFF against the SDK disassembler. Decode RLP widths, registers and predicate operand plus I8MAD2 routing and modifier fields.
 - [ ] Verify RLP repeat behavior, I8MAD2 selector interactions and implicit effects of PCOEFF and PTOFF. Keep the [coverage table](docs/USSE.md) current.
 - [ ] Verify remaining partial and conflicting encodings before translating those operations to SPIR-V.
-- [x] Measure instruction coverage for all four local samples using the listing summaries.
+- [x] Replace local sample tests with an original public shader corpus, synthetic instruction streams and optional SDK comparisons.
 
 ## 0.3 — SPIR-V and GLSL output
 

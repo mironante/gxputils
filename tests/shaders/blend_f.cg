@@ -1,0 +1,4 @@
+uniform float4 surface;
+uniform float4 weight;
+uniform float4 haze;
+half4 main() : COLOR { return half4(surface * weight + haze); }

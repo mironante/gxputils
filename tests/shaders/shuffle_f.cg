@@ -1,0 +1,2 @@
+uniform float4 channels;
+half4 main() : COLOR { return half4(channels.wzyx); }

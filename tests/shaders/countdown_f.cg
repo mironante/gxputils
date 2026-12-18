@@ -1,0 +1,6 @@
+uniform float4 interval;
+half4 main() : COLOR {
+    float value = interval.x;
+    for (; value > interval.z; value -= interval.y) {}
+    return half4(value, interval.yzw);
+}

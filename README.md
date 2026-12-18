@@ -16,7 +16,7 @@ ctest --preset desktop
 
 The desktop preset separates build trees by host so Windows and WSL can share a checkout.
 
-[GitHub Actions](.github/workflows/build.yml) runs these commands on Windows, Linux and macOS for pushes and pull requests. The tests generate synthetic GXP data in the build directory. The optional `samples/` directory is ignored by Git and stays local.
+[GitHub Actions](.github/workflows/build.yml) runs these commands on Windows, Linux and macOS for pushes and pull requests. The [public shader corpus](tests/shaders/) exercises vertex and fragment shaders without private assets. Tests generate GXP files in temporary or build directories. Run `ctest --preset desktop -R shader_corpus -V` for per-shader coverage. The optional `samples/` directory remains ignored.
 
 | Default generator | Executable |
 | --- | --- |

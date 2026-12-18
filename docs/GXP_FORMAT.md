@@ -32,7 +32,7 @@ Each USSE instruction occupies eight bytes. The reader exposes raw byte spans, i
 | 06 / 07 | Semantic and semantic index |
 | 08 / 0c | Array size and resource index (u32) |
 
-For example, clear_f.gxp stores 0xa4 at 0x28. The first record begins at 0xcc, and its name begins 0x10 bytes later at 0xdc. The name terminator falls inside the declared 234 bytes. The file has two extra padding bytes.
+In the synthetic parser fixture, the relative offset at 0x28 is 0x88, so the first parameter begins at 0xb0. The name offset of 0x10 then points to 0xc0. The terminator must lie inside the declared length.
 
 These notes describe the sample layout and the checks implemented in [program.c](../src/program.c). See [Vita3K GXM types](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/include/gxm/types.h) and [VitaSDK GXM enums](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h) for field definitions.
 

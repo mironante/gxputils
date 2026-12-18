@@ -1,0 +1,9 @@
+uniform float4 bands;
+half4 main() : COLOR {
+    float4 color = bands;
+    if (bands.x > bands.y) {
+        if (bands.z > bands.w) color = bands.yzwx;
+        else color = bands.wxyz;
+    }
+    return half4(color);
+}

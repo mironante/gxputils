@@ -103,12 +103,11 @@ with tempfile.TemporaryDirectory() as tmp:
         # Use an original source as a second check on the synthetic encodings.
         sdk = sys.argv[2]
         source = path.with_suffix(".cg")
-        source.write_text("uniform float4 tint; half4 main() : COLOR { float4 a = tint; "
-                          "while (a.x > tint.z) { a.x -= tint.y; a.w += tint.z; } return half4(a); }")
+        source.write_text((Path(__file__).parent / "shaders" / "falloff_f.cg").read_text())
         cmd = [sdk, "-profile", "sce_fp_psp2", "-o", path, source]
         subprocess.check_call(cmd)
         cg = run("decompile", "--target", "cg")
-        check("while (true)" in cg and "tint.z" in cg and "tint.y" in cg, cg)
+        check("while (true)" in cg and "energy.z" in cg and "energy.y" in cg, cg)
         exports()
         source.write_text(cg)
         path.unlink()

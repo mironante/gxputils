@@ -1,0 +1,2 @@
+uniform float4 pigment;
+half4 main() : COLOR { return half4(pigment); }
