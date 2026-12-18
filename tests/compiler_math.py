@@ -1,4 +1,4 @@
-"""Exercise the compiler's scalar F32 subset through the independent GXP decoder."""
+"""Exercise the compiler's scalar and vector paths through the independent GXP decoder."""
 import math
 import re
 import struct
@@ -41,15 +41,45 @@ def evaluate(program, attributes, uniforms):
 
     ops = {
         "VMUL": lambda x, y: x * y, "VADD": lambda x, y: x + y,
+        "VMAD2.F32": lambda x, y, z: x * y + z,
         "VMOV": lambda x: x, "VMAX": max, "VMIN": min,
         "VRCP": lambda x: 1 / x, "VRSQ": lambda x: 1 / math.sqrt(x),
         "VLOG": lambda x: math.log2(x) if x else -math.inf, "VEXP": lambda x: 2 ** x,
     }
+    vectors = {}
     for line in listing.splitlines():
+        if line.startswith("Secondary ("):
+            break
         if not re.match(r"^[0-9a-f]{8} ", line):
             continue
         _, _, op, args = line.split(maxsplit=3)
         if op in ("PHAS", "NOP", "EMIT"):
+            continue
+        if op == "VPCK" and args.startswith("F32 i"):
+            dst, bank, first, second = re.fullmatch(
+                r"F32 (i\d)\.xyzw, F32 (pa|sa)(\d+)\+\2(\d+)\.xyzw repeat=0", args).groups()
+            vectors[dst] = [regs[bank, int(i) + j] for i in (first, second) for j in range(2)]
+            continue
+        if op == "VMAD2.F16":
+            operands = re.fullmatch(r"pa0\.xz, (i\d)\.xyzw, (i\d)\.xyzw, (i\d)\.xyzw", args).groups()
+            return [a * b + c for a, b, c in zip(*(vectors[i] for i in operands))]
+        if op == "VMUL" and args.endswith(", c1.yyyy"):
+            dst, source = args[4:].split(", ")[:2]
+            if dst.startswith("i"):
+                bank, base = re.fullmatch(r"(pa|sa)(\d+)\.xyz1", source).groups()
+                vectors[dst[0:2]] = [regs[bank, int(base) + j] for j in range(3)] + [1]
+            else:
+                base = int(re.fullmatch(r"o(\d+)\.xy", dst).group(1))
+                reg, swizzle = source.split(".")
+                for j, lane in enumerate(swizzle[:2]):
+                    regs["o", base + j] = ({"h": 0.5, "0": 0, "1": 1}[lane] if reg == "#0"
+                                           else regs["pa", int(reg[2:]) + "xy".index(lane)])
+            continue
+        if op == "VMOV" and ".xy," in args:
+            dst, src, repeat = map(int, re.fullmatch(
+                r"F32 o(\d+)\.xy, pa(\d+)\.xyzw repeat=(\d+)", args).groups())
+            for j in range(2 * (repeat + 1)):
+                regs["o", dst + j] = regs["pa", src + j]
             continue
         if op == "VPCK":
             assert args == "F16 pa0.xyzw, F32 r0+r2.xyzw repeat=0 end"
@@ -63,6 +93,8 @@ def check_vita_triangle(directory):
     source = Path(__file__).resolve().parents[1] / "examples/vita/triangle"
     vertex = compile_shader((source / "triangle_v.cg").read_text(), "vertex", directory, "triangle_v")
     fragment = compile_shader((source / "triangle_f.cg").read_text(), "fragment", directory, "triangle_f")
+    assert "Primary (5)" in vertex[1] and "repeat=3" in vertex[1]
+    assert "Primary (6)" in fragment[1] and "VMAD2.F16" in fragment[1]
     binary = (directory / "triangle_f.gxp").read_bytes()
     interface = 44 + struct.unpack_from("<I", binary, 44)[0]
     assert struct.unpack_from("<H", binary, interface + 12)[0] == 2
@@ -94,6 +126,7 @@ Result main(float4 posIn : POSITION, float2 uv : TEXCOORD0) {
     return r;
 }
 """, "vertex", directory)
+    assert "VMAD2.F32" in vertex[1]
     assert "output COLOR0 -> o4..o7" in vertex[0]
     assert "output TEXCOORD1 -> o8..o9" in vertex[0]
     # Distinct entries reveal transposition and wrong row or lane selections.
@@ -129,6 +162,18 @@ float4 main(float2 uv : TEXCOORD1, float3 tint : COLOR0) : COLOR {
     assert "input COLOR0 -> pa4..pa7" in fragment[0]
     actual = evaluate(fragment, [1, 2, 3, 4, 5, 6, 7], [])
     assert actual == [12, 18, 26, 4.5], actual
+
+    textured = compile_shader("""
+uniform sampler2D atlas : TEXUNIT2;
+float4 main(float2 uv : TEXCOORD1, float3 a : COLOR0, float3 b : COLOR1) : COLOR {
+    return float4(b, 1) + tex2D(atlas, uv) * float4(a, 1);
+}
+""", "fragment", directory, "textured")
+    assert "input COLOR0 -> pa0..pa3" in textured[0]
+    assert "texture query unit=2 via TEXCOORD1 -> pa4..pa7" in textured[0]
+    assert "input COLOR1 -> pa8..pa11" in textured[0]
+    assert "Primary (6)" in textured[1]
+    assert evaluate(textured, [2, 3, 4, 0, 5, 6, 7, 8, 10, 20, 30, 0], []) == [20, 38, 58, 9]
 
     bad = directory / "bad.cg"
     bad.write_text("uniform float4x4 m; float4 main() : POSITION { return m._11_22_33_44; }")

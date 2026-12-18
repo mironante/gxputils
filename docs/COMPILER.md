@@ -54,7 +54,7 @@ ctest --preset compiler -R psp2cgc -V
 
 The setting is cached locally. Clear it with `cmake --preset compiler -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The tests use the Vita vertex or fragment profile at optimization level 3.
 
-- `compare_psp2cgc` checks reflected parameters, binding locations and fragment descriptors for the two public triangle shaders across compilers. It also decompiles each SDK binary, recompiles it with the SDK and requires identical primary and secondary instruction bytes.
+- `compare_psp2cgc` checks reflected parameters, binding locations, fragment descriptors and raw backend instruction streams for both public triangle shaders across compilers. It also decompiles each SDK binary, recompiles it with the SDK and requires identical primary and secondary instruction bytes.
 - Each available local Cg/GXP pair gets a `local_psp2cgc_*` regression. The SDK builds of **both** the original and reconstructed Cg must match the supplied GXP instruction streams. This also detects differences introduced by using another compiler revision or optimization level.
 
 The strict comparison uses the declared count and field-relative offset of each stream. It reports the first differing zero-based instruction or a length mismatch. Header identifiers, padding and physical offsets are excluded. The separate gxputils compiler can emit different machine code.
@@ -67,11 +67,11 @@ python tools/compare_cg.py $cli --psp2cgc $env:PSP2CGC --vertex path/to/vertex.c
 python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC --require-sdk-streams path/to/program.gxp
 ```
 
-With no source arguments, `compare_cg.py` uses the triangle. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
+With no source arguments, `compare_cg.py` uses the triangle. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. Add `--require-backend-streams` to compare gxputils output with psp2cgc in `compare_cg.py`, the supplied GXP in `check_cg.py`, or libshacccg in `check_shacccg.py`. Both pair checkers test the original and reconstructed sources. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
 
 ## Runtime compiler comparison
 
-The [compiler-only Vita example](../examples/vita/compiler/) runs an installed libshacccg in Vita3K. Its optional `compare_shacccg` test compares original and reconstructed Cg with the runtime compiler and optionally with psp2cgc. It never submits the shaders to GXM. The compiler module, local SDK and generated outputs are excluded from the repository.
+The [compiler-only Vita example](../examples/vita/compiler/) runs an installed libshacccg in Vita3K. Its optional `compare_shacccg` test compares original and reconstructed Cg with both the runtime compiler and gxputils, and optionally with psp2cgc. It never submits the shaders to GXM. The compiler module, local SDK and generated outputs are excluded from the repository.
 
 ## Limits and diagnostics
 
@@ -86,7 +86,7 @@ The compiler uses the upstream command-line defaults for optimization level 3, f
 
 ## Extended lowering
 
-The compiler preset inserts hooks into build-directory copies of the pinned frontend, SPIRV-Cross adapter and backend. The checkout stays unchanged. The frontend preserves explicit `TEXUNIT` numbers and turns same-row matrix swizzles such as `m._23_21_24` into a row lookup and a vector swizzle. This keeps integer selectors out of floating-point SPIR-V constructors. SPIRV-Tools validation stays enabled.
+The compiler preset builds the [editable desktop core](../third_party/open-shacccg/) directly. The frontend preserves explicit `TEXUNIT` numbers and turns same-row matrix swizzles such as `m._23_21_24` into a row lookup and a vector swizzle. This keeps integer selectors out of floating-point SPIR-V constructors. SPIRV-Tools validation stays enabled.
 
 The [Vita triangle](../examples/vita/triangle/) exercises a second color varying. The upstream location-based profile can encode fragment `COLOR1` as `TEXCOORD1`. The adapter sends that case to semantic-aware lowering. The host test checks both stage interfaces and evaluates the triangle and background colors.
 
@@ -96,11 +96,27 @@ When the upstream SPIRV-Cross path cannot compile a shader, the extension handle
 - Fragment arithmetic can combine direct `tex2D` samples on float2 texture coordinates with interpolated colors and default uniforms. The extension uses one float4 color output packed to half precision.
 - Computed sampling coordinates, dynamic indexing, arbitrary branches and swizzles across matrix rows are outside this subset. Register pressure can also prevent compilation.
 
+The vector path emits repeated VMOV for contiguous varying copies and uses VMUL swizzles for constant position lanes. A final four-lane multiply-add can load contiguous inputs or expand RGB with alpha one, then write packed color with VMAD2.F16. The scalar path can fuse single-use products into VMAD2.F32 when register banks permit. Fused operations can round differently from separate operations.
+
+### Local comparison results
+
+Both source forms were checked against psp2cgc 3.5 and libshacccg 3.0 in Vita3K. Counts are primary / secondary instructions.
+
+| Case | gxputils | Reference | Instruction bytes |
+| --- | --- | --- | --- |
+| Public triangle vertex | 5 / 0 | 5 / 0 | Identical |
+| Public triangle fragment | 6 / 0 | 6 / 0 | Identical |
+| Local clear vertex and fragment | 4 / 0 and 2 / 0 | 4 / 0 and 2 / 0 | Identical |
+| Local textured fragment | 6 / 0 | 6 / 0 | Identical |
+| Local lighting vertex | 375 / 0 original, 369 / 0 reconstructed | 74 / 53 | Different |
+
+The five matching cases also produced identical complete files with the tested runtime compiler. SDK identifiers can vary. CTest enforces backend stream equality for the triangle when either reference is configured and for the three matching local pairs with psp2cgc. The lighting pair still checks the SDK round trip. Its backend needs secondary code generation for uniform-only calculations.
+
 Run `ctest --preset compiler -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produced different instruction streams. Hardware rendering remains unverified.
 
 ## Pinned source and licensing
 
-The [bootstrap script](../cmake/BuildShaderDeps.cmake) records full commit IDs. No upstream sources or binaries are vendored. The compiler preset links static libraries. Preserve applicable copyright, license, attribution and notice files when distributing a compiler-enabled build, including the component-specific notices in the linked files.
+The [included compiler core](../third_party/open-shacccg/) records its upstream revision, license and local changes. The [bootstrap script](../cmake/BuildShaderDeps.cmake) pins the remaining dependencies. The compiler preset links static libraries. Preserve applicable copyright, license, attribution and notice files when distributing a compiler-enabled build, including the component-specific notices in the linked files.
 
 | Project and contributors | Revision and license |
 | --- | --- |

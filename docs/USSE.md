@@ -242,3 +242,7 @@ Register estimates use `?` for invalidated slot controls, out-of-range indices a
 - [psp2spvc's instruction encoder](https://github.com/1whatleytay/psp2spvc/blob/master/src/gxp/src/instructions.cpp) supplies the EMIT register, target, task, sideband and partition fields.
 - [open-shacccg](https://github.com/frangarcj/open-shacccg/blob/main/src/usse/usse.cpp) provides control classification and comparison encodings.
 - Vita3K also describes [texture sampling](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/texture.cpp), [moves, packing and memory](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/data.cpp) and [branch offsets](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_program_analyzer.cpp).
+
+## Compiler encoding notes
+
+The desktop compiler uses two address scales for the internal registers in the tested color multiply-add sequence. VPCK F32 destinations 124–126 and VMUL F32 destinations 60–62 address i0–i2. VMAD2.F16 reads these internal vectors with identity swizzles and writes packed pa0 with mask 0x5. A combined color iterator and non-dependent texture query consumes eight primary words, with the color first and the query result second. See the [compiler comparisons](COMPILER.md#local-comparison-results).

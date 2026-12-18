@@ -109,6 +109,8 @@ def main():
     parser.add_argument("--psp2cgc", required=True, type=Path)
     parser.add_argument("--vertex", type=Path, action="append", default=[])
     parser.add_argument("--fragment", type=Path, action="append", default=[])
+    parser.add_argument("--require-backend-streams", action="store_true",
+                        help="also require identical raw instructions from gxputils compile")
     parser.add_argument("--require-layout", action="store_true",
                         help="fail on parameter or physical binding differences")
     parser.add_argument("--require-sdk-streams", action="store_true",
@@ -129,6 +131,8 @@ def main():
                     sdk = Path(tmp) / "sdk.gxp"
                     same = compare(args.cli, args.psp2cgc, source, stage, generated, sdk)
                     failed |= args.require_layout and not same
+                    if args.require_backend_streams:
+                        failed |= not check_streams(sdk, generated, "SDK vs backend")
                     if args.require_sdk_streams:
                         cg = Path(tmp) / "reconstructed.cg"
                         cg.write_text(run(args.cli, "decompile", sdk, "--target", "cg"), encoding="utf-8")

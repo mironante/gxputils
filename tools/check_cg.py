@@ -13,6 +13,8 @@ def main():
     parser.add_argument("--psp2cgc", type=Path, help="also compare both sources with a local SDK compiler")
     parser.add_argument("--require-sdk-streams", action="store_true",
                         help="require both SDK compilations to match the supplied GXP instructions")
+    parser.add_argument("--require-backend-streams", action="store_true",
+                        help="require both gxputils compilations to match the supplied GXP instructions")
     parser.add_argument("pairs", nargs="+", type=Path, help="GXP files with matching .cg files")
     args = parser.parse_args()
     if args.require_sdk_streams and not args.psp2cgc:
@@ -72,6 +74,10 @@ def main():
                     failed += 1
                     continue
                 compiled = signature(output)
+                if args.require_backend_streams:
+                    from compare_cg import check_streams
+                    if not check_streams(binary, output, "supplied vs backend"):
+                        failed += 1
                 if args.psp2cgc:
                     from compare_cg import check_streams, compare
                     try:

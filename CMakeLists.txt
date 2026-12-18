@@ -117,7 +117,7 @@ if(GXP_BUILD_TESTS)
             set(GXP_VITA3K_STORAGE "" CACHE PATH "Vita3K storage with GXPC00001 installed")
             if(GXP_VITA3K AND GXP_VITA3K_STORAGE)
                 set(runtime_args --vita3k "${GXP_VITA3K}" --storage "${GXP_VITA3K_STORAGE}"
-                                 --require-layout --require-runtime-bytes)
+                                 --require-layout --require-backend-streams --require-runtime-bytes)
                 if(GXP_PSP2CGC)
                     list(APPEND runtime_args --psp2cgc "${GXP_PSP2CGC}")
                 endif()
@@ -129,12 +129,16 @@ if(GXP_BUILD_TESTS)
             if(GXP_PSP2CGC)
                 add_test(NAME compare_psp2cgc COMMAND Python3::Interpreter
                          "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare_cg.py" $<TARGET_FILE:gxputils>
-                         --psp2cgc "${GXP_PSP2CGC}" --require-layout --require-sdk-streams)
+                         --psp2cgc "${GXP_PSP2CGC}" --require-layout --require-backend-streams --require-sdk-streams)
                 foreach(shader IN ITEMS clear_v clear_f vertexShader fragmentShader)
                     if(EXISTS "${samples_dir}/${shader}.gxp" AND EXISTS "${samples_dir}/${shader}.cg")
+                        set(backend_args)
+                        if(shader MATCHES "^(clear_v|clear_f|fragmentShader)$")
+                            list(APPEND backend_args --require-backend-streams)
+                        endif()
                         add_test(NAME local_psp2cgc_${shader} COMMAND Python3::Interpreter
                                  "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
-                                 --psp2cgc "${GXP_PSP2CGC}" --require-sdk-streams "${samples_dir}/${shader}.gxp")
+                                 --psp2cgc "${GXP_PSP2CGC}" --require-sdk-streams ${backend_args} "${samples_dir}/${shader}.gxp")
                     endif()
                 endforeach()
             endif()

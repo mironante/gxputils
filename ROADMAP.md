@@ -61,6 +61,9 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Validate GXP 1.4 and 1.5 compiler output and compare original and reconstructed Cg on Windows and Linux.
 - [x] Add optional local SDK compiler comparisons for Cg sources, reconstructed pairs and the triangle interface.
 - [x] Extend compilation coverage for direct texture arithmetic, multiple varyings and matrix composite operations.
+- [x] Include the MIT-licensed open-shacccg desktop sources and remove build-time source rewriting.
+- [x] Check backend instruction bytes against psp2cgc and libshacccg for both public triangle stages. Combine adjacent vertex copies and lower four-lane color multiply-adds.
+- [ ] Match the complex lighting vertex program. Move uniform-only calculations to secondary USSE and investigate repeated dot products, vector register allocation and scheduling.
 - [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
 - [ ] Add SPIR-V input and GLSL via glslang.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.

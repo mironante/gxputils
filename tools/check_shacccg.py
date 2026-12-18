@@ -94,6 +94,12 @@ def check(args, root):
         if binary:
             passed &= compare(cli, stage, "supplied vs runtime original", binary,
                               original, args.require_layout)
+        if args.require_backend_streams:
+            for label, job in (("original", originals[i]), ("reconstructed", rebuilt[i])):
+                backend = root / f"{i}-{label}-backend.gxp"
+                run(cli, "compile", job[0], "--stage", stage, "-o", backend)
+                passed &= compare(cli, stage, f"runtime vs backend {label}", job[2],
+                                  backend, args.require_layout)
         if args.psp2cgc:
             for label, job in (("original", originals[i]), ("reconstructed", rebuilt[i])):
                 sdk = root / f"{i}-{label}-sdk.gxp"
@@ -109,6 +115,8 @@ def main():
     parser.add_argument("--vita3k", type=Path, required=True, help="Vita3K executable")
     parser.add_argument("--storage", type=Path, required=True, help="active Vita3K storage root")
     parser.add_argument("--psp2cgc", type=Path, help="also compare with the local desktop SDK")
+    parser.add_argument("--require-backend-streams", action="store_true",
+                        help="also require identical raw instructions from gxputils compile")
     parser.add_argument("--require-layout", action="store_true", help="also fail on binding differences")
     parser.add_argument("--require-runtime-bytes", action="store_true",
                         help="require byte-identical original and reconstructed libshacccg outputs")

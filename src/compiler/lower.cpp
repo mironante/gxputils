@@ -53,6 +53,7 @@ struct Node {
     Id a, b;
     Slot slot{};
     unsigned uses = 0;
+    Id fused = 0;
 };
 
 struct Graph {
@@ -434,16 +435,37 @@ struct Lowering : Graph {
             assign(v, Bank::PrimaryAttribute, image.primary_register_count);
             image.primary_register_count += 4;
         };
+        // A query can share the first color iterator descriptor. Its four
+        // result words follow the iterator in the primary attribute bank.
+        Id combined = 0;
+        if (samples.size() == 1 && inputs.count({6, 0}) && inputs.count({6, 1})) {
+            Id id = inputs.at({6, 0});
+            auto activeColor = [&](Id input) {
+                const auto &v = values.at(input);
+                return v.rows >= 3 && std::any_of(v.lanes.begin(), v.lanes.end(),
+                                                  [&](Id i) { return nodes[i].uses; });
+            };
+            if (activeColor(id) && activeColor(inputs.at({6, 1})))
+                combined = id;
+        }
         for (auto &[key, v] : samples) {
+            if (combined) {
+                record(values.at(combined), 0x0cd0a900 | key.second, key.first, 0xf0, 0x30);
+                assign(v, Bank::PrimaryAttribute, image.primary_register_count);
+                image.primary_register_count += 4;
+                ++iface[14];
+                continue;
+            }
             record(v, 0xf900 | key.second, key.first, 0xc0, 0x30);
             ++iface[14];
         }
         for (auto [s, id] : inputs) {
+            if (id == combined) continue;
             const auto &v = values.at(id);
             if (std::none_of(v.lanes.begin(), v.lanes.end(), [&](Id i) { return nodes[i].uses; }))
                 continue;
             unsigned iter = s.kind == 6 ? 10 + s.index : s.index;
-            record(v, 0x0c00000f | (iter << 12) | ((v.rows - 1) << 22) |
+            record(v, 0x0c00000f | (iter << 12) | (((combined && s.kind == 6 ? 4 : v.rows) - 1) << 22) |
                       (s.kind == 6 ? 0x100000 : 0), 0, 0x30, 0);
         }
         require(iface[12], "no fragment inputs");
@@ -504,8 +526,181 @@ struct Lowering : Graph {
         emit(i);
     }
 
+    // Multiplication by the special constant 1 lets VMUL copy a swizzle
+    // containing immediate components, including a synthesized alpha.
+    static V32NmadSemantic copyVector(RegisterRef dst, RegisterRef src) {
+        V32NmadSemantic i;
+        i.dst = dst;
+        i.src1 = src;
+        i.src2 = {Bank::Special, 1};
+        for (auto &c : i.src2_swizzle.c) c = SwizzleChannel::Y;
+        return i;
+    }
+
+    bool consecutive(Id id, Slot base, unsigned lane) const {
+        const auto &n = nodes[id];
+        return n.op == Math::Input && n.slot.bank == base.bank && n.slot.word == base.word + lane;
+    }
+
+    bool vertexCopies() {
+        if (roots.size() < 6 || roots.size() > 12 || roots.size() % 2) return false;
+        Slot xy = nodes[roots[0]].slot, varying = nodes[roots[4]].slot;
+        if (xy.bank != Bank::PrimaryAttribute || varying.bank != Bank::PrimaryAttribute ||
+            xy.lane() || varying.lane()) return false;
+        for (unsigned j = 0; j < roots.size(); ++j) {
+            if (j == 2 || j == 3) continue;
+            if (!consecutive(roots[j], j < 2 ? xy : varying, j < 2 ? j : j - 4)) return false;
+        }
+        using C = SwizzleChannel;
+        auto zw = copyVector({Bank::Output, 1}, {Bank::Immediate, 0});
+        zw.src1_swizzle = {{C::X, C::X, C::X, C::X}};
+        for (unsigned j = 0; j < 2; ++j) {
+            const auto &n = nodes[roots[j + 2]];
+            if (n.op != Math::Literal) return false;
+            switch (n.a) {
+            case 0: zw.src1_swizzle.c[j] = C::Zero; break;
+            case 0x3f000000: zw.src1_swizzle.c[j] = C::Half; break;
+            case 0x3f800000: zw.src1_swizzle.c[j] = C::One; break;
+            default: return false;
+            }
+        }
+        VmovSemantic move;
+        move.dst = {Bank::Output, 2};
+        move.src = varying.pair();
+        move.repeat_count = uint8_t((roots.size() - 4) / 2 - 1);
+        auto position = copyVector({Bank::Output, 0}, xy.pair());
+        move.dest_mask = position.dest_mask = zw.dest_mask = 3;
+        emit(move);
+        emit(position);
+        emit(zw);
+        return true;
+    }
+
+    bool fragmentMad() {
+        // Match all four lanes before emitting anything. Only the last
+        // operation can round to the half-precision color output.
+        std::array<Slot, 3> base{};
+        std::array<bool, 3> alphaOne{};
+        for (unsigned j = 0; j < 4; ++j) {
+            const Node &add = nodes[roots[j]];
+            if (add.op != Math::Add) return false;
+            Id product = add.a, bias = add.b;
+            if (nodes[product].op != Math::Mul) std::swap(product, bias);
+            const Node &mul = nodes[product];
+            if (mul.op != Math::Mul) return false;
+            Id operands[] = {mul.a, mul.b, bias};
+            for (unsigned k = 0; k < 3; ++k) {
+                const Node &n = nodes[operands[k]];
+                if (!j) {
+                    base[k] = n.slot;
+                    if (base[k].lane() || (base[k].bank != Bank::PrimaryAttribute &&
+                                          base[k].bank != Bank::SecondaryAttribute)) return false;
+                }
+                if (j == 3 && n.op == Math::Literal && n.a == 0x3f800000)
+                    alphaOne[k] = true;
+                else if (!consecutive(operands[k], base[k], j)) return false;
+            }
+        }
+        emit(NopSemantic{});
+        // Form xyz1 operands first, then load complete float4s. VPCK uses
+        // word addresses for internal registers, VMUL and VMAD2 use pairs.
+        uint8_t reg[3]{};
+        unsigned next = 0;
+        for (bool expand : {true, false}) {
+            for (unsigned k = 0; k < 3; ++k) {
+                if (alphaOne[k] != expand) continue;
+                reg[k] = uint8_t(60 + next);
+                if (expand) {
+                    auto i = copyVector({Bank::Temp, reg[k]}, base[k].pair());
+                    i.src1_swizzle.c[3] = SwizzleChannel::One;
+                    i.no_schedule = next < 2;
+                    emit(i);
+                } else {
+                    VpckSemantic i;
+                    i.dst = {Bank::Temp, uint8_t(124 + next)};
+                    i.src1 = i.src2 = base[k].pair();
+                    ++i.src2.num;
+                    i.no_schedule = next < 2;
+                    emit(i);
+                }
+                ++next;
+            }
+        }
+        Vmad2Fields mad{};
+        mad.data_f16 = mad.skip_invalid = true;
+        mad.src0_swizzle_bit2 = mad.src1_swizzle_bit2 = true;
+        mad.src2_swizzle = 4; // identity on all three operands
+        mad.dest_bank = 2; // pa0
+        mad.dest_mask = 5; // two packed pairs
+        mad.src0_num = reg[0];
+        mad.src1_num = reg[1];
+        mad.src2_num = reg[2];
+        uint64_t word;
+        require(encode_vmad2(mad, &word), "cannot encode color multiply-add");
+        code.push_back(word);
+        return true;
+    }
+
+    bool vectorPath = false;
+
     void generate() {
         emit(PhaseSemantic{});
+        vectorPath = fragment ? fragmentMad() : vertexCopies();
+        if (!vectorPath) scalarCode();
+        if (!fragment) {
+            uint64_t word;
+            require(encode({Opcode::Emit}, &word), "cannot encode EMIT");
+            code.push_back(word);
+        }
+    }
+
+    // VMAD2 source 0 accepts a temporary or primary attribute. Delay a
+    // single-use product until the add so its inputs stay live until then.
+    void fuseProducts() {
+        auto eligible = [&](Id id) {
+            const auto &n = nodes[id];
+            return n.op != Math::Literal &&
+                   (n.op != Math::Input || n.slot.bank == Bank::PrimaryAttribute);
+        };
+        for (auto &node : nodes) {
+            if (!node.uses || (node.op != Math::Add && node.op != Math::Sub)) continue;
+            for (Id id : {node.b, node.a}) {
+                auto &product = nodes[id];
+                if (product.op != Math::Mul || product.uses != 1) continue;
+                if (!eligible(product.a) && !eligible(product.b)) continue;
+                node.fused = id;
+                product.uses = 0;
+                break;
+            }
+        }
+    }
+
+    std::array<Id, 3> emitArithmetic(const Node &node) {
+        if (!node.fused) {
+            arithmetic(node, nodes[node.a].slot, nodes[node.b].slot);
+            return {node.a, node.b, 0};
+        }
+        const auto &product = nodes[node.fused];
+        Id bias = node.fused == node.a ? node.b : node.a;
+        Slot a = nodes[product.a].slot, b = nodes[product.b].slot, c = nodes[bias].slot;
+        if (a.bank == Bank::SecondaryAttribute) std::swap(a, b);
+        Vmad2F32Semantic mad;
+        mad.dst = node.slot.pair();
+        mad.dest_mask = node.slot.mask();
+        mad.src0 = a.pair();
+        mad.src1 = b.pair();
+        mad.src2 = c.pair();
+        for (auto &x : mad.src0_swizzle.c) x = SwizzleChannel(a.lane());
+        for (auto &x : mad.src1_swizzle.c) x = SwizzleChannel(b.lane());
+        for (auto &x : mad.src2_swizzle.c) x = SwizzleChannel(c.lane());
+        mad.src1_negative = node.op == Math::Sub && node.fused == node.b;
+        mad.src2_negative = node.op == Math::Sub && node.fused == node.a;
+        emit(mad);
+        return {product.a, product.b, bias};
+    }
+
+    void scalarCode() {
+        fuseProducts();
         if (!samples.empty()) emit(NopSemantic{});
         // Fragment packing consumes the first two register pairs. Allocate
         // remaining scalar lanes in definition order and recycle at last use.
@@ -528,8 +723,7 @@ struct Lowering : Graph {
                 free.pop_back();
             }
             node.slot = {Bank::Temp, dst};
-            arithmetic(node, nodes[node.a].slot, nodes[node.b].slot);
-            for (Id id : {node.a, node.b}) {
+            for (Id id : emitArithmetic(node)) {
                 if (id && !--nodes[id].uses && nodes[id].slot.bank == Bank::Temp)
                     free.push_back(nodes[id].slot.word);
             }
@@ -552,10 +746,6 @@ struct Lowering : Graph {
             pack.dst_format = PackFormat::F16;
             pack.end = true;
             emit(pack);
-        } else {
-            uint64_t word;
-            require(encode({Opcode::Emit}, &word), "cannot encode EMIT");
-            code.push_back(word);
         }
     }
 
@@ -565,6 +755,7 @@ struct Lowering : Graph {
         image.sdk_version = 0x0300;
         image.compiler_version_raw = 0x00033a90;
         image.program_flags = fragment ? (samples.empty() ? 0x00181000 : 0x00180804) : 0x00190000;
+        if (vectorPath) image.program_flags |= fragment ? 0x1004 : 4;
         if (!literals.empty())
             containers.push_back({19, 0, uint16_t(image.default_uniform_buffer_count), uint16_t(literals.size())});
         image.interface_block = iface.data();
