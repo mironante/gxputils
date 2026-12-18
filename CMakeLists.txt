@@ -105,6 +105,12 @@ if(GXP_BUILD_TESTS)
         set_tests_properties(cg_vertex cg_fragment cg_errors PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
         if(GXP_ENABLE_OPENSHACCCG)
             find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            set(GXP_PSP2CGC "" CACHE FILEPATH "Optional local reference compiler for triangle tests")
+            if(GXP_PSP2CGC)
+                add_test(NAME compare_psp2cgc COMMAND Python3::Interpreter
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare_cg.py" $<TARGET_FILE:gxputils>
+                         --psp2cgc "${GXP_PSP2CGC}" --require-layout)
+            endif()
             add_test(NAME compiler_math COMMAND Python3::Interpreter
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler_math.py" $<TARGET_FILE:gxputils>)
             add_test(NAME compile_cg COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>

@@ -10,6 +10,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
+    parser.add_argument("--psp2cgc", type=Path, help="also compare both sources with a local SDK compiler")
     parser.add_argument("pairs", nargs="+", type=Path, help="GXP files with matching .cg files")
     args = parser.parse_args()
     cli = args.cli.resolve()
@@ -67,6 +68,13 @@ def main():
                     failed += 1
                     continue
                 compiled = signature(output)
+                if args.psp2cgc:
+                    from compare_cg import compare
+                    try:
+                        compare(cli, args.psp2cgc, path, stage, output, root / (label + "-sdk.gxp"))
+                    except (OSError, RuntimeError) as error:
+                        print("    SDK comparison failed:", error)
+                        failed += 1
                 results.append((data, compiled))
                 print("    vs supplied GXP: instructions",
                       "match" if compiled[0] == reference[0] else "differ",

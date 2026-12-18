@@ -63,6 +63,11 @@ def check_vita_triangle(directory):
     source = Path(__file__).resolve().parents[1] / "examples/vita/triangle"
     vertex = compile_shader((source / "triangle_v.cg").read_text(), "vertex", directory, "triangle_v")
     fragment = compile_shader((source / "triangle_f.cg").read_text(), "fragment", directory, "triangle_f")
+    binary = (directory / "triangle_f.gxp").read_bytes()
+    interface = 44 + struct.unpack_from("<I", binary, 44)[0]
+    assert struct.unpack_from("<H", binary, interface + 12)[0] == 2
+    first = interface + 16 + struct.unpack_from("<I", binary, interface + 16)[0]
+    assert [binary[first + 16 * i + 3] for i in range(2)] == [0x0c, 0x0e]
     for i in range(2):
         assert f"output COLOR{i} -> o{4+i*4}..o{7+i*4}" in vertex[0]
         assert f"input COLOR{i} -> pa{i*4}..pa{3+i*4}" in fragment[0]

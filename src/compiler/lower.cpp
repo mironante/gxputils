@@ -443,11 +443,14 @@ struct Lowering : Graph {
             if (std::none_of(v.lanes.begin(), v.lanes.end(), [&](Id i) { return nodes[i].uses; }))
                 continue;
             unsigned iter = s.kind == 6 ? 10 + s.index : s.index;
-            record(v, 0x0e00000f | (iter << 12) | ((v.rows - 1) << 22) |
+            record(v, 0x0c00000f | (iter << 12) | ((v.rows - 1) << 22) |
                       (s.kind == 6 ? 0x100000 : 0), 0, 0x30, 0);
         }
         require(iface[12], "no fragment inputs");
         unsigned count = iface[12] - 1;
+        // Bit 25 marks only the final iterator. Texture queries precede the
+        // iterator records and a query-only shader has no iterator to mark.
+        if (iface[12] > iface[14]) iface[23 + count * 16] |= 0x02;
         image.fragment_additional_inputs = uint8_t(count);
         image.fragment_additional_input_records = iface.data() + 32;
         image.fragment_additional_input_records_size = count * 16;

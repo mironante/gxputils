@@ -48,4 +48,6 @@ The CLI counts each explicit source and destination base of decoded operations, 
 
 ## Experimental compiler layout
 
+In SDK 3.5.0 comparisons with one, two and three F32 fragment iterators, bit 25 of the first descriptor word was set only on the final iterator. The extended writer follows this pattern. The earlier writer set it on every iterator. The effect of this difference on physical hardware is unconfirmed.
+
 The [extended backend](COMPILER.md#extended-lowering) emits separate fragment descriptors for F32 texture queries and interpolators. Each occupies four PA words. Vertex outputs reserve four words each for position and enabled colors, followed by unpacked texture coordinates in semantic order. Default uniforms occupy container 14 and scalar constants use container 19. The writer can therefore produce different descriptor counts, literal tables and register assignments from another compiler for the same source.

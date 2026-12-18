@@ -9,3 +9,4 @@ CMakeUserPresets.json
 compile_commands.json
 *.vpk
 *.self
+__pycache__/

@@ -42,6 +42,28 @@ python3 tools/check_cg.py build/compiler-Linux/gxputils/gxputils path/to/a.gxp p
 
 The script reads the stage, decompiles each binary and compiles both the supplied and reconstructed sources in a temporary directory beside the executable. It prints byte counts, SHA-256 prefixes, instruction and binding comparisons with the supplied binary, and equality of the two recompiled files. Instruction comparison ignores file offsets. Binding comparison includes names and register references. The script returns nonzero if a conversion or structural check fails. Differences alone are informational. It does not execute shaders or compare pixels.
 
+## Optional SDK comparison
+
+If you have a local `psp2cgc.exe`, set `PSP2CGC` in your PowerShell environment to its full path. To include the public triangle comparison in CTest, run
+
+```powershell
+cmake --preset compiler "-DGXP_PSP2CGC=$env:PSP2CGC"
+cmake --build --preset compiler
+ctest --preset compiler -R compare_psp2cgc -V
+```
+
+The setting is cached locally. Clear it with `cmake --preset compiler -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The test invokes it with the appropriate Vita vertex or fragment profile at optimization level 3. Both compilers must produce structurally valid programs with matching reflected parameters, binding locations and fragment descriptors. Differences in bytes, instructions, header flags and temporary register counts are reported for review.
+
+For other sources or original/decompiled pairs, use the following PowerShell commands with your own paths.
+
+```powershell
+$cli = "build/compiler-Windows/gxputils/Release/gxputils.exe"
+python tools/compare_cg.py $cli --psp2cgc $env:PSP2CGC --vertex path/to/vertex.cg --fragment path/to/fragment.cg
+python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC path/to/program.gxp
+```
+
+With no source arguments, `compare_cg.py` uses the triangle. Add `--require-layout` to fail on interface differences. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
+
 ## Limits and diagnostics
 
 The compiler uses the upstream command-line defaults for optimization level 3, fast math and fast integers. It accepts text with a `main` entry point. The stage must be given explicitly. Use the stage matching the original program. Inputs must be trusted because the experimental native compiler runs in the CLI process.
