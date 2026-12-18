@@ -45,7 +45,7 @@ The script reads the stage, decompiles each binary and compiles both the supplie
 
 ## Optional SDK comparison
 
-If you have a local `psp2cgc.exe`, set `PSP2CGC` in your PowerShell environment to its full path. To include the public triangle comparison in CTest, run
+If you have a local `psp2cgc.exe`, set `PSP2CGC` in your PowerShell environment to its full path. To include the public shader comparison in CTest, run
 
 ```powershell
 cmake --preset desktop "-DGXP_PSP2CGC=$env:PSP2CGC"
@@ -55,7 +55,7 @@ ctest --preset desktop -R psp2cgc -V
 
 The setting is cached locally. Clear it with `cmake --preset desktop -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The tests use the Vita vertex or fragment profile at optimization level 3.
 
-- `compare_psp2cgc` checks reflected parameters, binding locations, fragment descriptors and raw backend instruction streams for both public triangle shaders across compilers. It also decompiles each SDK binary, recompiles it with the SDK and requires identical primary and secondary instruction bytes.
+- `compare_psp2cgc` checks reflected parameters, binding locations, fragment descriptors and raw backend instruction streams for all six public shaders across compilers. It also decompiles each SDK binary, recompiles it with the SDK and requires identical primary and secondary instruction bytes.
 - Each available local Cg/GXP pair gets a `local_psp2cgc_*` regression. The SDK and gxputils builds of **both** the original and reconstructed Cg must match the supplied GXP instruction streams. This also detects differences introduced by using another compiler revision or optimization level.
 
 The strict comparison uses the declared count and field-relative offset of each stream. It reports the first differing zero-based instruction or a length mismatch. Header identifiers, padding and physical offsets are excluded. The separate gxputils compiler can emit different machine code.
@@ -68,7 +68,7 @@ python tools/compare_cg.py $cli --psp2cgc $env:PSP2CGC --vertex path/to/vertex.c
 python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC --require-sdk-streams path/to/program.gxp
 ```
 
-With no source arguments, `compare_cg.py` uses the triangle. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. Add `--require-backend-streams` to compare gxputils output with psp2cgc in `compare_cg.py`, the supplied GXP in `check_cg.py`, or libshacccg in `check_shacccg.py`. Both pair checkers test the original and reconstructed sources. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
+With no source arguments, `compare_cg.py` uses the triangle, textured cube, sprite vertex and texture compositing fragment shaders. The SDK-free `shader_roundtrip` test compiles these six sources, decompiles the results and checks that recompilation preserves parameters, layouts and raw instruction streams. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. Add `--require-backend-streams` to compare gxputils output with psp2cgc in `compare_cg.py`, the supplied GXP in `check_cg.py`, or libshacccg in `check_shacccg.py`. Both pair checkers test the original and reconstructed sources. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
 
 ## Runtime compiler comparison
 
@@ -97,7 +97,7 @@ When the upstream SPIRV-Cross path cannot compile a shader, the extension handle
 - Fragment arithmetic can combine direct `tex2D` samples on float2 texture coordinates with interpolated colors and default uniforms. The extension uses one float4 color output packed to half precision.
 - Computed sampling coordinates, dynamic indexing, arbitrary branches and swizzles across matrix rows are outside this subset. Register pressure can also prevent compilation.
 
-The vector path emits repeated VMOV for contiguous varying copies and uses VMUL swizzles for constant position lanes. A final four-lane multiply-add can load contiguous inputs or expand RGB with alpha one, then write packed color with VMAD2.F16. The scalar path can fuse single-use products into VMAD2.F32 when register banks permit. Fused operations can round differently from separate operations.
+The vector path emits repeated VMOV for contiguous varying copies and uses VMUL swizzles for constant position lanes. A final four-lane multiply-add can load contiguous inputs or expand RGB with alpha one, then write packed color with VMAD2.F16. For a texture sample multiplied by a uniform gain plus a uniform bias, the vector path loads both uniforms before the sample and routes the three internal registers to VMAD2 in expression order. The scalar path can fuse single-use products into VMAD2.F32 when register banks permit. Fused operations can round differently from separate operations.
 
 ### Local comparison results
 
@@ -107,11 +107,14 @@ Both source forms were checked against psp2cgc 3.5 and libshacccg 3.0 in Vita3K.
 | --- | --- | --- | --- |
 | Public triangle vertex | 5 / 0 | 5 / 0 | Identical |
 | Public triangle fragment | 6 / 0 | 6 / 0 | Identical |
+| Public cube vertex and fragment | 5 / 0 and 5 / 0 | 5 / 0 and 5 / 0 | Identical |
+| Public sprite vertex | 3 / 0 | 3 / 0 | Identical |
+| Public texture composite fragment | 6 / 0 | 6 / 0 | Identical |
 | Local clear vertex and fragment | 4 / 0 and 2 / 0 | 4 / 0 and 2 / 0 | Identical |
 | Local textured fragment | 6 / 0 | 6 / 0 | Identical |
 | Local lighting vertex | 74 / 53 | 74 / 53 | Identical |
 
-All six cases produced identical complete files with the tested runtime compiler for both original and reconstructed Cg. The desktop SDK can differ in version and identifier fields. The lighting vertex shader uses 12 primary attribute words, 75 secondary attribute words and 16 temporary words. CTest checks backend streams for the triangle with either configured reference and for all four local pairs with psp2cgc.
+For each of the ten shaders, the runtime compiler produced identical files from original and reconstructed Cg. Backend comparisons require matching instructions and layouts. File flags and padding can differ. The desktop SDK can differ in version and identifier fields. The lighting vertex shader uses 12 primary attribute words, 75 secondary attribute words and 16 temporary words. CTest checks backend streams for all public shaders with either configured reference and for all four local pairs with psp2cgc.
 
 ### Vertex scheduling
 

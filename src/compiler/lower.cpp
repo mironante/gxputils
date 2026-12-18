@@ -709,8 +709,16 @@ struct Lowering : Graph {
         // word addresses for internal registers, VMUL and VMAD2 use pairs.
         uint8_t reg[3]{};
         unsigned next = 0;
+        // With a single texture query and two uniforms, schedule the
+        // query result last to hide texture latency.
+        std::array<unsigned, 3> order{0, 1, 2};
+        if (samples.size() == 1 && inputs.size() == 1 &&
+            base[0].bank == Bank::PrimaryAttribute &&
+            base[1].bank == Bank::SecondaryAttribute &&
+            base[2].bank == Bank::SecondaryAttribute)
+            order = {1, 2, 0};
         for (bool expand : {true, false}) {
-            for (unsigned k = 0; k < 3; ++k) {
+            for (unsigned k : order) {
                 if (alphaOne[k] != expand) continue;
                 reg[k] = uint8_t(60 + next);
                 if (expand) {

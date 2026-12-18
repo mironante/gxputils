@@ -1,0 +1,5 @@
+float4 main(float2 uv : TEXCOORD0, uniform sampler2D image : TEXUNIT0,
+            uniform float4 gain, uniform float4 bias) : COLOR
+{
+    return tex2D(image, uv) * gain + bias;
+}

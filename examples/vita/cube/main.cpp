@@ -1,0 +1,446 @@
+#include "scene.hpp"
+#include <gxp.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/ctrl.h>
+#include <psp2/display.h>
+#include <psp2/gxm.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/sysmem.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+using namespace cube;
+bool logOk = true;
+
+// Close and sync each checkpoint.
+void checkpoint(const char* message) {
+    const auto fd = sceIoOpen("ux0:data/gxputils/cube.txt",
+                              SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+    if (fd < 0) {
+        logOk = false;
+        return;
+    }
+    const auto size = std::strlen(message);
+    if (sceIoWrite(fd, message, size) != static_cast<SceSSize>(size) ||
+        sceIoWrite(fd, "\n", 1) != 1) logOk = false;
+    if (sceIoSyncByFd(fd, 0) < 0) logOk = false;
+    if (sceIoClose(fd) < 0) logOk = false;
+}
+
+bool check(int rc, const char* operation) {
+    if (rc >= 0) return true;
+    char msg[256];
+    std::snprintf(msg, sizeof msg, "FAIL 0x%08X %s", unsigned(rc), operation);
+    checkpoint(msg);
+    return false;
+}
+#define TRY(call) do { if (!check((call), #call)) return false; } while (false)
+
+enum class Map { None, Data, Vertex, Fragment };
+
+struct Block {
+    SceUID id = -1;
+    void* base = nullptr;
+    Map mapping = Map::None;
+
+    bool allocate(unsigned size, bool display = false) {
+        const unsigned alignment = display ? 256 * 1024 : 4096;
+        size = (size + alignment - 1) & ~(alignment - 1);
+        const auto type = display ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
+                                  : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+        id = sceKernelAllocMemBlock("gxputils", type, size, nullptr);
+        TRY(id);
+        TRY(sceKernelGetMemBlockBase(id, &base));
+        return true;
+    }
+
+    bool map(unsigned size, Map kind = Map::Data, unsigned* offset = nullptr) {
+        if (!base && !allocate(size)) return false;
+        if (kind == Map::Vertex) {
+            TRY(sceGxmMapVertexUsseMemory(base, size, offset));
+        } else if (kind == Map::Fragment) {
+            TRY(sceGxmMapFragmentUsseMemory(base, size, offset));
+        } else {
+            TRY(sceGxmMapMemory(base, size, SCE_GXM_MEMORY_ATTRIB_RW));
+        }
+        mapping = kind;
+        return true;
+    }
+
+    void unmap() {
+        if (mapping == Map::Data) sceGxmUnmapMemory(base);
+        if (mapping == Map::Vertex) sceGxmUnmapVertexUsseMemory(base);
+        if (mapping == Map::Fragment) sceGxmUnmapFragmentUsseMemory(base);
+        mapping = Map::None;
+    }
+
+    ~Block() {
+        unmap();
+        if (id >= 0) sceKernelFreeMemBlock(id);
+    }
+};
+
+// Keep borrowed parameter names and patched program data alive through teardown.
+struct Shader {
+    alignas(64) unsigned char bytes[16384];
+    GxpProgram parsed{};
+    SceGxmShaderPatcherId id = nullptr;
+
+    const SceGxmProgram* program() const {
+        return reinterpret_cast<const SceGxmProgram*>(bytes);
+    }
+
+    bool load(const char* path, GxpStage stage) {
+        checkpoint(path);
+        auto* file = std::fopen(path, "rb");
+        if (!file) return check(-1, path);
+        const auto n = std::fread(bytes, 1, sizeof bytes, file);
+        const bool ok = std::fgetc(file) == EOF && !std::ferror(file);
+        std::fclose(file);
+        if (!ok) return check(-1, "GXP read or size");
+        auto rc = gxp_parse(&parsed, bytes, n);
+        if (rc != GXP_SUCCESS) return check(-1, gxp_result_string(rc));
+        if (parsed.stage != stage || !parsed.primary.size) return check(-1, "stage or stream");
+        char msg[96];
+        std::snprintf(msg, sizeof msg, "libgxp: %u bytes, %u instructions, %u parameters",
+                      unsigned(n), unsigned(parsed.primary.size / 8), unsigned(parsed.parameter_count));
+        checkpoint(msg);
+        return true;
+    }
+
+    bool find(const char* name, GxpCategory category, GxpParameter& param) const {
+        for (unsigned i = 0; i < parsed.parameter_count; ++i) {
+            if (gxp_get_parameter(&parsed, i, &param) != GXP_SUCCESS) break;
+            if (param.category == category && !std::strcmp(param.name, name)) return true;
+        }
+        return check(-1, name);
+    }
+
+    bool attach(SceGxmShaderPatcher* patcher) {
+        TRY(sceGxmProgramCheck(program()));
+        TRY(sceGxmShaderPatcherRegisterProgram(patcher, program(), &id));
+        return true;
+    }
+};
+
+Shader vertex, fragment;
+GxpParameter position, uv, mvp, tint, sampler;
+alignas(64) unsigned char host[SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE];
+
+bool inspect() {
+    if (!vertex.load("app0:cube_v.gxp", GXP_STAGE_VERTEX) ||
+        !fragment.load("app0:cube_f.gxp", GXP_STAGE_FRAGMENT) ||
+        !vertex.find("position", GXP_CATEGORY_ATTRIBUTE, position) ||
+        !vertex.find("uv", GXP_CATEGORY_ATTRIBUTE, uv) ||
+        !vertex.find("mvp", GXP_CATEGORY_UNIFORM, mvp) ||
+        !fragment.find("tint", GXP_CATEGORY_UNIFORM, tint) ||
+        !fragment.find("surface", GXP_CATEGORY_SAMPLER, sampler)) return false;
+    if (position.components != 4 || uv.components < 2 || mvp.array_size != 4 ||
+        mvp.components != 4 || tint.components != 4 || sampler.resource_index >= 16 ||
+        position.resource_index > 124 || uv.resource_index > 126)
+        return check(-1, "Unexpected shader interface");
+    return true;
+}
+
+std::atomic<int> displayError{};
+
+int display(void* base) {
+    SceDisplayFrameBuf frame{};
+    frame.size = sizeof frame;
+    frame.base = base;
+    frame.pitch = pitch;
+    frame.width = width;
+    frame.height = height;
+    frame.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    return sceDisplaySetFrameBuf(&frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
+}
+
+struct Buffer {
+    Block pixels;
+    SceGxmColorSurface color{};
+    SceGxmSyncObject* sync = nullptr;
+
+    bool create() {
+        constexpr unsigned bytes = pitch * height * sizeof(Pixel);
+        if (!pixels.allocate(bytes, true) || !pixels.map(bytes)) return false;
+        TRY(sceGxmColorSurfaceInit(&color, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+            SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+            width, height, pitch, pixels.base));
+        TRY(sceGxmSyncObjectCreate(&sync));
+        return true;
+    }
+
+    ~Buffer() {
+        if (sync) sceGxmSyncObjectDestroy(sync);
+    }
+};
+
+struct Renderer {
+    Block vdm, vertexRing, fragmentRing, usseRing, pool, vertexCode, fragmentCode, geometry;
+    SceGxmContext* context = nullptr;
+    SceGxmRenderTarget* target = nullptr;
+    SceGxmShaderPatcher* patcher = nullptr;
+    SceGxmVertexProgram* vp = nullptr;
+    SceGxmFragmentProgram* fp = nullptr;
+    Block atlas;
+    Buffer buffers[2];
+    SceGxmTexture texture{};
+    const SceGxmProgramParameter *transform = nullptr, *color = nullptr;
+
+    bool initialize() {
+        SceGxmContextParams c{};
+        c.hostMem = host;
+        c.hostMemSize = sizeof host;
+        c.vdmRingBufferMemSize = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
+        c.vertexRingBufferMemSize = SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
+        c.fragmentRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
+        c.fragmentUsseRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
+        if (!vdm.map(c.vdmRingBufferMemSize) || !vertexRing.map(c.vertexRingBufferMemSize) ||
+            !fragmentRing.map(c.fragmentRingBufferMemSize) ||
+            !usseRing.map(c.fragmentUsseRingBufferMemSize, Map::Fragment, &c.fragmentUsseRingBufferOffset))
+            return false;
+        c.vdmRingBufferMem = vdm.base;
+        c.vertexRingBufferMem = vertexRing.base;
+        c.fragmentRingBufferMem = fragmentRing.base;
+        c.fragmentUsseRingBufferMem = usseRing.base;
+        TRY(sceGxmCreateContext(&c, &context));
+        SceGxmRenderTargetParams t{};
+        t.width = width;
+        t.height = height;
+        t.scenesPerFrame = 1;
+        t.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+        t.driverMemBlock = -1;
+        TRY(sceGxmCreateRenderTarget(&t, &target));
+
+        SceGxmShaderPatcherParams p{};
+        p.hostAllocCallback = [](void*, SceSize n) { return std::malloc(n); };
+        p.hostFreeCallback = [](void*, void* ptr) { std::free(ptr); };
+        p.bufferMemSize = p.vertexUsseMemSize = p.fragmentUsseMemSize = 128 * 1024;
+        if (!pool.map(p.bufferMemSize) ||
+            !vertexCode.map(p.vertexUsseMemSize, Map::Vertex, &p.vertexUsseOffset) ||
+            !fragmentCode.map(p.fragmentUsseMemSize, Map::Fragment, &p.fragmentUsseOffset))
+            return false;
+        p.bufferMem = pool.base;
+        p.vertexUsseMem = vertexCode.base;
+        p.fragmentUsseMem = fragmentCode.base;
+        TRY(sceGxmShaderPatcherCreate(&p, &patcher));
+        return true;
+    }
+
+    bool link() {
+        if (!vertex.attach(patcher) || !fragment.attach(patcher)) return false;
+        transform = sceGxmProgramFindParameterByName(vertex.program(), mvp.name);
+        color = sceGxmProgramFindParameterByName(fragment.program(), tint.name);
+        if (!transform || !color) return check(-1, "GXM uniforms");
+        SceGxmVertexAttribute attributes[2]{};
+        for (unsigned i = 0; i < 2; ++i) {
+            auto& attr = attributes[i];
+            attr.offset = i ? offsetof(Vertex, uv) : 0;
+            attr.format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+            attr.componentCount = i ? 2 : 4;
+            attr.regIndex = i ? uv.resource_index : position.resource_index;
+        }
+        SceGxmVertexStream stream{sizeof(Vertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+        TRY(sceGxmShaderPatcherCreateVertexProgram(patcher, vertex.id, attributes, 2, &stream, 1, &vp));
+        TRY(sceGxmShaderPatcherCreateFragmentProgram(patcher, fragment.id,
+            SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr, vertex.program(), &fp));
+        checkpoint("Patched both programs");
+        if (!buffers[0].create() || !buffers[1].create() || !geometry.map(4096) ||
+            !atlas.map(pitch*atlasHeight*sizeof(Pixel))) return false;
+        static_assert(sizeof(Mesh) <= 4096);
+        buildMesh(*static_cast<Mesh*>(geometry.base));
+        paint(static_cast<Pixel*>(atlas.base));
+        TRY(sceGxmTextureInitLinear(&texture, atlas.base, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+                                    pitch, atlasHeight, 1));
+        TRY(sceGxmTextureSetMinFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR));
+        TRY(sceGxmTextureSetMagFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR));
+        return true;
+    }
+
+    bool quad(unsigned index, const float* matrix, float light) {
+        void* data = nullptr;
+        TRY(sceGxmReserveVertexDefaultUniformBuffer(context, &data));
+        TRY(sceGxmSetUniformDataF(data, transform, 0, 16, matrix));
+        const float rgba[] = {light, light, light, 1};
+        TRY(sceGxmReserveFragmentDefaultUniformBuffer(context, &data));
+        TRY(sceGxmSetUniformDataF(data, color, 0, 4, rgba));
+        auto* mesh = static_cast<Mesh*>(geometry.base);
+        TRY(sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                       mesh->indices + 6*index, 6));
+        return true;
+    }
+
+    bool draw(float angle) {
+        sceGxmSetViewport(context, 480, 480, 272, -272, .5f, .5f);
+        sceGxmSetCullMode(context, SCE_GXM_CULL_NONE);
+        sceGxmSetFrontDepthFunc(context, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(context, SCE_GXM_DEPTH_WRITE_DISABLED);
+        sceGxmSetVertexProgram(context, vp);
+        sceGxmSetFragmentProgram(context, fp);
+        TRY(sceGxmSetVertexStream(context, 0, geometry.base));
+        TRY(sceGxmSetFragmentTexture(context, sampler.resource_index, &texture));
+        constexpr float identity[] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        if (!quad(0, identity, 1)) return false;
+        View view(angle);
+        for (unsigned i = 0; i < 6; ++i) {
+            const float facing = view.facing(faces[i]);
+            // Camera must lie outside the face plane, beyond the unit half extent.
+            if (facing * View::distance > 1 &&
+                !quad(i+1, view.matrix, .66f + .34f*facing)) return false;
+        }
+        return true;
+    }
+
+    bool run() {
+        if (!initialize() || !link()) return false;
+        checkpoint("Submitting first scene");
+        unsigned back = 1, previous = SCE_CTRL_CROSS;
+        bool paused = false;
+        float angle = .69f;
+        for (unsigned frame = 0; ; ++frame) {
+            TRY(displayError.load());
+            SceCtrlData pad{};
+            if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
+                if (pad.buttons & SCE_CTRL_START) return true;
+                if (pad.buttons & ~previous & SCE_CTRL_CROSS) paused = !paused;
+                previous = pad.buttons;
+            }
+            auto& buffer = buffers[back];
+            TRY(sceGxmBeginScene(context, 0, target, nullptr, nullptr, buffer.sync,
+                                 &buffer.color, nullptr));
+            const bool ok = draw(angle);
+            TRY(sceGxmEndScene(context, nullptr, nullptr));
+            if (!ok) return false;
+            TRY(sceGxmPadHeartbeat(&buffer.color, buffer.sync));
+            TRY(sceGxmDisplayQueueAddEntry(buffers[1-back].sync, buffer.sync, &buffer.pixels.base));
+            if (!frame) checkpoint("First scene queued");
+#ifdef GXP_CUBE_CAPTURE
+            if (!frame || frame == 89) {
+                sceGxmDisplayQueueFinish();
+                sceGxmFinish(context);
+                const char* path = frame ? "ux0:data/gxputils/cube-end.rgba" : "ux0:data/gxputils/cube-start.rgba";
+                const int fd = sceIoOpen(path, SCE_O_CREAT | SCE_O_TRUNC | SCE_O_WRONLY, 0666);
+                TRY(fd);
+                Pixel row[width];
+                auto* pixels = static_cast<const Pixel*>(buffer.pixels.base);
+                for (unsigned y = 0; y < height; ++y) {
+                    std::memcpy(row, pixels + y*pitch, sizeof row);
+                    const auto n = sceIoWrite(fd, row, sizeof row);
+                    if (n != sizeof row) {
+                        sceIoClose(fd);
+                        return check(n < 0 ? n : -1, "frame row");
+                    }
+                }
+                sceIoClose(fd);
+                if (frame) return true;
+            }
+#endif
+            back = 1-back;
+            if (!paused) {
+                angle += .012f;
+                if (angle >= 12.566371f) angle -= 12.566371f;
+            }
+        }
+    }
+
+    ~Renderer() {
+        if (fp) sceGxmShaderPatcherReleaseFragmentProgram(patcher, fp);
+        if (vp) sceGxmShaderPatcherReleaseVertexProgram(patcher, vp);
+        if (fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher, fragment.id);
+        if (vertex.id) sceGxmShaderPatcherUnregisterProgram(patcher, vertex.id);
+        if (patcher) sceGxmShaderPatcherDestroy(patcher);
+        if (target) sceGxmDestroyRenderTarget(target);
+        if (context) sceGxmDestroyContext(context);
+    }
+};
+
+bool render(void* menu) {
+    checkpoint("Initializing GXM");
+    SceGxmInitializeParams init{};
+    init.displayQueueMaxPendingCount = 1;
+    init.displayQueueCallback = [](const void* data) {
+        void* base = nullptr;
+        std::memcpy(&base, data, sizeof base);
+        int rc = display(base);
+        if (rc >= 0) rc = sceDisplayWaitVblankStart();
+        if (rc < 0) displayError.store(rc);
+    };
+    init.displayQueueCallbackDataSize = sizeof(void*);
+    init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+    TRY(sceGxmInitialize(&init));
+    bool result;
+    {
+        Renderer renderer;
+        result = renderer.run();
+        sceGxmDisplayQueueFinish();
+        if (renderer.context) sceGxmFinish(renderer.context);
+        if (!check(displayError.load(), "display callback")) result = false;
+        // Switch back to the CPU buffer before releasing either color surface.
+        if (display(menu) < 0 || sceDisplayWaitVblankStart() < 0) {
+            for (auto& buffer : renderer.buffers) buffer.pixels.id = -1;
+            result = check(-1, "restore display");
+        }
+    }
+    sceGxmTerminate();
+    return result;
+}
+
+// Small CPU-drawn 3x5 font. The screen is independent of both cube shaders.
+void text(Pixel* pixels, unsigned y, const char* message, Pixel color) {
+    constexpr char alphabet[] = "01.ACEFGILOPSU VBXTR";
+    constexpr unsigned glyphs[] = {0x7b6f,0x2492,0x0002,0x2bed,0x7927,0x79e7,0x79e4,0x796f,
+                                   0x7497,0x4927,0x7b6f,0x7be4,0x79cf,0x5b6f,0,0x5b6a,
+                                   0x6bae,0x5aad,0x7492,0x6bad};
+    static_assert(sizeof glyphs / sizeof *glyphs == sizeof alphabet - 1);
+    for (unsigned i = 0; message[i] && i < 22; ++i) {
+        const auto* found = std::strchr(alphabet, message[i]);
+        if (!found) continue;
+        auto bits = glyphs[found - alphabet];
+        for (unsigned row = 0; row < 50; ++row)
+            for (unsigned x = 0; x < 30; ++x)
+                if (bits & (1u << (14 - 3 * (row / 10) - x / 10)))
+                    pixels[(y + row) * pitch + 64 + i * 40 + x] = color;
+    }
+}
+} // namespace
+
+int main() {
+    sceIoMkdir("ux0:data/gxputils", 0777);
+    checkpoint("GXP Cube CPU check");
+    Block menu;
+    if (!menu.allocate(pitch*height*sizeof(Pixel), true)) return 1;
+    auto* pixels = static_cast<Pixel*>(menu.base);
+    const bool ok = inspect() && logOk;
+    std::fill_n(pixels, pitch*height, 0xff301710u);
+    text(pixels, 72, "GXP CUBE", 0xffcbe833);
+    text(pixels, 172, ok ? "CPU PASS" : "CPU FAIL", ok ? 0xffffffff : 0xff6060ff);
+    if (ok) text(pixels, 312, "X   TEST GXP", 0xffffffff);
+    text(pixels, 412, "START   EXIT", 0xffffffff);
+    if (!check(display(pixels), "menu")) return 1;
+    menu.id = -1; // OS reclaims the active scanout buffer on process exit.
+#ifndef GXP_CUBE_CAPTURE
+    checkpoint(ok ? "CPU pass, waiting for X or START" : "CPU fail, waiting for START");
+    bool released = false;
+    for (;;) {
+        sceDisplayWaitVblankStart();
+        SceCtrlData pad{};
+        if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) continue;
+        if (pad.buttons & SCE_CTRL_START) return ok ? 0 : 1;
+        if (!(pad.buttons & SCE_CTRL_CROSS)) released = true;
+        else if (ok && released) break;
+    }
+#endif
+    if (!ok || !render(pixels)) {
+        checkpoint("Cube failed");
+        return 1;
+    }
+    checkpoint("Cube complete");
+    return 0;
+}

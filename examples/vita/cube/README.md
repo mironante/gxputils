@@ -1,0 +1,46 @@
+# GXP Cube
+
+This C++20 VitaSDK example uses the same C99 library as the desktop CLI. The host compiles [vertex](cube_v.cg) and [fragment](cube_f.cg) Cg with gxputils and validates both GXP files before packaging. The matching [GLSL vertex](cube.vert) and [fragment](cube.frag) files document the same transform and texture modulation for a future GLSL frontend.
+
+**Use Vita3K first.** Physical hardware remains unverified. The earlier triangle renderer caused a device-wide black screen. Its CPU-only replacement is unchanged. The interactive cube starts without GXM and requires a new Cross press to submit GPU work.
+
+## Build in WSL or Linux
+
+From the repository root with [VitaSDK](https://vitasdk.org/) and the [desktop dependencies](../../../docs/COMPILER.md) installed, run
+
+```sh
+export VITASDK=/usr/local/vitasdk
+export PATH="$VITASDK/bin:$PATH"
+cmake --preset desktop
+cmake --build --preset desktop
+ctest --preset desktop -R shader_roundtrip
+cmake --preset vita -DGXP_BUILD_VITA_CUBE=ON -DGXP_CUBE_CAPTURE=OFF
+cmake --build --preset vita
+```
+
+Install `build/vita/examples/vita/cube/gxp-cube.vpk` as **GXP Cube** (`GXPC00002`) in Vita3K. If the native CLI lives elsewhere, set `-DGXP_HOST_CLI=/absolute/path/to/gxputils` during Vita configuration.
+
+1. Look for **CPU PASS**. The app calls `gxp_parse` and `gxp_get_parameter` on both stages. The aligned byte arrays stay alive while the library and GXM borrow them.
+2. Press **Start** to exit here or **Cross** to render. The app uses reflected attribute indices and the sampler unit to bind a textured die. GXM patches both programs. Each frame draws the background and the visible faces of a convex cube using a perspective matrix and per-face tint.
+3. Expect a rotating die with ivory pips over a dark grid. **Cross** pauses or resumes. **Start** exits.
+
+The app appends checkpoints to `ux0:data/gxputils/cube.txt`. On **CPU FAIL**, check for missing or stale packaged programs, an interface mismatch or a storage error. For a rendering failure, save the last checkpoint and any GXM error code. If the system becomes unresponsive, avoid launching the renderer again.
+
+## Automated Vita3K check
+
+Use a separate build directory. **GXP Cube Capture** (`GXPC00003`) immediately starts GXM after CPU validation. Use this variant only in the emulator with OpenGL and surface synchronization enabled.
+
+```sh
+cmake --preset vita -B build/cube-capture -DGXP_BUILD_VITA_CUBE=ON -DGXP_CUBE_CAPTURE=ON
+cmake --build build/cube-capture
+```
+
+Install `build/cube-capture/examples/vita/cube/gxp-cube.vpk` and launch once without controller input. Check that the latest run ends with `Cube complete` and produced fresh `cube-start.rgba` and `cube-end.rgba` files. They contain frames 0 and 89 from opposite buffers, each 960 × 544 RGBA8 without pitch padding. Run the following with your emulator storage path.
+
+```sh
+python3 tools/check_cube.py /path/to/storage/ux0/data/gxputils
+```
+
+Vita3K 0.2.1 build 4551-03f2ee95 on Windows passed the background, texture, pip and motion checks with OpenGL. Vulkan readback returned zeroes, leaving the displayed image unverified. The interactive package separately reached the CPU menu without starting GXM.
+
+The display queue and GXM API sequence were informed by [xerpi's textured cube](https://github.com/xerpi/samples/tree/d9f53a9731d64e86c4fc9f51a006f6437bca4c4f/gxm/textured_cube). The implementation uses this project's own renderer utilities and a procedural texture. No code or assets were imported from that repository.

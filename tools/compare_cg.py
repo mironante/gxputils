@@ -103,6 +103,15 @@ def compare(cli, compiler, source, stage, generated, reference):
     return ours[1:3] == sdk[1:3]
 
 
+def public_shaders():
+    root = Path(__file__).resolve().parents[1]
+    for name in ("triangle", "cube"):
+        for stage in ("vertex", "fragment"):
+            yield root / "examples/vita" / name / f"{name}_{stage[0]}.cg", stage
+    yield root / "tests/shaders/sprite_v.cg", "vertex"
+    yield root / "tests/shaders/composite_f.cg", "fragment"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
@@ -117,9 +126,8 @@ def main():
                         help="require identical raw instructions after SDK GXP -> Cg -> SDK GXP")
     args = parser.parse_args()
     if not args.vertex and not args.fragment:
-        triangle = Path(__file__).resolve().parents[1] / "examples/vita/triangle"
-        args.vertex = [triangle / "triangle_v.cg"]
-        args.fragment = [triangle / "triangle_f.cg"]
+        for path, stage in public_shaders():
+            getattr(args, stage).append(path)
     failed = False
     for stage, sources in (("vertex", args.vertex), ("fragment", args.fragment)):
         for source in sources:

@@ -28,13 +28,13 @@ $cli = "build/Windows/Release/gxputils.exe"
 python tools/check_shacccg.py $cli --vita3k $env:VITA3K --storage $env:VITA3K_STORAGE --psp2cgc $env:PSP2CGC --require-layout --require-runtime-bytes
 ```
 
-The standalone script works with the ordinary desktop CLI. Omit `--psp2cgc` and its path to run without the desktop SDK. With no GXP arguments it compiles the public triangle sources, decompiles the runtime results, then compiles those reconstructions in a second session. Append up to 64 local GXP paths with matching sibling Cg files to test those pairs instead. For paired files the script decompiles the supplied GXP and also compares its instructions with the runtime compilation of the original Cg.
+The standalone script works with the ordinary desktop CLI. Omit `--psp2cgc` and its path to run without the desktop SDK. With no GXP arguments it compiles the public triangle, cube, sprite and compositing sources, decompiles the runtime results, then compiles those reconstructions in a second session. Append up to 64 local GXP paths with matching sibling Cg files to test those pairs instead. For paired files the script decompiles the supplied GXP and also compares its instructions with the runtime compilation of the original Cg.
 
 Each comparison checks the primary and secondary instruction bytes. `--require-layout` adds reflected parameter and binding checks. `--require-runtime-bytes` requires the two runtime outputs to match in every byte. Different compiler versions may produce different version and identifier fields even with identical instructions.
 
 The script creates a temporary `ux0/data/gxputils/shacccg/batch` directory. A file named `stages` contains one byte per job (`v` or `f`). Inputs and outputs are numbered from `00.cg` and `00.gxp`. The script removes its job files on exit and refuses to reuse an existing batch. After an interruption inspect any leftover batch before moving it aside. Use local storage for private inputs.
 
-To enable the public triangle comparison in the [desktop preset](../../../docs/COMPILER.md), run
+To enable the public shader comparison in the [desktop preset](../../../docs/COMPILER.md), run
 
 ```powershell
 cmake --preset desktop "-DGXP_VITA3K=$env:VITA3K" "-DGXP_VITA3K_STORAGE=$env:VITA3K_STORAGE"

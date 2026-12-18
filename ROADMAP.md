@@ -67,6 +67,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Schedule five primary dual-issue forms, reuse dead primary attributes, and verify identical backend files from original and reconstructed lighting Cg.
 - [x] Build the editable open-shacccg core into every desktop CLI and bootstrap pinned dependencies during configuration.
 - [x] Match both lighting vertex instruction streams for original and reconstructed Cg against psp2cgc and libshacccg. See [comparison results](docs/COMPILER.md#local-comparison-results).
+- [x] Check public cube, sprite and texture compositing shader round trips and match the SDK and runtime instruction streams.
 - [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
 - [ ] Add SPIR-V input and GLSL via glslang.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
@@ -77,6 +78,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [ ] Verify the inspection report on a physical Vita.
 
 - [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
+- [x] Render the [textured cube](examples/vita/cube/) with reflected bindings and validate both display buffers in Vita3K OpenGL.
+- [ ] Verify cube rendering and controls on physical hardware after investigating the earlier lockup.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.
 - [x] Disable the 01.00 renderer after a reported physical Vita black screen requiring reboot. Build a CPU-only diagnostic with separate logging.

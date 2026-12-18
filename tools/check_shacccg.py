@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from compare_cg import check_streams, compile_sdk, inspect, run
+from compare_cg import check_streams, compile_sdk, inspect, public_shaders, run
 
 
 def compile_batch(emulator, storage, jobs):
@@ -68,9 +68,7 @@ def check(args, root):
         stage = run(cli, "info", binary).splitlines()[0].split()[-1]
         cases.append((binary.with_suffix(".cg"), stage, binary))
     if not cases:
-        triangle = Path(__file__).resolve().parents[1] / "examples/vita/triangle"
-        for stage in ("vertex", "fragment"):
-            cases.append((triangle / f"triangle_{stage[0]}.cg", stage, None))
+        cases.extend((path, stage, None) for path, stage in public_shaders())
 
     originals = [(source, stage, root / f"{i}-original.gxp")
                  for i, (source, stage, _) in enumerate(cases)]
