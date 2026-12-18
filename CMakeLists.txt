@@ -138,6 +138,8 @@ if(GXP_BUILD_TESTS)
         endif()
         add_test(NAME embedded_compare COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
+        add_test(NAME embedded_corpus COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus.py" $<TARGET_FILE:gxputils> --embedded $<TARGET_FILE:gxp_compile_tests>)
         add_test(NAME shader_corpus COMMAND Python3::Interpreter
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus.py" $<TARGET_FILE:gxputils> ${GXP_PSP2CGC})
         add_test(NAME inspect COMMAND Python3::Interpreter -B

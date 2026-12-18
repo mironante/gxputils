@@ -7,7 +7,8 @@ import sys
 import tempfile
 
 cli = sys.argv[1]
-sdk = sys.argv[2] if len(sys.argv) > 2 else None
+embedded = sys.argv[3] if sys.argv[2:3] == ["--embedded"] else None
+sdk = sys.argv[2] if len(sys.argv) > 2 and not embedded else None
 folder = Path(__file__).parent / "shaders"
 sources = sorted(folder.glob("*.cg"))
 if len(sources) < 20:
@@ -58,7 +59,9 @@ def evaluate(ir, uniforms, coord):
                 predicate = read(a) < read(b) if sign == "1" else read(a) > read(b)
                 continue
             kind, args = rhs.removesuffix(" end").split(" ", 1)
-            if kind == "convert":
+            if kind == "rcp":
+                regs[address(dst)] = 1 / read(args)
+            elif kind == "convert":
                 vector = []
                 for pair in args.replace(".xyzw", "").split(", "):
                     bank, start = address(pair)
@@ -69,7 +72,10 @@ def evaluate(ir, uniforms, coord):
             elif kind == "mad" and dst == "pa0.xyzw:f16":
                 return [x*y+z for x, y, z in zip(*(internal[s] for s in args.split(", ")))]
             else:
-                values = list(map(read, args.split(", ")))
+                if args.startswith("#0.") and args.endswith(", c1.yyyy:f32"):
+                    values = [int(args[3 + (address(dst)[1] % 2)]), 1]
+                else:
+                    values = list(map(read, args.split(", ")))
                 regs[address(dst)] = {"move": lambda x: x, "add": lambda x,y: x+y,
                                       "mul": lambda x,y: x*y}[kind](*values)
     raise RuntimeError("No output within 100 blocks")
@@ -94,9 +100,31 @@ def check_values(name, ir):
             "exposure_f": scaled,
             "blend_f": [a+b for a,b in zip(scaled, haze)],
         }
+        if embedded:
+            expected.update({
+                "bias_v": [a*b+c for a,b,c in zip(v,weight,haze)],
+                "scale_v": scaled,
+                "offset_v": [a+b for a,b in zip(v,weight)],
+                "flip_v": v[::-1],
+                "solid_f": v,
+                "quad_v": [x,y,1,1],
+                "texture_f": [x*3,y*1,z*3,w*1],
+                "row_v": [sum(a*b for a,b in zip(v,matrix[i::4])) for i in range(4)],
+                "chain_v": [sum(a*b for a,b in zip(product,matrix[i:i+4])) for i in range(0,16,4)],
+                "swap_f": [y,x,z,w],
+                "divide_f": [a/b for a,b in zip(v,[2,4,1,2])],
+                "math_f": [(a+b)*y-b for a,b in zip(v,weight)],
+            })
         if name not in expected:
             return
-        actual = evaluate(ir, matrix if name == "mirror_v" else v+weight+haze, v)
+        uniforms = v+weight+haze
+        if name in ("mirror_v", "row_v", "chain_v"):
+            uniforms = matrix + matrix
+        elif name == "divide_f":
+            uniforms = v + [2,4,1,2]
+        elif name.endswith("_v"):
+            uniforms = weight + haze
+        actual = evaluate(ir, uniforms, v + weight)
         if actual != expected[name]:
             raise RuntimeError(f"{name} {v}: got {actual}, expected {expected[name]}")
 
@@ -104,7 +132,9 @@ def check_values(name, ir):
 def check(shader, compiler, tmp):
     stage = "vertex" if shader.stem.endswith("_v") else "fragment"
     binary = tmp / "input.gxp"
-    if compiler:
+    if embedded:
+        binary.write_bytes(bytes.fromhex(run(embedded, shader, stage)))
+    elif compiler:
         run(compiler, "-profile", "sce_" + stage[0] + "p_psp2", "-o", binary, shader)
     else:
         run(cli, "compile", shader, "--stage", stage, "-o", binary)
@@ -140,6 +170,21 @@ def check(shader, compiler, tmp):
 
 for shader in sources:
     for compiler in ([None, sdk] if sdk else [None]):
-        print(shader.name, "SDK" if compiler else "bundled", flush=True)
+        print(shader.name, "embedded" if embedded else "SDK" if compiler else "bundled", flush=True)
         with tempfile.TemporaryDirectory() as tmp:
             check(shader, compiler, Path(tmp))
+
+if embedded:
+    for name, source in {
+        "row_v": "uniform float4x4 m; float4 main(float4 p:POSITION):POSITION{return mul(p,m);}",
+        "chain_v": "uniform float4x4 m; uniform float4x4 n;"
+                   "float4 main(float4 p:POSITION):POSITION{return mul(n,mul(m,p));}",
+        "swap_f": "uniform float4 u; half4 main():COLOR{float4 t=u; t.xy=t.yx; return half4(t);}",
+        "divide_f": "uniform float4 a; uniform float4 b; half4 main():COLOR{return half4(a/b);}",
+        "math_f": "uniform float4 u; uniform float4 a;"
+                  "half4 main():COLOR{return half4((u+a)*u.y-a);}",
+    }.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / (name+".cg")
+            path.write_text(source)
+            check(path, None, Path(tmp))

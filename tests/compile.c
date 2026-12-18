@@ -5,10 +5,10 @@
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
 int main(int argc, char **argv) {
-    unsigned char output[1024];
+    unsigned char output[8192];
     size_t n, pos;
     GxpProgram program;
-    if (argc == 3) {
+    if (argc == 3 || argc == 4) {
         char source[4096];
         FILE *f = fopen(argv[1],"rb");
         CHECK(f);
@@ -16,7 +16,7 @@ int main(int argc, char **argv) {
         CHECK(feof(f) && !ferror(f));
         fclose(f);
         GxpStage stage = strcmp(argv[2],"vertex") ? GXP_STAGE_FRAGMENT : GXP_STAGE_VERTEX;
-        CHECK(gxp_compile_cg(stage,source,length,output,sizeof output,&n,&pos) == GXP_SUCCESS);
+        CHECK((argc == 4 ? gxp_compile_glsl : gxp_compile_cg)(stage,source,length,output,sizeof output,&n,&pos) == GXP_SUCCESS);
         CHECK(gxp_parse(&program,output,n) == GXP_SUCCESS);
         for (size_t i = 0; i < n; ++i) printf("%02x",output[i]);
         return 0;
@@ -43,5 +43,19 @@ int main(int argc, char **argv) {
     const char *bad = "float4 main(float4 a:POSITION):POSITION{return other;}";
     CHECK(gxp_compile_cg(GXP_STAGE_VERTEX,bad,strlen(bad),output,sizeof output,&n,&pos) == GXP_UNSUPPORTED_SOURCE);
     CHECK(!strncmp(bad+pos,"other",5));
+    const char *invalid[] = {
+        "uniform float4 a; half4 main():COLOR{float4 v=a; v.xx=a.xy; return v;}",
+        "uniform float4 a; half4 main():COLOR{if(a.x>a.y) return a;}",
+        "uniform float4 a; half4 main():COLOR{a.x=a.y; return a;}",
+        "uniform float4 a; half4 main():COLOR{float v=a.x; return v.xyzw;}",
+        "uniform float4 a; half4 main():COLOR{for(;a.x>a.y;){} return a;}",
+        "uniform float4 a; half4 main():COLOR{return a+a.xy;}",
+        "uniform float4 a; half4 main():COLOR{return a;} /*"
+    };
+    for (size_t i = 0; i < sizeof invalid/sizeof *invalid; ++i) {
+        size_t len = strlen(invalid[i]);
+        CHECK(gxp_compile_cg(GXP_STAGE_FRAGMENT,invalid[i],len,output,sizeof output,&n,&pos) == GXP_UNSUPPORTED_SOURCE);
+        CHECK(!n && pos <= len);
+    }
     return 0;
 }

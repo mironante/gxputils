@@ -23,11 +23,20 @@ GxpResult compile_position(void *buffer, size_t capacity, size_t *size) {
 
 Call with a null output and zero capacity to obtain the padded size with `GXP_INSUFFICIENT_STORAGE`. Supply distinct output storage, aligned for GXM on Vita, and keep it alive while parsed views or GXM use it. Input is limited to 1 MiB with identifiers up to 127 bytes. Pass the length excluding any trailing NUL. Unsupported syntax returns `GXP_UNSUPPORTED_SOURCE` and an optional byte offset. There is no fallback to packaged shader bytes.
 
-- Vertex programs pass through a float4 POSITION or apply `mul(matrix, position)` with a uniform float4x4. The two-field output form copies a float2 TEXCOORD0 after assigning position, as in [cube_v.cg](../examples/vita/cube/cube_v.cg).
-- Fragment programs return `tex2D(sampler, uv)` from TEXUNIT0 and TEXCOORD0, optionally multiplied by a float4 uniform and then optionally added to a second float4 uniform. Declare these uniforms in operand order. See [composite_f.cg](../tests/shaders/composite_f.cg).
-- The grammar follows these examples, including field order and a single `main` function. General expressions, control flow, includes, GLSL and SPIR-V require other tooling. The desktop CLI continues to use open-shacccg.
+The embedded compiler accepts a subset of Cg with a single `main` function. Its [public test cases](../tests/shaders/) show supported forms.
 
-[Embedded comparison tests](../tests/embedded.py) compare complete binaries for seven source variants with the desktop compiler. The cube capture tests the two runtime stages in Vita3K.
+- Vertex shaders accept a float2 or float4 position. Supported outputs include POSITION, POSITION with COLOR0, and the position plus TEXCOORD0 layout in [cube_v.cg](../examples/vita/cube/cube_v.cg).
+- Fragment shaders can use float4 uniforms and a non-dependent `tex2D` on TEXUNIT0 with TEXCOORD0. See [composite_f.cg](../tests/shaders/composite_f.cg) and [texture_f.cg](../tests/shaders/texture_f.cg).
+- Expressions include float vectors, constructors, swizzles, scalar broadcast, parentheses, addition, subtraction, multiplication and division. Division uses a reciprocal followed by multiplication. Literal support is limited to zero and one. The general path computes in F32 and packs fragment output to half precision. Intermediate half rounding is not modeled.
+- A float4x4 uniform can multiply a vector on either side. `mul(a, mul(b, point))` applies two transforms. Direct position transforms retain the repeated dot-product path.
+- Initialized locals, assignments, nested `if` and `else`, `while` and `for` use scalar `<` and `>` comparisons. A `for` initializer is empty or assigns an existing variable. Its update is an assignment. Loop termination depends on the shader inputs.
+- The general emitter is bounded to 512 instruction words and 120 temporary words. It rejects unsupported syntax and exhausted resources. Includes, arbitrary functions and dynamic indexing are outside this subset.
+
+### Embedded GLSL
+
+`gxp_compile_glsl` uses the same signature and buffer contract as `gxp_compile_cg`. Its GLSL 450 frontend checks the specific declarations, ordering and operations shown in [cube.vert](../examples/vita/cube/cube.vert) and [cube.frag](../examples/vita/cube/cube.frag). Identifiers can change. The vertex stage transforms position and forwards UV. The fragment stage samples a 2D texture and multiplies by tint. Both frontends share the optimized USSE emitter and GXP writer. The desktop CLI uses glslang and open-shacccg for broader language coverage.
+
+[Embedded comparison tests](../tests/embedded.py) compare complete binaries for seven Cg variants and both GLSL cube stages. [Corpus tests](../tests/corpus.py) validate all 20 embedded Cg outputs and export Cg, GLSL and SPIR-V. The Vita3K capture checks both runtime languages against packaged shaders.
 
 ## Build
 

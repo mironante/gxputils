@@ -29,3 +29,18 @@ with tempfile.TemporaryDirectory() as tmp:
         if result != expected:
             offsets = [hex(i) for i, (x, y) in enumerate(zip(result, expected)) if x != y]
             raise RuntimeError(f"{path.name} sizes {len(result)}, {len(expected)} differ at {offsets[:12]}")
+
+    for ext, stage, reference in [("vert", "vertex", "cube_v"), ("frag", "fragment", "cube_f")]:
+        path = root / "examples/vita/cube" / ("cube." + ext)
+        result = bytes.fromhex(subprocess.check_output([embedded, path, stage, "glsl"], text=True))
+        if result != (folder / (reference + ".gxp")).read_bytes():
+            raise RuntimeError(f"Runtime GLSL differs from Cg for {stage}")
+        edited = folder / path.name
+        old, new = ("mvp", "viewProjection") if stage == "vertex" else ("tint", "customTint")
+        edited.write_text(path.read_text().replace(old, new))
+        renamed = bytes.fromhex(subprocess.check_output([embedded, edited, stage, "glsl"], text=True))
+        if new.encode() + b"\0" not in renamed or old.encode() + b"\0" in renamed:
+            raise RuntimeError("GLSL reflection did not follow source rename")
+        edited.write_text(path.read_text().replace("binding =", "binding = 9"))
+        if subprocess.run([embedded, edited, stage, "glsl"], capture_output=True).returncode == 0:
+            raise RuntimeError("Unexpected binding accepted")
