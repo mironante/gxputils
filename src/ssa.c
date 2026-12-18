@@ -109,6 +109,15 @@ static uint32_t guard(Builder *b, uint32_t block, GxpPredicate pred) {
 static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned lane) {
     if (!id) return;
     uint32_t block = node(b, id)->block;
+    /* All four texel lanes depend on both coordinate components. The
+     * reflected sampler is a resource, not another coordinate. */
+    if (op->kind == GXP_IR_SAMPLE) {
+        for (unsigned k = 0; k < 2; ++k) {
+            GxpSsaNode key = location(block,op->sources[0],k);
+            edge(b,id,read_reg(b,block,&key),UINT32_MAX,0,k);
+        }
+        return;
+    }
     unsigned width = op->reduction_width;
     unsigned count = op->kind == GXP_IR_CONVERT ? 1 : op->source_count;
     for (unsigned j = 0; j < count; ++j) {
@@ -176,7 +185,8 @@ static void packet(uint32_t block, uint32_t pc, const GxpIrPacket *ir, void *con
         base.condition = ir->condition;
         int opaque = op->destination.bank == GXP_BANK_INDEXED1 || op->destination.bank == GXP_BANK_INDEXED2 ||
                      op->kind == GXP_IR_OPAQUE || op->kind == GXP_IR_CALL ||
-                     op->kind >= GXP_IR_SAMPLE || op->destination.format == GXP_FMT_C10;
+                     op->kind == GXP_IR_LOAD || op->kind == GXP_IR_STORE ||
+                     (op->kind == GXP_IR_SAMPLE && (!op->write_mask || test)) || op->destination.format == GXP_FMT_C10;
         for (unsigned j = 0; j < op->source_count; ++j)
             if (op->sources[j].bank == GXP_BANK_INDEXED1 || op->sources[j].bank == GXP_BANK_INDEXED2 ||
                 op->sources[j].format == GXP_FMT_C10) opaque = 1;

@@ -99,6 +99,23 @@ struct Shader {
         scratch.resize(words);
     }
 
+    std::vector<uint32_t> terminals() const {
+        std::vector<uint32_t> result;
+        for (uint32_t i = 0; i < blocks.size(); ++i) {
+            const auto& b = blocks[i];
+            if (!b.reachable) continue;
+            const auto& r = regions[i];
+            require(!b.incomplete && r.can_exit && !r.irreducible &&
+                    (b.exit_kind == GXP_FLOW_NEXT || b.exit_kind == GXP_FLOW_BRANCH ||
+                     (b.exit_kind == GXP_FLOW_END && !b.fallthrough)),
+                    "unsupported region B" + to_string(i));
+            if (b.target != none || b.fallthrough) continue;
+            result.push_back(i);
+        }
+        require(!result.empty(), "no reachable exit");
+        return result;
+    }
+
     void analyze(const std::vector<GxpValue>& values, const std::vector<GxpBinding>& bindings) {
         control();
         std::vector<GxpValue> fields;
@@ -108,15 +125,7 @@ struct Shader {
                 fields.push_back(v);
             }
         }
-        for (uint32_t i = 0; i < blocks.size(); ++i) {
-            const auto& b = blocks[i];
-            if (!b.reachable) continue;
-            const auto& r = regions[i];
-            require(!b.incomplete && r.can_exit && !r.irreducible && !r.multiple_exits &&
-                    (b.exit_kind == GXP_FLOW_NEXT || b.exit_kind == GXP_FLOW_BRANCH ||
-                     (b.exit_kind == GXP_FLOW_END && !b.fallthrough)),
-                    "unsupported region B" + to_string(i));
-            if (b.target != none || b.fallthrough) continue;
+        for (auto i : terminals()) {
             for (const auto& v : fields) if (v.kind == GXP_VALUE_OUTPUT) {
                 const auto& binding = bindings.at(v.binding);
                 GxpSsaRead read{};
@@ -131,6 +140,9 @@ struct Shader {
         }
         require(!roots.empty(), "no reachable output");
         require(iface.prepare(program,fields,bindings), iface.error);
+        std::map<unsigned,string> queries;
+        for (const auto& b : iface.bindings)
+            if (b.kind == GXP_BIND_PARAMETER) identifiers.insert(b.parameter.name);
         for (const auto& v : fields) if (v.kind == GXP_VALUE_INPUT) {
             const auto& b = iface.bindings.at(v.binding);
             bool half = v.format == GXP_FMT_F16;
@@ -138,7 +150,21 @@ struct Shader {
             if (v.element && b.components > 1) stride = (stride + 1) & ~1u;
             string name;
             if (b.kind == GXP_BIND_INPUT) name = iface.input_name(varying_name(b));
-            else if (b.kind == GXP_BIND_PARAMETER) {
+            else if (b.kind == GXP_BIND_TEXTURE_QUERY) {
+                // Descriptor queries are evaluated before any divergent control flow.
+                auto& result = queries[v.binding];
+                if (result.empty()) {
+                    auto sampler = std::find_if(iface.bindings.begin(),iface.bindings.end(),[&](const auto& p) {
+                        return p.kind == GXP_BIND_PARAMETER && p.parameter.category == GXP_CATEGORY_SAMPLER &&
+                               p.resource == b.resource;
+                    });
+                    require(sampler != iface.bindings.end(), "unbound texture unit");
+                    result = local("texel");
+                    line(string(half ? "half4 " : "float4 ") + result + " = tex2D(" + sampler->parameter.name +
+                         ", " + iface.input_name(varying_name(b)) + ".xy);");
+                }
+                name = result;
+            } else if (b.kind == GXP_BIND_PARAMETER) {
                 name = b.parameter.name;
                 if (b.parameter.array_size > 1) name += "[" + to_string(v.element) + "]";
             } else continue;
@@ -233,9 +259,8 @@ struct Shader {
         // graph. Neither temporary registers nor predicates cross the boundary.
         Shader setup(program,GXP_SECONDARY);
         setup.control();
-        require(setup.blocks.size() == 1 && !setup.blocks[0].incomplete &&
-                (setup.blocks[0].exit_kind == GXP_FLOW_NEXT || setup.blocks[0].exit_kind == GXP_FLOW_END),
-                "unsupported secondary control flow");
+        auto exits = setup.terminals();
+        std::vector<GxpSsaRead> lanes;
         setup.inputs = inputs;
         setup.identifiers = identifiers;
         for (const auto& n : nodes) {
@@ -246,18 +271,32 @@ struct Shader {
             r.reg.format = n.format == GXP_FMT_U32 ? GXP_FMT_F32 : n.format;
             require(r.reg.format == GXP_FMT_F32 || r.reg.format == GXP_FMT_F16, "unsupported secondary storage");
             r.lane = n.component ? n.component-1 : 0;
-            setup.roots.push_back(r);
+            lanes.push_back(r);
+        }
+        require(lanes.size() <= 65536 / exits.size(), "too many secondary exit values");
+        for (auto block : exits) for (auto read : lanes) {
+            read.block = block;
+            setup.roots.push_back(read);
         }
         setup.build_graph(bindings);
         setup.prepare_body();
-        out << setup.out.str();
-        for (const auto& statement : setup.body[0].statements) line(statement);
-        identifiers = std::move(setup.identifiers);
-        for (const auto& r : setup.roots) {
+        for (size_t i = 0; i < lanes.size(); ++i) {
+            const auto& r = setup.roots[i];
             unsigned part = r.reg.format == GXP_FMT_F16 ? r.lane+1 : 0;
-            inputs[{r.reg.bank,r.reg.value,part}] = setup.names.at(r.value);
+            string name = setup.names.at(r.value);
+            if (exits.size() > 1) {
+                name = setup.local("secondary");
+                setup.line(setup.type(setup.node(r.value)) + " " + name + ";");
+                setup.exit_names.push_back(name);
+            }
+            inputs[{r.reg.bank,r.reg.value,part}] = name;
         }
+        setup.emit_graph();
+        out << setup.out.str();
+        identifiers = std::move(setup.identifiers);
     }
+
+    std::vector<string> exit_names;
 
     string expression(const GxpSsaNode& n, const GxpIrOperation& op) const {
         if (n.kind == GXP_SSA_SELECT)
@@ -273,8 +312,13 @@ struct Shader {
             else if (c == 'h') value = "0.5";
             else {
                 const auto& input = edge(n,used++);
-                require(node(input.value).format == s.format, "register reinterpretation");
                 value = names[input.value];
+                if (node(input.value).format != s.format) {
+                    require(s.bank == GXP_BANK_INTERNAL && node(input.value).format == GXP_FMT_F32 &&
+                            s.format == GXP_FMT_F16 && (op.kind == GXP_IR_MUL || op.kind == GXP_IR_MAD),
+                            "register reinterpretation");
+                    value = "half(" + value + ")";
+                }
             }
             if (s.absolute) value = "abs(" + value + ")";
             if (negate && s.negate) value = "(-" + value + ")";
@@ -335,6 +379,23 @@ struct Shader {
         }
     }
 
+    string sampler_name(unsigned base) const {
+        std::map<unsigned,unsigned> units;
+        for (const auto& b : iface.bindings) {
+            if (b.kind != GXP_BIND_SAMPLER_WORD || b.bank != GXP_BANK_SECONDARY ||
+                b.first < base || b.first-base >= 4) continue;
+            require(b.layout_word == b.first-base && units.emplace(b.layout_word,b.resource).second,
+                    "ambiguous sampler layout");
+        }
+        require(units.size() == 4 && units[0] == units[1] && units[0] == units[2] &&
+                units[0] == units[3] && units[0] < 16, "incomplete dependent sampler");
+        for (const auto& b : iface.bindings)
+            if (b.kind == GXP_BIND_PARAMETER && b.parameter.category == GXP_CATEGORY_SAMPLER &&
+                b.resource == units[0] && !b.cube && b.parameter.array_size == 1)
+                return b.parameter.name;
+        throw std::runtime_error("unsupported dependent sampler");
+    }
+
     size_t cursor = 0;
     string diagnostic;
     static void packet(uint32_t index, uint32_t pc, const GxpIrPacket* ir, void* context) {
@@ -343,7 +404,19 @@ struct Shader {
         try {
             for (unsigned k = 0; k < ir->operation_count; ++k) {
                 const auto& op = ir->operations[k];
-                require(op.kind != GXP_IR_OPAQUE && op.kind < GXP_IR_SAMPLE, "unresolved operation");
+                require(op.kind != GXP_IR_OPAQUE && op.kind != GXP_IR_LOAD && op.kind != GXP_IR_STORE,
+                        "unresolved operation");
+                if (op.destination.bank == GXP_BANK_SECONDARY && s.stream == GXP_PRIMARY)
+                    throw std::runtime_error("primary write to secondary storage");
+                if (op.kind == GXP_IR_SAMPLE) {
+                    GxpInstruction next{};
+                    require(s.program.stage == GXP_STAGE_FRAGMENT && s.stream == GXP_PRIMARY &&
+                            !s.program.secondary.size && !ir->condition && op.write_mask == 15 &&
+                            gxp_disasm(s.code,s.stream,pc+1,&next) == GXP_SUCCESS &&
+                            next.operations[0].opcode == GXP_OP_SMP_SPEC, "unsupported texture instruction");
+                }
+                if (op.kind == GXP_IR_SAMPLE_SPEC)
+                    require(pc > s.blocks[index].first,"branch into texture sequence");
                 if (op.kind == GXP_IR_BRANCH) {
                     const auto& b = op.details.branch;
                     require(!b.any && !b.all && !b.exception && !b.monitor &&
@@ -363,7 +436,7 @@ struct Shader {
                 if (n.kind == GXP_SSA_EFFECT) {
                     require(n.operation == GXP_IR_BRANCH || n.operation == GXP_IR_PHASE ||
                                  n.operation == GXP_IR_NOP || n.operation == GXP_IR_REPEAT_CONTROL ||
-                                 n.operation == GXP_IR_EMIT, "unsupported side effect");
+                                 n.operation == GXP_IR_EMIT || n.operation == GXP_IR_SAMPLE_SPEC, "unsupported side effect");
                 } else s.ops.emplace(uint32_t(id),ir->operations[n.slot]);
             }
         } catch (const std::exception& e) {
@@ -530,6 +603,7 @@ struct Shader {
             i += std::max(1u,width);
         }
         loops();
+        std::map<unsigned,string> samples;
         std::map<std::pair<unsigned,unsigned>, std::pair<string,string>> masks;
         for (size_t i = 0; i < defs.size();) {
             auto id = defs[i];
@@ -538,6 +612,21 @@ struct Shader {
             if (groups.contains(id)) {
                 b.statements.push_back(vectors[id]+" = "+vector_rhs(id)+";");
                 i += groups.at(id).size();
+                continue;
+            }
+            if (n.operation == GXP_IR_SAMPLE) {
+                const auto& op = ops.at(id);
+                require(n.count == 2 && node(edge(n,0).value).format == GXP_FMT_F32 &&
+                        node(edge(n,1).value).format == GXP_FMT_F32, "invalid sample coordinates");
+                auto& name = samples[n.pc];
+                if (name.empty()) {
+                    name = local("texel");
+                    line(type(n)+"4 "+name+";");
+                    b.statements.push_back(name+" = tex2D("+sampler_name(op.sources[1].value)+", "+
+                                           pack({arg(n,0),arg(n,1)},"float")+");");
+                }
+                names[id] = name + "." + "xyzw"[n.lane];
+                ++i;
                 continue;
             }
             if (increments.contains(id)) { ++i; continue; }
@@ -676,6 +765,13 @@ struct Shader {
     void finish(uint32_t block) {
         auto it = std::lower_bound(roots.begin(), roots.end(), block,
             [](const auto& r, uint32_t v) { return r.block < v; });
+        if (stream == GXP_SECONDARY) {
+            for (const auto& name : exit_names) {
+                require(it != roots.end() && it->block == block, "missing secondary exit value");
+                line(name + " = " + names[it++->value] + ";");
+            }
+            return;
+        }
         for (const auto& b : iface.bindings) {
             if (b.kind != GXP_BIND_OUTPUT) continue;
             std::vector<string> lanes;
@@ -688,9 +784,34 @@ struct Shader {
         }
     }
 
+    bool inside(uint32_t block, uint32_t loop) const {
+        for (auto h = regions[block].loop; h != none; h = regions[h].loop_parent)
+            if (h == loop) return true;
+        return false;
+    }
+
+    // For distinct loop exits, emit each disjoint tail up to the first
+    // common post-dominator. Its phi copies belong on the exiting edge.
+    uint32_t join(uint32_t h) const {
+        if (!regions[h].multiple_exits) return regions[h].loop_exit;
+        auto j = regions[h].ipdom;
+        while (j != none && inside(j,h)) j = regions[j].ipdom;
+        return j;
+    }
+
     bool boundary(uint32_t to, uint32_t stop, uint32_t loop) {
         if (loop != none) {
             if (to == loop) { line("continue;"); return true; }
+            if (regions[loop].multiple_exits && !inside(to,loop)) {
+                auto merge = join(loop);
+                if (to != merge) {
+                    ++depth;
+                    path(to,merge,regions[loop].loop_parent);
+                    --depth;
+                }
+                line("break;");
+                return true;
+            }
             if (to == regions[loop].loop_exit) { line("break;"); return true; }
         }
         return to == stop;
@@ -705,16 +826,20 @@ struct Shader {
             const auto& r = regions[i];
             require(!b.emitted,"overlapping control regions");
             if (r.latch_count && i != loop) {
-                require(r.loop_parent == loop && r.loop_exit != none,"unsupported loop boundary");
+                require(r.loop_parent == loop && (r.loop_exit != none || r.multiple_exits),
+                        "unsupported loop boundary");
+                require(!r.multiple_exits || loop == none, "nested multi-exit loop");
+                auto exit = join(i);
                 if (loop_conditions.contains(i)) simple_loop(i);
                 else {
                     line("while (true) {");
                     ++depth;
-                    path(i,r.loop_exit,i);
+                    path(i,exit,i);
                     --depth;
                     line("}");
                 }
-                i = r.loop_exit;
+                if (exit == none) return;
+                i = exit;
             } else {
                 require(r.loop == loop,"nonlocal loop transfer");
                 b.emitted = true;
@@ -732,7 +857,7 @@ struct Shader {
                     line("} else {");
                     arm(i+1);
                     line("}");
-                    if (r.merge == none || (loop != none && (r.merge == loop || r.merge == regions[loop].loop_exit)))
+                    if (r.merge == none || (loop != none && (r.merge == loop || !inside(r.merge,loop))))
                         return;
                     i = r.merge;
                 } else {
@@ -757,12 +882,16 @@ struct Shader {
         plan();
     }
 
-    string render() {
-        prepare_body();
+    void emit_graph() {
         copies(none,0);
         path(0,none,none);
         for (size_t i = 0; i < body.size(); ++i)
             require(!blocks[i].reachable || body[i].emitted,"unvisited region");
+    }
+
+    string render() {
+        prepare_body();
+        emit_graph();
         return iface.source(out.str());
     }
 };
@@ -778,7 +907,7 @@ bool structured_cg(const GxpProgram& program, const std::vector<GxpValue>& nodes
     if (gxp_disasm(code,gap->stream,gap->instruction,&inst) != GXP_SUCCESS) return false;
     auto op = inst.operations[0].opcode;
     if (!inst.condition && op != GXP_OP_VTST && op != GXP_OP_VTSTMSK &&
-        op != GXP_OP_VMOVC && op != GXP_OP_VMOVCU8 && op != GXP_OP_BR && op != GXP_OP_BA) return false;
+        op != GXP_OP_VMOVC && op != GXP_OP_VMOVCU8 && op != GXP_OP_BR && op != GXP_OP_BA && op != GXP_OP_SMP) return false;
     try {
         Shader shader(program);
         shader.analyze(nodes,resources);

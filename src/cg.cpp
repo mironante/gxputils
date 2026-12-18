@@ -120,6 +120,9 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
     };
     std::map<std::string, unsigned> suffixes;
     std::map<unsigned, unsigned> samplers;
+    std::set<unsigned> dependent;
+    for (const auto& row : bindings)
+        if (row.kind == GXP_BIND_SAMPLER_WORD) dependent.insert(row.resource);
     std::map<std::string, unsigned> varyingWidths;
     std::map<std::string, unsigned> varyingTypes;
     std::set<std::string> semantics;
@@ -138,6 +141,7 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
         names[i] = safe_name(p.name, attribute, used, suffixes);
         if (p.category == GXP_CATEGORY_SAMPLER) {
             if (!samplers.emplace(b.resource, i).second) return fail("ambiguous sampler unit");
+            if (dependent.contains(b.resource)) widths[i] = 1;
         } else if (widths[i]) {
             if (b.type > 1 || !p.array_size || p.array_size > 256 || widths[i] > b.components)
                 return fail("unsupported parameter layout for " + names[i]);

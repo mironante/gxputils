@@ -25,6 +25,15 @@ def write(*words):
     path.write_bytes(data)
 
 
+def secondary(*words):
+    data = bytearray(path.read_bytes())
+    start = len(data)
+    data.extend(struct.pack(f"<{len(words)}Q", *words))
+    struct.pack_into("<III", data, 0x44, len(words), start - 0x48, len(data) - 0x4c)
+    struct.pack_into("<I", data, 8, len(data))
+    path.write_bytes(data)
+
+
 def run(command, *args):
     return subprocess.check_output([cli, command, path, *args], text=True)
 
@@ -47,17 +56,30 @@ with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "control.gxp"
     # Secondary VTSTMSK + VMOVCU8 overwrites just sa8.x before the primary pack.
     write(pack)
-    data = bytearray(path.read_bytes())
     mask = (15 << 59) | (1 << 47) | (1 << 42) | (2 << 40) | (1 << 20) | (2 << 32) | (6 << 21) | (4 << 7) | 5 | (14 << 14)
     select = (7 << 59) | (5 << 40) | (2 << 46) | (1 << 39) | (1 << 24) | (4 << 18) | (6 << 12) | (5 << 6) | 4
-    start = len(data)
-    data.extend(struct.pack("<QQ", mask, select))
-    struct.pack_into("<III", data, 0x44, 2, start - 0x48, len(data) - 0x4c)
-    struct.pack_into("<I", data, 8, len(data))
-    path.write_bytes(data)
+    secondary(mask, select)
     cg = run("decompile", "--target", "cg")
     check("(testTint.x - testTint.z) < 0.0" in cg and "condition ? testTint.z : testTint.x" in cg, cg)
     check(", testTint.y, testTint.z, testTint.w)" in cg, cg)
+    exports()
+
+    # Secondary branch either replaces sa8.x or leaves it intact.
+    overwrite = (7 << 59) | (5 << 40) | (1 << 24) | (4 << 18) | (5 << 6)
+    secondary(test, branch | p0 | 3, overwrite, nop)
+    cg = run("decompile", "--target", "cg")
+    check("if (" in cg and "merged" in cg and "testTint.z" in cg, cg)
+    exports()
+    # Two terminal setup blocks must both supply the primary live-ins.
+    secondary(test, branch | p0 | 3, overwrite | (1 << 50), nop)
+    cg = run("decompile", "--target", "cg")
+    check("if (" in cg and "secondary = testTint.z;" in cg and "secondary = testTint.x;" in cg, cg)
+    exports()
+
+    # The secondary loop carries sa8.x across a back edge into the primary pack.
+    secondary(test, branch | p0 | 4, overwrite, branch, nop)
+    cg = run("decompile", "--target", "cg")
+    check("while (" in cg and "loopValue" in cg and cg.index("while (") < cg.index("half4("), cg)
     exports()
 
     # Each arm defines all four outputs. No subsequent USSE word reads them.
@@ -119,6 +141,19 @@ with tempfile.TemporaryDirectory() as tmp:
     check("testTint.xy + testTint.zw" in cg, cg)
     exports()
 
+    # Loop with distinct exit tails that reconverge at a color phi.
+    write(mov, compare, branch | p0 | 7, test, branch | p0 | 9, sub, branch | 1,
+          pack_temp, branch | 10, swap, nop)
+    cg = run("decompile", "--target", "cg")
+    check(cg.count("break;") == 2 and "continue;" in cg and cg.count("return ") == 1, cg)
+    exports()
+    # No real common post-dominator when each tail returns independently.
+    write(mov, compare, branch | p0 | 7, test, branch | p0 | 8, sub, branch | 1,
+          pack_temp | (1 << 50), swap)
+    cg = run("decompile", "--target", "cg")
+    check("while (true)" in cg and cg.count("return ") == 2, cg)
+    exports()
+
     # Two nested loop headers.
     write(mov, compare, branch | (5 << 56) | 8, compare, branch | (5 << 56) | 7,
           sub, branch | 3, branch | 1, pack_temp)
@@ -153,6 +188,22 @@ with tempfile.TemporaryDirectory() as tmp:
     check(" = coord;" in cg and "Copy" not in cg, cg)
     exports()
 
+    # Reuse a reflected sampler and branch on its texel before packing.
+    texture = path.with_name("texture.gxp")
+    subprocess.check_call([cli, "compile", shaders / "composite_f.cg", "--stage", "fragment", "-o", texture])
+    data = bytearray(texture.read_bytes())
+    sample_pack = pack_temp | (2 << 30) | (2 << 28)
+    gain_pack = pack_temp | (3 << 30) | (3 << 28)
+    words = [test_coord, branch | p0 | 4, sample_pack, branch | 5, gain_pack, nop]
+    struct.pack_into("<II", data, 0x3c, len(words), len(data) - 0x40)
+    data.extend(struct.pack(f"<{len(words)}Q", *words))
+    struct.pack_into("<I", data, 8, len(data))
+    path.write_bytes(data)
+    cg = run("decompile", "--target", "cg")
+    check(cg.count("tex2D(") == 1 and cg.index("tex2D(") < cg.index("if ("), cg)
+    check("half4(texel)" in cg and "half4(gain)" in cg, cg)
+    exports()
+
     if len(sys.argv) > 2:
         # Use an original source as a second check on the synthetic encodings.
         sdk = sys.argv[2]
@@ -167,3 +218,15 @@ with tempfile.TemporaryDirectory() as tmp:
         path.unlink()
         subprocess.check_call(cmd)
         run("validate")
+
+        # The SDK emits SMP plus a SPEC word for a computed texture coordinate.
+        for gain in (False, True):
+            source.write_text("float4 main(float2 uv:TEXCOORD0,uniform float2 offset,"
+                              "uniform sampler2D img:TEXUNIT0" + (",uniform float4 gain" if gain else "") +
+                              "):COLOR {return tex2D(img,uv+offset)" + ("*gain" if gain else "") + ";}")
+            path.unlink()
+            subprocess.check_call(cmd)
+            cg = run("decompile", "--target", "cg")
+            check(cg.count("tex2D(img,") == 1 and "offset.xy" in cg, cg)
+            check((" * " in cg) == gain, cg)
+            exports()

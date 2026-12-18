@@ -21,7 +21,7 @@ static const char *const opcode_names[] = {
     "ASR", "RLP", "SOP2", "SOP3", "SOP2M", "I8MAD", "I16MAD", "I32MAD",
     "I8MAD2", "I32MAD2", "SMP", "LDA", "LDL", "LDT", "LD?", "STA",
     "STL", "STT", "ST?", "PHAS", "EMIT", "LIMM", "SMLSI", "SMBO",
-    "KILL", "DEPTHF", "PCOEFF", "PTOFF", "NOP", "RET", "BR", "BA",
+    "KILL", "DEPTHF", "PCOEFF", "PTOFF", "NOP", "RET", "BR", "BA", "SMP_SPEC",
 };
 
 static GxpOperand operand(GxpBank bank, uint32_t value) {
@@ -1014,7 +1014,14 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
         memory(out, stream, op == 30);
         break;
     case 31:
-        special(out, stream);
+        /* Only the two SPEC forms observed immediately after a DRC0 SMP.
+         * Keep standalone SPEC words unknown. */
+        if (stream == GXP_PRIMARY && index && code.data[index*8-1] == 0xe0 &&
+            !(code.data[index*8-4] & 3) &&
+            (w == UINT64_C(0xf920000000000000) || w == UINT64_C(0xf920080000000000))) {
+            ir->opcode = GXP_OP_SMP_SPEC;
+            ARGS("op=1 category=2 bit43=%u", FLAG(43));
+        } else special(out, stream);
         break;
     default:
         out->status = GXP_USSE_UNKNOWN;

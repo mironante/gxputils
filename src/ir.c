@@ -35,6 +35,7 @@ static GxpIrKind kind(const GxpOperation *op) {
     case GXP_OP_VTST: return GXP_IR_TEST;
     case GXP_OP_VTSTMSK: return GXP_IR_TEST_MASK;
     case GXP_OP_SMP: return GXP_IR_SAMPLE;
+    case GXP_OP_SMP_SPEC: return GXP_IR_SAMPLE_SPEC;
     case GXP_OP_LDA: case GXP_OP_LDL: case GXP_OP_LDT: return GXP_IR_LOAD;
     case GXP_OP_STA: case GXP_OP_STL: case GXP_OP_STT: return GXP_IR_STORE;
     default: return GXP_IR_OPAQUE;
@@ -71,6 +72,16 @@ static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned majo
         dst->destination.format = dst->sources[0].format = GXP_FMT_U32;
     if (op->opcode == GXP_OP_LIMM || (k >= GXP_IR_AND && k <= GXP_IR_ROL))
         dst->write_mask = 1;
+    if (k == GXP_IR_SAMPLE) {
+        dst->write_mask = 0;
+        if (op->details.sample.dimension == 1 && !op->details.sample.mode &&
+            !op->details.sample.lod && !op->details.sample.mask && !op->details.sample.minpack &&
+            !op->details.sample.drc && op->sources[0].format == GXP_FMT_F32 &&
+            (op->sources[0].bank == GXP_BANK_PRIMARY || op->sources[0].bank == GXP_BANK_TEMP) &&
+            op->sources[1].bank == GXP_BANK_SECONDARY && op->sources[2].bank == GXP_BANK_IMMEDIATE &&
+            !op->sources[2].value && (op->destination.format == GXP_FMT_F16 || op->destination.format == GXP_FMT_F32))
+            dst->write_mask = 15;
+    }
     if (k == GXP_IR_DOT) {
         dst->reduction_width = major == 4 || op->opcode == GXP_OP_VDP3 ? 3 : 4;
         if (op->opcode == GXP_OP_VSSQ) {

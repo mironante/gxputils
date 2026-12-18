@@ -73,9 +73,9 @@ constexpr const char* kinds[] = {
     "opaque", "move", "convert", "add", "mul", "mad", "dot", "min", "max", "fract",
     "rcp", "rsq", "log", "exp", "select", "and", "or", "xor", "shl", "shr", "asr",
     "rol", "branch", "call", "return", "kill", "phase", "emit", "repeat_control", "nop",
-    "test", "test_mask", "sample", "load", "store"
+    "test", "test_mask", "sample", "load", "store", "sample_spec"
 };
-static_assert(std::size(kinds) == GXP_IR_STORE + 1);
+static_assert(std::size(kinds) == GXP_IR_SAMPLE_SPEC + 1);
 constexpr const char* predicates[] = {"", "p0", "p1", "p2", "p3", "!p0", "!p1", "pn", "!p2"};
 
 void packet(uint32_t index, uint32_t pc, const GxpIrPacket* ir, void* context) {
