@@ -1,5 +1,6 @@
 #include <gxp.h>
 #include <string.h>
+#include <float.h>
 
 /* Each block has a sparse stack of definitions. A first read creates a
  * placeholder. Resolve these after recording every block's outgoing writes,
@@ -138,6 +139,25 @@ static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned 
     }
 }
 
+/* Save only the facts needed for safe scalar simplification. In particular,
+ * a same-type pack may be a swizzled copy, but a precision change is not. */
+static void scalar_facts(GxpSsaNode *n, const GxpIrOperation *op) {
+    if (op->scale || op->saturate || !op->source_count) return;
+    int move = op->kind == GXP_IR_MOVE || op->kind == GXP_IR_CONVERT;
+    int bit_copy = op->kind == GXP_IR_OR && op->source_count == 2 &&
+                   op->sources[1].bank == GXP_BANK_IMMEDIATE && !op->sources[1].value;
+    if (!move && !bit_copy && op->kind != GXP_IR_ADD && op->kind != GXP_IR_MUL) return;
+    for (unsigned j = 0; j < op->source_count; ++j) {
+        const GxpOperand *s = &op->sources[j];
+        if (s->negate || s->absolute || s->invert || s->rotate || s->format != n->format) return;
+        char c = s->swizzle[s->swizzle[1] ? n->lane : 0];
+        if (j < 2 && (c == '0' || c == '1' || c == '2' || c == 'h'))
+            n->literal[j] = (uint8_t)c;
+    }
+    n->copy = (uint8_t)((move || bit_copy) && !n->literal[0]);
+    n->fold = (uint8_t)(!bit_copy && n->format == GXP_FMT_F32);
+}
+
 static void packet(uint32_t block, uint32_t pc, const GxpIrPacket *ir, void *context) {
     Builder *b = context;
     if (b->status || !b->blocks[block].reachable) return;
@@ -179,6 +199,7 @@ static void packet(uint32_t block, uint32_t pc, const GxpIrPacket *ir, void *con
             n.slot = (uint8_t)k;
             n.operation = op->kind;
             n.kind = GXP_SSA_DEF;
+            scalar_facts(&n, op);
             uint32_t id = append(b, n);
             sources(b, id, op, op->kind == GXP_IR_TEST ? op->details.test.channel : n.lane);
             if (test) {
@@ -295,4 +316,113 @@ GxpResult gxp_ssa_reads(GxpBytes code, GxpStream stream, const GxpBasicBlock *bl
 GxpResult gxp_ssa(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
                   GxpDependencyScratch *scratch, size_t capacity, GxpSsaGraph *graph) {
     return gxp_ssa_reads(code, stream, blocks, count, scratch, capacity, graph, NULL, 0);
+}
+
+static int fold_scalar(Builder *b, GxpSsaNode *n) {
+    if (!n->fold || n->known || n->kind != GXP_SSA_DEF) return 0;
+    unsigned args = n->operation == GXP_IR_ADD || n->operation == GXP_IR_MUL ? 2 : 1;
+    unsigned used = 0;
+    double x[2] = {0};
+    for (unsigned j = 0; j < args; ++j) {
+        if (n->literal[j]) x[j] = n->literal[j] == 'h' ? 0.5 : n->literal[j] - '0';
+        else {
+            if (used >= n->count) return 0;
+            uint32_t id = b->g->edges[n->first + used++].value;
+            const GxpSsaNode *source = node(b, resolve(b, id));
+            if (!source->known || source->format != GXP_FMT_F32) return 0;
+            x[j] = source->constant;
+        }
+    }
+    if (used != n->count) return 0;
+    double result = args == 1 ? x[0] : n->operation == GXP_IR_ADD ? x[0]+x[1] : x[0]*x[1];
+    if (!(result >= -FLT_MAX && result <= FLT_MAX) || (float)result != result ||
+        (result != 0 && result > -FLT_MIN && result < FLT_MIN)) return 0;
+    n->constant = (float)result;
+    n->known = 1;
+    return 1;
+}
+
+static void mark(Builder *b, uint32_t id, uint32_t *top) {
+    GxpSsaNode *n = node(b, id);
+    if (!n->live) {
+        n->live = 1;
+        n->previous = *top;
+        *top = id;
+    }
+}
+
+GxpResult gxp_optimize_ssa(GxpSsaGraph *g, GxpSsaRead *reads, size_t read_count) {
+    if (!g || (read_count && !reads) || read_count > SIZE_MAX / sizeof *reads ||
+        g->node_count >= UINT32_MAX || g->node_count > g->node_capacity ||
+        g->edge_count > g->edge_capacity || (g->node_count && !g->nodes) ||
+        (g->edge_count && !g->edges)) return GXP_INVALID_ARGUMENT;
+    Builder b = {g, NULL, NULL, GXP_SUCCESS};
+    for (size_t i = 0; i < read_count; ++i)
+        if (!reads[i].value || reads[i].value > g->node_count) return GXP_INVALID_ARGUMENT;
+    for (size_t i = 0; i < g->edge_count; ++i)
+        if (!g->edges[i].value || g->edges[i].value > g->node_count) return GXP_INVALID_ARGUMENT;
+    for (uint32_t id = 1; id <= g->node_count; ++id) {
+        GxpSsaNode *n = node(&b,id);
+        if (n->first > g->edge_count || n->count > g->edge_count - n->first ||
+            n->alias > g->node_count) return GXP_INVALID_ARGUMENT;
+        n->live = 0;
+    }
+    for (uint32_t id = 1; id <= g->node_count; ++id) {
+        GxpSsaNode *n = node(&b,id);
+        if (n->alias && node(&b,n->alias)->alias) return GXP_INVALID_ARGUMENT;
+    }
+
+    /* Propagating copies can turn a loop phi into phi(seed, self). Resolving
+     * that phi can in turn expose another redundant select or constant. */
+    int changed;
+    do {
+        changed = 0;
+        for (uint32_t id = 1; id <= g->node_count; ++id) {
+            GxpSsaNode *n = node(&b,id);
+            if (n->alias || n->known) continue;
+            uint32_t replacement = 0;
+            if (n->kind == GXP_SSA_DEF && n->copy && n->count == 1)
+                replacement = resolve(&b,g->edges[n->first].value);
+            else if (n->kind == GXP_SSA_SELECT && n->count == 3) {
+                uint32_t a = resolve(&b,g->edges[n->first+1].value);
+                if (a == resolve(&b,g->edges[n->first+2].value)) replacement = a;
+            } else if (n->kind == GXP_SSA_PHI) {
+                int equal = 1;
+                const GxpSsaNode *first = NULL;
+                for (uint32_t j = 0; j < n->count; ++j) {
+                    uint32_t v = resolve(&b,g->edges[n->first+j].value);
+                    if (v == id) continue;
+                    const GxpSsaNode *a = node(&b,v);
+                    if (!first) first = a;
+                    if (!a->known || a->format != n->format || memcmp(&a->constant,&first->constant,sizeof(float)))
+                        equal = 0;
+                }
+                if (first && equal) {
+                    n->known = 1;
+                    n->constant = first->constant;
+                    changed = 1;
+                }
+            }
+            if (replacement && replacement != id) {
+                n->alias = replacement;
+                changed = 1;
+            } else if (fold_scalar(&b,n)) changed = 1;
+        }
+        if (changed) simplify(&b);
+    } while (changed);
+
+    uint32_t top = 0;
+    for (size_t i = 0; i < read_count; ++i) {
+        reads[i].value = resolve(&b,reads[i].value);
+        mark(&b,reads[i].value,&top);
+    }
+    for (uint32_t id = 1; id <= g->node_count; ++id)
+        if (node(&b,id)->kind == GXP_SSA_EFFECT) mark(&b,id,&top);
+    while (top) {
+        GxpSsaNode *n = node(&b,top);
+        top = n->previous;
+        if (!n->known)
+            for (uint32_t j = 0; j < n->count; ++j) mark(&b,g->edges[n->first+j].value,&top);
+    }
+    return GXP_SUCCESS;
 }

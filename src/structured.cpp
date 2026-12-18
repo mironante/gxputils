@@ -2,6 +2,10 @@
 #include "listing.hpp"
 #include <algorithm>
 #include <map>
+#include <iomanip>
+#include <limits>
+#include <bit>
+#include <cmath>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -35,10 +39,30 @@ struct Shader {
     std::vector<GxpSsaEdge> edges;
     std::vector<GxpSsaRead> roots;
     std::vector<string> names;
-    std::vector<bool> live;
+    std::vector<unsigned> uses;
+    std::vector<uint32_t> defs;
+    std::map<uint32_t, GxpIrOperation> ops;
+    std::map<uint32_t, std::vector<uint32_t>> groups;
+    struct Product { string name; unsigned start, width; };
+    std::map<uint32_t, Product> products;
+    std::map<uint32_t, string> vectors;
+    std::map<uint32_t, string> tests;
+    std::map<uint32_t, uint32_t> guards;
+    std::map<uint32_t, std::pair<string,string>> counters;
+
     std::map<std::tuple<GxpBank,uint32_t,unsigned>, string> inputs;
     std::ostringstream out;
     unsigned depth = 1;
+    std::set<string> identifiers;
+    std::map<string,unsigned> suffix;
+    string local(const string& stem) {
+        auto& next = suffix[stem];
+        for (;;) {
+            ++next;
+            string name = next == 1 ? stem : stem + to_string(next);
+            if (identifiers.insert(name).second) return name;
+        }
+    }
 
     explicit Shader(const GxpProgram& p) : program(p) {}
     void line(const string& s) { out << string(depth * 4, ' ') << s << '\n'; }
@@ -127,40 +151,67 @@ struct Shader {
                                         &graph,roots.data(),roots.size());
             if (status == GXP_INSUFFICIENT_STORAGE && size < limit) continue;
             require(status == GXP_SUCCESS,gxp_result_string(status));
+            // Literal bits are available only when the program is in scope.
+            for (const auto& binding : bindings) {
+                if (binding.kind != GXP_BIND_LITERAL || binding.bank == GXP_BANK_NONE) continue;
+                float value = std::bit_cast<float>(binding.literal_bits);
+                if (!std::isfinite(value)) continue;
+                for (size_t i = 0; i < graph.node_count; ++i) {
+                    auto& n = nodes[i];
+                    if (n.kind == GXP_SSA_INPUT && n.format == GXP_FMT_F32 &&
+                        n.bank == binding.bank && n.number == binding.first && !n.component) {
+                        n.known = 1;
+                        n.constant = value;
+                    }
+                }
+            }
+            require(gxp_optimize_ssa(&graph,roots.data(),roots.size()) == GXP_SUCCESS, "invalid SSA");
             nodes.resize(graph.node_count);
             edges.resize(graph.edge_count);
             break;
         }
-        std::vector<uint32_t> todo;
+        for (const auto& b : iface.bindings) {
+            if (b.kind == GXP_BIND_PARAMETER) identifiers.insert(b.parameter.name);
+            else if (b.kind == GXP_BIND_INPUT) identifiers.insert(varying_name(b));
+        }
+        uses.resize(nodes.size()+1);
+        names.resize(nodes.size()+1);
+        for (auto& n : nodes) {
+            // The SDK uses OR with an immediate zero to copy a float word.
+            // Resolve the storage type from the reflected input.
+            if (n.kind == GXP_SSA_INPUT && n.format == GXP_FMT_U32 &&
+                inputs.contains({n.bank,n.number,0})) n.format = GXP_FMT_F32;
+        }
         for (const auto& r : roots) {
             require(node(r.value).format == r.reg.format, "output storage mismatch");
-            todo.push_back(r.value);
+            ++uses[r.value];
         }
-        for (uint32_t id = 1; id <= nodes.size(); ++id)
-            if (node(id).kind == GXP_SSA_EFFECT) todo.push_back(id);
-        live.resize(nodes.size()+1);
-        while (!todo.empty()) {
-            auto id = todo.back();
-            todo.pop_back();
-            if (live[id]) continue;
-            live[id] = true;
-            const auto& n = node(id);
-            for (unsigned j = 0; j < n.count; ++j) todo.push_back(edge(n,j).value);
-        }
-        names.resize(nodes.size()+1);
         for (uint32_t id = 1; id <= nodes.size(); ++id) {
-            if (!live[id]) continue;
             const auto& n = node(id);
+            if (!n.live) continue;
+            if (n.known) {
+                std::ostringstream literal;
+                literal << std::setprecision(std::numeric_limits<float>::max_digits10) << n.constant;
+                names[id] = literal.str();
+                if (names[id].find_first_of(".eE") == string::npos) names[id] += ".0";
+                continue;
+            }
+            for (unsigned j = 0; j < n.count; ++j) ++uses[edge(n,j).value];
             if (n.kind == GXP_SSA_INPUT) {
                 auto it = inputs.find({n.bank,n.number,n.component});
                 require(it != inputs.end(),"unbound SSA input " + to_string(id));
                 names[id] = it->second;
             } else if (n.kind != GXP_SSA_EFFECT) {
                 require(n.kind != GXP_SSA_UNKNOWN,"unknown SSA value");
-                names[id] = "gxpSSA" + to_string(id);
-                line(type(n) + " " + names[id] + ";");
+                auto role = n.kind == GXP_SSA_PHI ? (regions[n.block].latch_count ? "loopValue" : "merged") :
+                            n.kind == GXP_SSA_SELECT ? "selected" : n.operation == GXP_IR_TEST ? "condition" :
+                            n.operation == GXP_IR_DOT ? "product" : n.operation == GXP_IR_CONVERT ? "converted" :
+                            n.operation == GXP_IR_ADD ? "sumValue" : "value";
+                names[id] = local(role);
                 if (n.kind == GXP_SSA_PHI) body[n.block].phis.push_back(id);
-            }
+                else defs.push_back(id);
+            } else if (n.operation == GXP_IR_BRANCH && n.condition)
+                guards[n.block] = id;
         }
     }
 
@@ -169,7 +220,7 @@ struct Shader {
             return guard(n) + " ? " + arg(n,1) + " : " + arg(n,2);
         require(!op.scale && !op.saturate, "unsupported scaled or saturated operation");
         unsigned used = 0;
-        auto src = [&](unsigned j, unsigned lane) {
+        auto src = [&](unsigned j, unsigned lane, bool negate = true) {
             const auto& s = op.sources[j];
             require(s.format == GXP_FMT_F32 || s.format == GXP_FMT_F16, "unsupported operand format");
             string value;
@@ -182,7 +233,7 @@ struct Shader {
                 value = names[input.value];
             }
             if (s.absolute) value = "abs(" + value + ")";
-            if (s.negate) value = "(-" + value + ")";
+            if (negate && s.negate) value = "(-" + value + ")";
             return value;
         };
         if (op.kind == GXP_IR_DOT) {
@@ -197,7 +248,9 @@ struct Shader {
             return "dot(" + factors[0] + ", " + factors[1] + ")";
         }
         unsigned lane = op.kind == GXP_IR_TEST ? op.details.test.channel : n.lane;
-        string a = src(0,lane);
+        bool subtract = op.kind == GXP_IR_TEST && op.details.test.alu == 2 &&
+                        op.sources[0].negate && !op.sources[1].negate;
+        string a = src(0,lane,!subtract);
         if (op.kind == GXP_IR_MOVE || op.kind == GXP_IR_CONVERT) return type(n) + "(" + a + ")";
         if (op.kind == GXP_IR_RCP) return "1.0 / " + a;
         if (op.kind == GXP_IR_RSQ) return "rsqrt(" + a + ")";
@@ -213,8 +266,9 @@ struct Shader {
             require(!t.group && !t.write_back && (t.alu == 2 || t.alu == 13 || t.alu == 14) &&
                     t.sign < 3 && t.zero < 3 && (t.sign || t.zero), "unsupported predicate test");
             static constexpr const char* compare[3][3] = {{"","==","!="},{"<","<=","<"},{">",">=",">"}};
-            return "(" + a + (t.alu == 2 ? " + " : t.alu == 13 ? " * " : " - ") + b + ") " +
-                   compare[t.sign][t.zero] + " 0.0";
+            string sum = a + (t.alu == 2 ? " + " : t.alu == 13 ? " * " : " - ") + b;
+            if (subtract) sum = b + " - " + a;
+            return "(" + sum + ") " + compare[t.sign][t.zero] + " 0.0";
         }
         default: throw std::runtime_error("unsupported SSA expression");
         }
@@ -244,35 +298,307 @@ struct Shader {
                 }
                 if (n.pc != pc || n.iteration != ir->iteration) break;
                 auto id = ++s.cursor;
-                if (!s.live[id]) continue;
-                auto& b = s.body[index];
+                if (!n.live || n.known) continue;
                 if (n.kind == GXP_SSA_EFFECT) {
-                    if (n.operation == GXP_IR_BRANCH && n.condition) b.condition = s.guard(n);
-                    else require(n.operation == GXP_IR_BRANCH || n.operation == GXP_IR_PHASE ||
+                    require(n.operation == GXP_IR_BRANCH || n.operation == GXP_IR_PHASE ||
                                  n.operation == GXP_IR_NOP || n.operation == GXP_IR_REPEAT_CONTROL ||
                                  n.operation == GXP_IR_EMIT, "unsupported side effect");
-                } else b.statements.push_back(s.names[id] + " = " + s.expression(n,ir->operations[n.slot]) + ";");
+                } else s.ops.emplace(uint32_t(id),ir->operations[n.slot]);
             }
         } catch (const std::exception& e) {
             s.diagnostic = "primary[" + to_string(pc) + "] " + e.what();
         }
     }
 
-    void copies(uint32_t from, uint32_t to) {
-        const auto& phis = body[to].phis;
-        if (phis.empty()) return;
-        line("{");
-        ++depth;
-        for (auto id : phis) {
-            const auto& n = node(id);
-            unsigned j = 0;
-            while (j < n.count && edge(n,j).predecessor != from) ++j;
-            require(j < n.count && type(node(edge(n,j).value)) == type(n), "invalid phi input");
-            line(type(n) + " gxpSSACopy" + to_string(id) + " = " + arg(n,j) + ";");
+    // Rebuild a swizzle only when every component names the same vector.
+    static string pack(const std::vector<string>& lanes, const string& scalar) {
+        if (lanes.size() == 1) return lanes[0];
+        string base, mask, list;
+        bool same = true;
+        for (const auto& v : lanes) {
+            if (!list.empty()) list += ", ";
+            list += v;
+            if (v.size() < 3 || v[v.size()-2] != '.' || string("xyzw").find(v.back()) == string::npos) {
+                same = false;
+                continue;
+            }
+            auto prefix = v.substr(0,v.size()-2);
+            if (base.empty()) base = prefix;
+            same &= prefix == base;
+            mask += v.back();
         }
-        for (auto id : phis) line(names[id] + " = gxpSSACopy" + to_string(id) + ";");
+        if (same) return mask == "xyzw" ? base : base + "." + mask;
+        return scalar + to_string(lanes.size()) + "(" + list + ")";
+    }
+
+    bool plain(uint32_t id) const {
+        const auto& n = node(id);
+        const auto& op = ops.at(id);
+        if (n.kind != GXP_SSA_DEF || op.scale || op.saturate || n.bank == GXP_BANK_PREDICATE)
+            return false;
+        for (unsigned j = 0; j < op.source_count; ++j) {
+            const auto& s = op.sources[j];
+            if (s.absolute || s.negate || s.invert || s.rotate) return false;
+        }
+        return true;
+    }
+
+    // A run of dots is a matrix product only when one operand walks all
+    // reflected rows and the other is identical for every row.
+    unsigned matrix(size_t first) {
+        auto id = defs[first];
+        const auto& dot = node(id);
+        unsigned width = ops.at(id).reduction_width;
+        if (dot.operation != GXP_IR_DOT || dot.format != GXP_FMT_F32 ||
+            (width != 3 && width != 4) || dot.count != 2*width ||
+            first+width > defs.size()) return 0;
+        for (unsigned side : {0u,width}) {
+            const auto& start = node(edge(dot,side).value);
+            if (start.kind != GXP_SSA_INPUT || start.bank != GXP_BANK_SECONDARY) continue;
+            for (uint32_t k = 0; k < iface.bindings.size(); ++k) {
+                const auto& b = iface.bindings[k];
+                if (b.kind != GXP_BIND_PARAMETER || b.parameter.category != GXP_CATEGORY_UNIFORM ||
+                    b.first != start.number || b.bank != start.bank || b.type ||
+                    b.components != width || b.parameter.array_size != width) continue;
+                bool ok = true;
+                for (unsigned row = 0; row < width && ok; ++row) {
+                    auto other = defs[first+row];
+                    const auto& d = node(other);
+                    if (d.block != dot.block || d.operation != GXP_IR_DOT || d.count != width*2 ||
+                        !plain(other) || d.format != GXP_FMT_F32 || ops.at(other).reduction_width != width) {
+                        ok = false;
+                        break;
+                    }
+                    for (unsigned j = 0; j < width; ++j) {
+                        const auto& cell = node(edge(d,side+j).value);
+                        unsigned v = width-side+j;
+                        ok &= cell.kind == GXP_SSA_INPUT && cell.format == GXP_FMT_F32 &&
+                              cell.bank == b.bank && cell.number == b.first+row*4+j &&
+                              edge(d,v).value == edge(dot,v).value && node(edge(d,v).value).format == GXP_FMT_F32;
+                    }
+                }
+                if (!ok) continue;
+                products[id] = {b.parameter.name, width-side, width};
+                iface.matrices.insert(k);
+                return width;
+            }
+        }
+        return 0;
+    }
+
+    void group(const std::vector<uint32_t>& ids, size_t first, unsigned width) {
+        auto id = ids[first];
+        auto base = names[id];
+        vectors[id] = base;
+        for (unsigned j = 0; j < width; ++j) {
+            auto part = ids[first+j];
+            groups[id].push_back(part);
+            names[part] = base + "." + "xyzw"[j];
+        }
+        line(type(node(id)) + to_string(width) + " " + base + ";");
+    }
+
+    string vector_rhs(uint32_t id) const {
+        if (products.contains(id)) {
+            const auto& p = products.at(id);
+            std::vector<string> lanes;
+            for (unsigned j = 0; j < p.width; ++j) lanes.push_back(arg(node(id),p.start+j));
+            return "mul(" + p.name + ", " + pack(lanes,"float") + ")";
+        }
+        const auto& ids = groups.at(id);
+        const auto& n = node(id);
+        std::vector<string> args;
+        for (unsigned j = 0; j < n.count; ++j) {
+            std::vector<string> lanes;
+            for (auto part : ids) lanes.push_back(arg(node(part),j));
+            args.push_back(pack(lanes,type(node(edge(n,j).value))));
+        }
+        if (n.operation == GXP_IR_CONVERT) {
+            auto src = type(node(edge(n,0).value)) + to_string(ids.size()) + "(";
+            if (args[0].starts_with(src)) return type(n)+to_string(ids.size())+args[0].substr(src.size()-1);
+            return type(n)+to_string(ids.size())+"("+args[0]+")";
+        }
+        if (n.operation == GXP_IR_MAD) return args[0]+" * "+args[1]+" + "+args[2];
+        return args[0] + (n.operation == GXP_IR_ADD ? " + " : " * ") + args[1];
+    }
+
+    unsigned vector_width(size_t first) const {
+        const auto& n = node(defs[first]);
+        unsigned arity = n.operation == GXP_IR_CONVERT ? 1 : n.operation == GXP_IR_MAD ? 3 :
+                         n.operation == GXP_IR_ADD || n.operation == GXP_IR_MUL ? 2 : 0;
+        if (!arity) return 0;
+        unsigned width = 0;
+        for (; width < 4 && first+width < defs.size(); ++width) {
+            auto id = defs[first+width];
+            const auto& d = node(id);
+            if (d.pc != n.pc || d.slot != n.slot || d.iteration != n.iteration ||
+                d.lane != n.lane+width || !plain(id) || d.count != arity) break;
+            for (unsigned j = 0; j < arity; ++j) {
+                const auto& input = node(edge(d,j).value);
+                if (input.format != ops.at(id).sources[j].format ||
+                    (input.format != GXP_FMT_F32 && input.format != GXP_FMT_F16)) return width;
+            }
+        }
+        return width;
+    }
+
+    void plan() {
+        for (auto& b : body) {
+            for (size_t i = 0; i < b.phis.size();) {
+                auto id = b.phis[i];
+                const auto& n = node(id);
+                unsigned width = 1;
+                while (width < 4 && i+width < b.phis.size() && !regions[n.block].latch_count &&
+                       n.bank != GXP_BANK_PREDICATE && n.bank != GXP_BANK_INTERNAL) {
+                    const auto& d = node(b.phis[i+width]);
+                    unsigned scale = n.format == GXP_FMT_F16 ? 2 : 1;
+                    if (n.bank != d.bank || n.format != d.format ||
+                        n.number*scale + n.component + width != d.number*scale + d.component) break;
+                    ++width;
+                }
+                if (width > 1) group(b.phis,i,width);
+                else line(type(n)+" "+names[id]+";");
+                i += width;
+            }
+        }
+        // Finalize lane names before any uses, including backward CFG edges.
+        for (size_t i = 0; i < defs.size();) {
+            unsigned width = matrix(i);
+            if (!width) width = vector_width(i);
+            if (width > 1) group(defs,i,width);
+            i += std::max(1u,width);
+        }
+        loops();
+        for (size_t i = 0; i < defs.size();) {
+            auto id = defs[i];
+            const auto& n = node(id);
+            auto& b = body[n.block];
+            if (groups.contains(id)) {
+                b.statements.push_back(vectors[id]+" = "+vector_rhs(id)+";");
+                i += groups.at(id).size();
+                continue;
+            }
+            if (increments.contains(id)) { ++i; continue; }
+            string rhs = expression(n,ops.at(id));
+            if (n.operation == GXP_IR_TEST && n.kind == GXP_SSA_DEF && uses[id] == 1 &&
+                guards.contains(n.block) && edge(node(guards.at(n.block)),0).value == id) {
+                tests[n.block] = rhs;
+            } else {
+                line(type(n)+" "+names[id]+";");
+                b.statements.push_back(names[id]+" = "+rhs+";");
+            }
+            ++i;
+        }
+        for (auto [block,id] : guards) {
+            const auto& n = node(id);
+            if (tests.contains(block)) {
+                bool negated = n.condition >= GXP_PRED_NOT_P0;
+                body[block].condition = negated ? "!(" + tests.at(block) + ")" : tests.at(block);
+            } else body[block].condition = guard(n);
+        }
+    }
+
+    // Only lift a two-block pre-test loop when moving the condition and
+    // increment preserves every edge copy and the original test polarity.
+    std::map<uint32_t,string> loop_conditions;
+    std::set<uint32_t> increments;
+    void loops() {
+        std::map<uint32_t,unsigned> locals;
+        for (auto id : defs) ++locals[node(id).block];
+        for (auto [h,branch] : guards) {
+            const auto& r = regions[h];
+            const auto& b = blocks[h];
+            if (r.loop_size != 2 || r.latch_count != 1 || !r.conditional ||
+                r.loop_exit == none || locals[h] != 1) continue;
+            bool taken_exit = b.target == r.loop_exit;
+            auto latch = taken_exit ? h+1 : b.target;
+            if (regions[latch].loop != h || blocks[latch].target != h || blocks[latch].fallthrough ||
+                (!taken_exit && h+1 != r.loop_exit)) continue;
+            const auto& branch_node = node(branch);
+            auto test_id = edge(branch_node,0).value;
+            const auto& test = node(test_id);
+            if (test.block != h || test.kind != GXP_SSA_DEF || test.operation != GXP_IR_TEST ||
+                uses[test_id] != 1) continue;
+            string condition = expression(test,ops.at(test_id));
+            if (taken_exit != (branch_node.condition >= GXP_PRED_NOT_P0)) condition = "!("+condition+")";
+            loop_conditions[h] = condition;
+            if (body[h].phis.size() != 1) continue;
+            uint32_t id = body[h].phis[0];
+            const auto& phi = node(id);
+            if (phi.count != 2 || phi.format != GXP_FMT_F32 || test.count != 2 ||
+                (edge(test,0).value != id && edge(test,1).value != id)) continue;
+            unsigned back = edge(phi,0).predecessor == latch ? 0 : 1;
+            auto step = edge(phi,back).value;
+            auto seed = edge(phi,1-back).value;
+            const auto& update = node(step);
+            if (edge(phi,back).predecessor != latch || node(seed).format != GXP_FMT_F32 ||
+                update.block != latch || uses[step] != 1 || update.kind != GXP_SSA_DEF ||
+                update.operation != GXP_IR_ADD || update.count != 2 || update.format != GXP_FMT_F32) continue;
+            unsigned self = edge(update,0).value == id ? 0 : 1;
+            if (edge(update,self).value != id) continue;
+            auto delta = edge(update,1-self).value;
+            const auto& op = ops.at(step);
+            if (node(delta).format != GXP_FMT_F32 || (node(delta).kind != GXP_SSA_INPUT && !node(delta).known) ||
+                op.saturate || op.scale || op.sources[self].negate || op.sources[self].absolute ||
+                op.sources[1-self].absolute) continue;
+            string inc = op.sources[1-self].negate ? " -= " : " += ";
+            counters[h] = {names[id]+" = "+names[seed], names[id]+inc+names[delta]};
+            increments.insert(step);
+        }
+    }
+
+    void copies(uint32_t from, uint32_t to) {
+        if (counters.contains(to)) return;
+        const auto& phis = body[to].phis;
+        struct Copy { string dst, rhs, type; };
+        std::vector<Copy> assignments;
+        bool parallel = false;
+        for (size_t i = 0; i < phis.size();) {
+            auto id = phis[i];
+            auto width = groups.contains(id) ? groups.at(id).size() : 1;
+            std::vector<string> lanes;
+            for (size_t k = 0; k < width; ++k) {
+                const auto& n = node(phis[i+k]);
+                unsigned j = 0;
+                while (j < n.count && edge(n,j).predecessor != from) ++j;
+                const auto& src = node(edge(n,j).value);
+                require(type(src) == type(n), "invalid phi input");
+                parallel |= src.kind == GXP_SSA_PHI && src.block == to;
+                lanes.push_back(arg(n,j));
+            }
+            string dst = width == 1 ? names[id] : vectors.at(id);
+            string rhs = pack(lanes,type(node(id)));
+            if (dst != rhs) assignments.push_back({dst,rhs,type(node(id))+(width == 1 ? "" : to_string(width))});
+            i += width;
+        }
+        if (parallel) {
+            line("{");
+            ++depth;
+            for (auto& [dst,rhs,t] : assignments) {
+                auto saved = local(dst+"Copy");
+                line(t+" "+saved+" = "+rhs+";");
+                rhs = saved;
+            }
+        }
+        for (const auto& copy : assignments) line(copy.dst+" = "+copy.rhs+";");
+        if (parallel) { --depth; line("}"); }
+    }
+
+    void simple_loop(uint32_t h) {
+        auto exit = regions[h].loop_exit;
+        auto latch = blocks[h].target == exit ? h+1 : blocks[h].target;
+        body[h].emitted = body[latch].emitted = true;
+        if (counters.contains(h)) {
+            const auto& [init,step] = counters.at(h);
+            line("for ("+init+"; "+loop_conditions.at(h)+"; "+step+") {");
+        } else line("while ("+loop_conditions.at(h)+") {");
+        ++depth;
+        copies(h,latch);
+        for (const auto& statement : body[latch].statements) line(statement);
+        copies(latch,h);
         --depth;
         line("}");
+        copies(h,exit);
     }
 
     void finish(uint32_t block) {
@@ -280,15 +606,12 @@ struct Shader {
             [](const auto& r, uint32_t v) { return r.block < v; });
         for (const auto& b : iface.bindings) {
             if (b.kind != GXP_BIND_OUTPUT) continue;
-            string value = b.type ? "half" : "float";
-            if (b.components > 1) value += to_string(b.components);
-            value += "(";
+            std::vector<string> lanes;
             for (unsigned i = 0; i < b.components; ++i) {
                 require(it != roots.end() && it->block == block, "missing exit value");
-                if (i) value += ", ";
-                value += names[it++->value];
+                lanes.push_back(names[it++->value]);
             }
-            value += ");";
+            string value = pack(lanes,b.type ? "half" : "float") + ";";
             line(program.stage == GXP_STAGE_VERTEX ? "OUT." + varying_name(b) + " = " + value : "return " + value);
         }
     }
@@ -311,11 +634,14 @@ struct Shader {
             require(!b.emitted,"overlapping control regions");
             if (r.latch_count && i != loop) {
                 require(r.loop_parent == loop && r.loop_exit != none,"unsupported loop boundary");
-                line("while (true) {");
-                ++depth;
-                path(i,r.loop_exit,i);
-                --depth;
-                line("}");
+                if (loop_conditions.contains(i)) simple_loop(i);
+                else {
+                    line("while (true) {");
+                    ++depth;
+                    path(i,r.loop_exit,i);
+                    --depth;
+                    line("}");
+                }
                 i = r.loop_exit;
             } else {
                 require(r.loop == loop,"nonlocal loop transfer");
@@ -356,6 +682,7 @@ struct Shader {
         require(gxp_visit_ir(program.primary,GXP_PRIMARY,blocks.data(),blocks.size(),scratch.data(),
                             scratch.size(),packet,this) == GXP_SUCCESS, "cannot read typed IR");
         require(diagnostic.empty(),diagnostic);
+        plan();
         copies(none,0);
         path(0,none,none);
         for (size_t i = 0; i < body.size(); ++i)

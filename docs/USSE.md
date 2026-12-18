@@ -235,9 +235,22 @@ A branch with distinct successors uses its concrete immediate post-dominator as 
 
 For a natural loop, the header dominates its back-edge sources (latches). The analysis walks predecessors from all latches, stopping at the header, and records membership in the innermost loop. Follow `loop_parent` from the header for outer loops. The header records the block count, latch count and unique exit destination if present. Multiple destinations set `multiple_exits`. A DFS back edge to a non-dominating ancestor signals an irreducible cycle. Calls and predicated exits still use the static CFG approximations above.
 
+### SSA optimization
+
+Run `gxp_optimize_ssa(&graph, reads, read_count)` after `gxp_ssa_reads`. Supply the same outgoing read requests. The optimizer rewrites edges and requested IDs in place, retaining node indices. The caller may seed finite F32 literal inputs with `known` and `constant`. Rebuild C and C++ clients with the updated `GxpSsaNode` layout.
+
+- Follow the rewritten read IDs and emit nodes with `live` set. Known values are leaves even when their original operand edges remain in the buffer. The pass keeps side effects live, including branches and opaque operations. An empty read list requests only those effects and their dependencies.
+- The pass forwards unmodified same-format moves and packs, plus OR with an immediate zero. It revisits joins after forwarding and simplifies identical select arms, single-source phis and phis with bit-identical constants.
+- Scalar F32 moves, additions and multiplications can fold when all inputs are known. The pass checks that the double result round-trips through float and skips non-finite values and nonzero subnormal results. It leaves half conversions, modified operands and fused operations explicit.
+- The CLI runs this pass for structured source generation. `gxputils ssa` remains the original register graph. The separate linear expression pass still uses `gxp_simplify_values`.
+
 ### Structured source generation
 
-The [desktop formatter](../src/structured.cpp) uses the typed IR and SSA for supported control-flow gaps in the linear pass. It follows the taken branch on a true predicate and the fallthrough otherwise. Phi inputs become parallel assignments on the incoming edges. All right-hand sides are saved before any phi variable changes. Guarded writes use conditional expressions. Single-exit natural loops become `while (true)` with explicit `break` and `continue`. The generator emits the merge once and rejects overlapping regions.
+The [desktop formatter](../src/structured.cpp) uses the typed IR and SSA for supported control-flow gaps in the linear pass. It follows the taken branch on a true predicate and the fallthrough otherwise. Phi inputs become assignments on incoming edges. When assignments depend on each other the generator saves the right-hand sides first, preserving swaps. Guarded writes use conditional expressions.
+
+A two-block pre-test loop with one latch can become `while (condition)`. A single F32 loop value used by the test and advanced by a loop-invariant add or subtract can become a `for` loop. The value stays in scope after the loop. Other supported loop shapes retain `while (true)` with explicit transfers. The generator emits the merge once and rejects overlapping regions.
+
+The formatter groups compatible components of conversions, adds, multiplies, multiply-adds and non-loop phis. A sequence of three or four F32 dots becomes `mul(matrix, vector)` when all rows of one reflected square uniform are used in order with the same vector in the same block. Other dot products stay explicit. See [the conditional projection shader](../tests/shaders/mirror_v.cg) and [loop cases](../tests/shaders/README.md).
 
 This path accepts primary-only float and half shaders with resolved inputs, supported arithmetic, conversions and simple floating-point VTST predicates. It rejects unknown live values, unsupported side effects, unbounded regions with no static exit, irreducible cycles and distinct loop exit destinations. The formatter bounds instruction count, SSA storage and nesting depth. `values` still shows the linear analysis. `pseudocode` displays structured Cg on success and falls back to the partial listing on failure.
 

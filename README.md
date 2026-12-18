@@ -16,7 +16,12 @@ ctest --preset desktop
 
 The desktop preset separates build trees by host so Windows and WSL can share a checkout.
 
-[GitHub Actions](.github/workflows/build.yml) runs these commands on Windows, Linux and macOS for pushes and pull requests. The [public shader corpus](tests/shaders/) exercises vertex and fragment shaders without private assets. Tests generate GXP files in temporary or build directories. Run `ctest --preset desktop -R shader_corpus -V` for per-shader coverage. The optional `samples/` directory remains ignored.
+[GitHub Actions](.github/workflows/build.yml) runs these commands on Windows, Linux and macOS for pushes and pull requests. The [public shader corpus](tests/shaders/) exercises vertex and fragment shaders without private assets. Tests generate GXP files in temporary or build directories. Run `ctest --preset desktop -R shader_corpus -V` for per-shader coverage. The optional `samples/` directory remains ignored. For a single test, compile and inspect an original vertex shader from the project root after adding the desktop executable to your path.
+
+```sh
+gxputils compile tests/shaders/project_v.cg --stage vertex -o build/projection.gxp
+gxputils decompile build/projection.gxp --target cg
+```
 
 | Default generator | Executable |
 | --- | --- |
@@ -125,7 +130,7 @@ half4 main() : COLOR
 
 The CLI writes source to stdout and diagnostics to stderr. To save a shader from a POSIX shell, run `gxputils decompile shader.gxp --target cg > shader.cg`. In Windows PowerShell, use `gxputils decompile shader.gxp --target cg | Set-Content -Encoding ascii shader.cg`. Choose a new filename because shell redirection can truncate existing files even on failure.
 
-For [structured control flow](docs/USSE.md#structured-source-generation), the decompiler can emit `if/else`, conditional assignments and single-exit `while` loops. This path supports a primary stream with floating-point arithmetic and resolved predicate tests. Calls, secondary setup, texture operations and irreducible regions are outside this subset. Run `gxputils cfg shader.gxp` to inspect branch destinations, then `gxputils pseudocode shader.gxp` to see the reconstruction. A partial listing can still be useful when decompilation fails.
+For [structured control flow](docs/USSE.md#structured-source-generation), the decompiler can emit `if/else`, conditional assignments and single-exit `while` and `for` loops. [SSA optimization](docs/USSE.md#ssa-optimization) propagates copies, folds constants, simplifies joins and drops unused calculations. The formatter combines compatible lanes and recognizes square matrix products inside branches. The `ssa` listing keeps the original register definitions for debugging. This path supports a primary stream with floating-point arithmetic and resolved predicate tests. Calls, secondary setup, texture operations and irreducible regions are outside this subset. Run `gxputils cfg shader.gxp` to inspect branch destinations, then `gxputils pseudocode shader.gxp` to see the reconstruction. A partial listing can still be useful when decompilation fails.
 
 The experimental Cg backend supports straight-line vertex and fragment expressions, float and half values, uniform arrays, inferred matrices and ordinary non-dependent 2D texture samples. It generates stage interfaces and a `main` entry point. Review inferred widths, matrix layouts, sampler units and fallback attribute semantics before integrating the result. Native Vita compilation and rendering equivalence remain unverified.
 

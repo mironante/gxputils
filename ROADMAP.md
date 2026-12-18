@@ -52,6 +52,8 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [x] Build register SSA with live-in phi nodes, entry and loop edges, predicate definitions, guarded writes and a `gxputils ssa` listing.
 - [x] Compute dominators, post-dominators, branch merges, natural loop membership, nesting, latches and exits through `gxp_regions` and `cfg`.
 - [x] Use SSA for [structured branch and loop reconstruction](docs/USSE.md#structured-source-generation), including explicit shader output reads at exits, phi copies and guarded writes. Test Cg, GLSL and SPIR-V export.
+- [x] Optimize SSA with copy propagation, finite F32 constant folding, redundant phi and select elimination and output-driven liveness. Preserve side effects.
+- [x] Recover simple pre-test `while` loops and single induction variable `for` loops. Group vector lanes, swizzles and square matrix products inside structured regions.
 - [ ] Extend structured source generation to secondary setup, texture operations and loops with distinct exit destinations. Validate runtime behavior against reference shaders.
 - [ ] Emit SPIR-V directly from the typed IR.
 - [x] Export the supported straight-line subset through reconstructed Cg, SPIRV-Cross and glslang with SPIRV-Tools validation. See [GLSL and SPIR-V](docs/COMPILER.md#glsl-and-spir-v).

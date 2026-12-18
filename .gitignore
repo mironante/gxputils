@@ -1,4 +1,5 @@
 /samples/
+/tests/shaders/*.gxp
 /build*/
 /out/
 .vs/

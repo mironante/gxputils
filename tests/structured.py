@@ -51,10 +51,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check("ipdom=B3" in cfg and "if/else merge=B3" in cfg and "B3 [5..5] idom=B0" in cfg, cfg)
     cg = run("decompile", "--target", "cg")
     yes, no = cg.split("} else {")
-    check("if (gxpSSA" in yes and "return half4(" in no, cg)
-    check(re.findall(r"half\(testTint\.(.)\)", yes) == list("zwxy"), yes)
-    check(re.findall(r"half\(testTint\.(.)\)", no) == list("xyzw"), no)
-    check(yes.count("half gxpSSACopy") == no.count("half gxpSSACopy") == 4, cg)
+    check("if ((testTint.x + testTint.z) > 0.0)" in yes and "return " in no, cg)
+    check("half4(testTint.zwxy)" in yes and "half4(testTint)" in no, cg)
+    check("Copy" not in cg, cg)
     check(run("pseudocode") == cg, cg)
     exports()
 
@@ -62,17 +61,17 @@ with tempfile.TemporaryDirectory() as tmp:
     write(pack, test, branch | p0 | 4, swap, nop)
     check(" if merge=B2" in run("cfg"), run("cfg"))
     cg = run("decompile", "--target", "cg")
-    check("if (gxpSSA" in cg and "gxpSSACopy" in cg, cg)
+    check("if (" in cg and "half4(testTint.zwxy)" in cg and "half4(testTint)" in cg, cg)
 
     # Independent exits have no concrete post-dominator.
     write(test, branch | p0 | 3, pack | (1 << 50), swap)
     cg = run("decompile", "--target", "cg")
-    check(cg.count("return half4(") == 2 and "if (" in cg, cg)
+    check(cg.count("return ") == 2 and "if (" in cg, cg)
     exports()
 
     write(pack, test, swap | (5 << 56))
     cg = run("decompile", "--target", "cg")
-    check(cg.count(" ? ") == 4 and "= !gxpSSA" in cg, cg)
+    check(cg.count(" ? ") == 4 and "= !condition" in cg, cg)
 
     # Initialize r0..3, test r0.x, update it, branch back, then pack.
     mov = (7 << 59) | (5 << 40) | (4 << 35) | (15 << 24) | (3 << 30) | (4 << 6)
@@ -83,14 +82,33 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg = run("cfg")
     check("loop=B1 size=2 latches=1 exit=B3" in cfg, cfg)
     cg = run("decompile", "--target", "cg")
-    check("while (true)" in cg and "break;" in cg and "continue;" in cg and "gxpSSACopy" in cg, cg)
+    check("for (" in cg and " -= testTint.y" in cg and "testTint.z" in cg and "while (true)" not in cg, cg)
+    exports()
+
+    # Two parallel loop phis exchange x/y. Sequential assignments would
+    # overwrite the old x before it can reach y.
+    copy = (7 << 59) | (5 << 40)
+    save_x = copy | (1 << 24) | (2 << 18)
+    x_from_y = copy | (1 << 24) | (1 << 35)
+    y_from_saved = copy | (2 << 24) | (2 << 6)
+    write(mov, compare, branch | (5 << 56) | 7, save_x, x_from_y, y_from_saved, branch | 1, pack_temp)
+    cg = run("decompile", "--target", "cg")
+    check("while (" in cg and "while (true)" not in cg and cg.count("Copy") == 4, cg)
+    exports()
+
+    # A contiguous two-component add in only one arm of a diamond.
+    pair_add = ((1 << 59) | (4 << 44) | (3 << 39) | (3 << 30) | (3 << 28)
+                | (8 << 15) | (1 << 12) | (4 << 6) | 5)
+    write(mov, test, branch | p0 | 4, pair_add, pack_temp)
+    cg = run("decompile", "--target", "cg")
+    check("testTint.xy + testTint.zw" in cg, cg)
     exports()
 
     # Two nested loop headers.
     write(mov, compare, branch | (5 << 56) | 8, compare, branch | (5 << 56) | 7,
           sub, branch | 3, branch | 1, pack_temp)
     cg = run("decompile", "--target", "cg")
-    check(cg.count("while (true)") == 2, cg)
+    check(cg.count("while (") + cg.count("for (") == 2, cg)
 
     # Missing output, opaque operation, infinite loop, and two-entry cycle.
     for words in [(test, branch | p0 | 3, pack, nop), (test, 14 << 59, pack), (branch,),
@@ -98,6 +116,27 @@ with tempfile.TemporaryDirectory() as tmp:
         write(*words)
         result = subprocess.run([cli, "decompile", path, "--target", "cg"], capture_output=True)
         check(result.returncode == 1 and not result.stdout, result)
+
+    # Build a conditional matrix transform from the public projection shader.
+    # The two arms share a position output, forcing a vector phi at EMIT.
+    shaders = Path(__file__).parent / "shaders"
+    projection = path.with_name("project.gxp")
+    subprocess.check_call([cli, "compile", shaders / "project_v.cg", "--stage", "vertex", "-o", projection])
+    data = bytearray(projection.read_bytes())
+    count, offset = struct.unpack_from("<II", data, 0x3c)
+    phase, padding, load, dot, emit = struct.unpack_from("<5Q", data, 0x40 + offset)
+    check(count == 5 and dot >> 59 == 3, count)
+    test_coord = (test & ~((15 << 28) | (127 << 7) | 127)) | (2 << 30) | (2 << 28) | 1
+    passthrough = (mov & ~((3 << 30) | (63 << 6))) | (2 << 30) | (1 << 32)
+    words = [phase, test_coord, branch | p0 | 5, passthrough, branch | 8, padding, load, dot, emit]
+    struct.pack_into("<II", data, 0x3c, len(words), len(data) - 0x40)
+    data.extend(struct.pack(f"<{len(words)}Q", *words))
+    struct.pack_into("<I", data, 8, len(data))
+    path.write_bytes(data)
+    cg = run("decompile", "--target", "cg")
+    check("float4x4 projection" in cg and "mul(projection, coord)" in cg and "dot(" not in cg, cg)
+    check(" = coord;" in cg and "Copy" not in cg, cg)
+    exports()
 
     if len(sys.argv) > 2:
         # Use an original source as a second check on the synthetic encodings.
@@ -107,7 +146,7 @@ with tempfile.TemporaryDirectory() as tmp:
         cmd = [sdk, "-profile", "sce_fp_psp2", "-o", path, source]
         subprocess.check_call(cmd)
         cg = run("decompile", "--target", "cg")
-        check("while (true)" in cg and "energy.z" in cg and "energy.y" in cg, cg)
+        check("while (" in cg and "while (true)" not in cg and "energy.z" in cg and "energy.y" in cg, cg)
         exports()
         source.write_text(cg)
         path.unlink()

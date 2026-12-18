@@ -10,8 +10,8 @@ sdk = sys.argv[2] if len(sys.argv) > 2 else None
 folder = Path(__file__).parent / "shaders"
 portable = {"solid_f", "quad_v", "project_v", "offset_v", "texture_f", "tint_v",
             "scale_v", "bias_v", "flip_v", "sprite_v", "composite_f"}
-# These SDK programs currently use secondary predicates or raw register copies.
-inspect_only = {"step_f", "nested_f", "threshold_f", "countdown_f"}
+# These SDK programs currently use secondary predicates.
+inspect_only = {"step_f", "nested_f", "threshold_f"}
 
 
 def run(*args):
@@ -37,6 +37,15 @@ def check(shader, compiler, tmp):
     cg = run(cli, "decompile", binary, "--target", "cg")
     if " main(" not in cg or "return " not in cg:
         raise RuntimeError(cg)
+    if compiler and shader.stem == "mirror_v":
+        if "mul(transform, coord)" not in cg or "float4x4 transform" not in cg or "dot(" in cg:
+            raise RuntimeError(cg)
+    if compiler and shader.stem == "countdown_f":
+        if "for (" not in cg or " -= " not in cg or "while (true)" in cg:
+            raise RuntimeError(cg)
+    if compiler and shader.stem == "falloff_f":
+        if "while (" not in cg or "while (true)" in cg or "energy.w" not in cg:
+            raise RuntimeError(cg)
     if "void main" not in run(cli, "decompile", binary, "--target", "glsl"):
         raise RuntimeError("missing GLSL entry point")
     module = tmp / "result.spv"

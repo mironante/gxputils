@@ -398,6 +398,11 @@ typedef struct {
     /* Physical component: internal 0..3, whole word 0, halves 1..2, bytes 3..6.
      * lane is the logical destination lane, slot the packet operation. */
     uint8_t component, lane, iteration, slot;
+    /* After optimization, emit only live nodes and substitute known constants.
+     * IDs stay stable. Forwarded nodes point at the replacement via alias. */
+    uint8_t live, known;
+    float constant;
+    uint8_t copy, fold, literal[2]; /* Private scalar operand metadata. */
     uint32_t previous; /* Private construction link. */
 } GxpSsaNode;
 
@@ -426,6 +431,12 @@ typedef struct {
 GxpResult gxp_ssa_reads(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
                         GxpDependencyScratch *scratch, size_t capacity, GxpSsaGraph *graph,
                         GxpSsaRead *reads, size_t read_count);
+
+/* Optimize an unmodified graph built by gxp_ssa_reads and its read list.
+ * Callers may set known and constant for resolved finite F32 literal inputs.
+ * Redirects edges and read IDs in place. Effects are always live. The graph
+ * and the reads must be disjoint. No extra storage is required. */
+GxpResult gxp_optimize_ssa(GxpSsaGraph *graph, GxpSsaRead *reads, size_t read_count);
 
 /* Use the same blocks and scratch requirements as gxp_visit_ir. Provide
  * disjoint caller-owned arrays. On insufficient storage grow both and retry.

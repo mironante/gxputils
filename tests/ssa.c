@@ -35,7 +35,41 @@ static uint32_t arg(uint32_t id, unsigned i) {
     return id && i < nodes[id-1].count ? edges[nodes[id-1].first+i].value : 0;
 }
 
+static int optimization(void) {
+    /* r2.w = 1, r4.x = r2.w + r2.w, r6.x = r4.x * r4.x. */
+    const uint64_t one = F(7,59) | F(5,40) | F(15,35) | F(8,24) | F(1,18);
+    const uint64_t add = F(1,59) | F(3,44) | F(1,39) | F(2,22) | F(3,15) | F(1,12) | F(1,6) | 1;
+    const uint64_t mul = F(1,59) | F(1,39) | F(3,22) | F(2,6) | 2;
+    const uint64_t math[] = {one,add,mul,MOV(4,3,1),MOV(5,7,1)};
+    CHECK(build(math,5) == GXP_SUCCESS);
+    GxpSsaRead read = {0};
+    read.value = find(GXP_SSA_DEF,3,8);
+    CHECK(read.value && gxp_optimize_ssa(&g,&read,1) == GXP_SUCCESS);
+    CHECK(nodes[read.value-1].live && nodes[read.value-1].known && nodes[read.value-1].constant == 4);
+    for (size_t i = 0; i < g.node_count; ++i) CHECK(nodes[i].live == (i+1 == read.value));
+
+    /* Forwarding the copies must collapse this join, while retaining branches. */
+    const uint64_t join[] = {P0|BA|3,MOV(1,2,1),BA|4,MOV(1,2,1),MOV(3,1,1)};
+    CHECK(build(join,5) == GXP_SUCCESS);
+    read.value = find(GXP_SSA_DEF,4,6);
+    CHECK(read.value && gxp_optimize_ssa(&g,&read,1) == GXP_SUCCESS);
+    CHECK(nodes[read.value-1].kind == GXP_SSA_INPUT && nodes[read.value-1].number == 4);
+    for (size_t i = 0; i < g.node_count; ++i) {
+        if (nodes[i].kind == GXP_SSA_PHI) CHECK(!nodes[i].live);
+        if (nodes[i].kind == GXP_SSA_EFFECT) CHECK(nodes[i].live);
+    }
+    const uint64_t equal_constants[] = {P0|BA|3,one,BA|4,one,MOV(3,1,8)};
+    CHECK(build(equal_constants,5) == GXP_SUCCESS);
+    read.value = find(GXP_SSA_DEF,4,9);
+    CHECK(read.value && gxp_optimize_ssa(&g,&read,1) == GXP_SUCCESS);
+    CHECK(nodes[read.value-1].known && nodes[read.value-1].constant == 1);
+    read.value = 0;
+    CHECK(gxp_optimize_ssa(&g,&read,1) == GXP_INVALID_ARGUMENT);
+    return 0;
+}
+
 int main(void) {
+    CHECK(!optimization());
     /* Explicit exit reads create phis even without an instruction use. */
     uint64_t words[] = {P0 | BA | 3, MOV(1,3,1), BA | 4, MOV(1,4,1)};
     uint8_t program[40] = {0};
