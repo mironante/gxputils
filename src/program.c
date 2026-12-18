@@ -368,6 +368,7 @@ const char *gxp_result_string(GxpResult result) {
     case GXP_INVALID_NAME: return "invalid parameter name";
     case GXP_OUT_OF_RANGE: return "parameter index out of range";
     case GXP_INVALID_BINDINGS: return "invalid binding table or varying range";
+    case GXP_UNSUPPORTED_SOURCE: return "invalid or unsupported embedded Cg source";
     case GXP_OVERLAPPING_SECTIONS: return "overlapping GXP sections";
     case GXP_INSUFFICIENT_STORAGE: return "insufficient storage for reconstructed values";
     default: return "unknown GXP error";

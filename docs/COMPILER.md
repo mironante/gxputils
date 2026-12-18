@@ -2,6 +2,33 @@
 
 Use the [desktop preset](../README.md#compile-cg-to-gxp) for desktop Cg compilation. The C99 core has no new dependencies. The backend is a host build of open-shacccg with its glslang HLSL/Cg frontend, SPIRV-Tools optimization and validation, SPIRV-Cross reflection and Vita USSE/GXP writer enabled.
 
+## Embedded Cg compiler
+
+[`gxp_compile_cg`](../include/gxp.h) is a separate, allocation-free C99 compiler in [the core](../src/compile.c). It parses length-delimited source, resolves names, selects USSE operations and writes little-endian GXP metadata, parameter strings and instruction streams. It needs no filesystem, C++ runtime, desktop compiler libraries or Sony runtime module. The [cube](../examples/vita/cube/) calls it on Vita. The separate [reference app](../examples/vita/compiler/) still uses Sony’s compiler for comparisons.
+
+```c
+#include <gxp.h>
+
+GxpResult compile_position(void *buffer, size_t capacity, size_t *size) {
+    static const char source[] =
+        "uniform float4x4 projection;"
+        "float4 main(float4 point : POSITION) : POSITION {"
+        "    return mul(projection, point);"
+        "}";
+    size_t offset;
+    return gxp_compile_cg(GXP_STAGE_VERTEX, source, sizeof source - 1,
+                          buffer, capacity, size, &offset);
+}
+```
+
+Call with a null output and zero capacity to obtain the padded size with `GXP_INSUFFICIENT_STORAGE`. Supply distinct output storage, aligned for GXM on Vita, and keep it alive while parsed views or GXM use it. Input is limited to 1 MiB with identifiers up to 127 bytes. Pass the length excluding any trailing NUL. Unsupported syntax returns `GXP_UNSUPPORTED_SOURCE` and an optional byte offset. There is no fallback to packaged shader bytes.
+
+- Vertex programs pass through a float4 POSITION or apply `mul(matrix, position)` with a uniform float4x4. The two-field output form copies a float2 TEXCOORD0 after assigning position, as in [cube_v.cg](../examples/vita/cube/cube_v.cg).
+- Fragment programs return `tex2D(sampler, uv)` from TEXUNIT0 and TEXCOORD0, optionally multiplied by a float4 uniform and then optionally added to a second float4 uniform. Declare these uniforms in operand order. See [composite_f.cg](../tests/shaders/composite_f.cg).
+- The grammar follows these examples, including field order and a single `main` function. General expressions, control flow, includes, GLSL and SPIR-V require other tooling. The desktop CLI continues to use open-shacccg.
+
+[Embedded comparison tests](../tests/embedded.py) compare complete binaries for seven source variants with the desktop compiler. The cube capture tests the two runtime stages in Vita3K.
+
 ## Build
 
 Install Git, CMake 3.24 or newer, Python 3 and a C++20 toolchain. Use Visual Studio x64 on Windows or a native compiler on Linux or macOS. Windows and Linux in WSL were tested locally.

@@ -23,10 +23,19 @@ typedef enum {
     GXP_OUT_OF_RANGE,
     GXP_INVALID_BINDINGS,
     GXP_INSUFFICIENT_STORAGE,
-    GXP_OVERLAPPING_SECTIONS
+    GXP_OVERLAPPING_SECTIONS,
+    GXP_UNSUPPORTED_SOURCE
 } GxpResult;
 
 typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
+
+/* Compile the embedded Cg subset described in docs/COMPILER.md. No allocation.
+ * Source is length-delimited and borrowed only during this call. Use distinct
+ * source and output storage. On success or insufficient storage, *size receives
+ * the required padded byte count. Pass NULL and zero to query capacity.
+ * Optional error_offset receives a byte position for unsupported source. */
+GxpResult gxp_compile_cg(GxpStage stage, const char *source, size_t length,
+                         void *output, size_t capacity, size_t *size, size_t *error_offset);
 typedef enum {
     GXP_CATEGORY_ATTRIBUTE = 0,
     GXP_CATEGORY_UNIFORM = 1,
@@ -81,7 +90,7 @@ typedef enum {
     GXP_OP_STA, GXP_OP_STL, GXP_OP_STT, GXP_OP_ST, GXP_OP_PHAS,
     GXP_OP_EMIT, GXP_OP_LIMM, GXP_OP_SMLSI, GXP_OP_SMBO, GXP_OP_KILL,
     GXP_OP_DEPTHF, GXP_OP_PCOEFF, GXP_OP_PTOFF, GXP_OP_NOP, GXP_OP_RET,
-    GXP_OP_BR, GXP_OP_BA
+    GXP_OP_BR, GXP_OP_BA, GXP_OP_SMP_SPEC
 } GxpOpcode;
 
 typedef enum {
@@ -341,7 +350,7 @@ typedef enum {
     GXP_IR_AND, GXP_IR_OR, GXP_IR_XOR, GXP_IR_SHL, GXP_IR_SHR, GXP_IR_ASR,
     GXP_IR_ROL, GXP_IR_BRANCH, GXP_IR_CALL, GXP_IR_RETURN, GXP_IR_KILL,
     GXP_IR_PHASE, GXP_IR_EMIT, GXP_IR_REPEAT_CONTROL, GXP_IR_NOP,
-    GXP_IR_TEST, GXP_IR_TEST_MASK, GXP_IR_SAMPLE, GXP_IR_LOAD, GXP_IR_STORE
+    GXP_IR_TEST, GXP_IR_TEST_MASK, GXP_IR_SAMPLE, GXP_IR_LOAD, GXP_IR_STORE, GXP_IR_SAMPLE_SPEC
 } GxpIrKind;
 
 typedef struct {

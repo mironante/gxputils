@@ -21,7 +21,7 @@ if(GXP_BUILD_CLI OR GXP_BUILD_TESTS OR vita_apps)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
-add_library(gxp STATIC src/program.c src/usse.c src/flow.c src/regions.c src/dependencies.c src/ir.c src/ssa.c src/values.c)
+add_library(gxp STATIC src/compile.c src/program.c src/usse.c src/flow.c src/regions.c src/dependencies.c src/ir.c src/ssa.c src/values.c)
 add_library(gxp::core ALIAS gxp)
 include(GNUInstallDirs)
 target_include_directories(gxp PUBLIC
@@ -70,6 +70,9 @@ if(GXP_BUILD_TESTS)
     add_executable(gxp_c_tests tests/api.c)
     target_link_libraries(gxp_c_tests PRIVATE gxp::core)
     add_test(NAME c_api COMMAND gxp_c_tests)
+    add_executable(gxp_compile_tests tests/compile.c)
+    target_link_libraries(gxp_compile_tests PRIVATE gxp::core)
+    add_test(NAME embedded_cg COMMAND gxp_compile_tests)
     add_executable(gxp_usse_tests tests/usse.c)
     target_link_libraries(gxp_usse_tests PRIVATE gxp::core)
     add_test(NAME usse COMMAND gxp_usse_tests)
@@ -133,6 +136,8 @@ if(GXP_BUILD_TESTS)
                      "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare_cg.py" $<TARGET_FILE:gxputils>
                      --psp2cgc "${GXP_PSP2CGC}" --require-layout --require-backend-streams --require-sdk-streams)
         endif()
+        add_test(NAME embedded_compare COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME shader_corpus COMMAND Python3::Interpreter
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus.py" $<TARGET_FILE:gxputils> ${GXP_PSP2CGC})
         add_test(NAME inspect COMMAND Python3::Interpreter -B
