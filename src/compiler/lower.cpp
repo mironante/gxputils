@@ -239,8 +239,26 @@ struct Lowering : Graph {
 
     Lowering(bool frag, const std::vector<Id> &words) : fragment(frag), cross(words) {}
 
-    Semantic semantic(Id id) {
+    Id positionBlock = 0, positionType = 0;
+
+    Semantic semantic(Id id, bool input) {
         auto s = cross.get_decoration_string(id, DecorationUserSemantic);
+        if (s.empty()) {
+            require(cross.has_decoration(id, DecorationLocation), "missing interface location");
+            unsigned location = cross.get_decoration(id, DecorationLocation);
+            if (input && !fragment) {
+                if (!location) return {11, 0};
+                auto width = cross.get_type_from_variable(id).vecsize;
+                if (width == 3 && location == 2) return {9, 0};
+                if (width == 2 && location <= 10)
+                    return {14, uint8_t(location-1)};
+                require(location <= 2, "unsupported attribute location");
+                return {6, uint8_t(location-1)};
+            }
+            if (location < 2) return {6, uint8_t(location)};
+            require(location < 12, "unsupported varying location");
+            return {14, uint8_t(location-2)};
+        }
         uint8_t i = 0;
         if (!s.empty() && s.back() >= '0' && s.back() <= '9') {
             i = s.back() - '0';
@@ -274,8 +292,14 @@ struct Lowering : Graph {
     void resources() {
         auto res = cross.get_shader_resources();
         unsigned attr = 0;
+        // GLSL variables can appear in first-use order after optimization.
+        // Bind attributes by location so register order stays deterministic.
+        if (!fragment && !res.stage_inputs.empty())
+            std::stable_sort(res.stage_inputs.begin(), res.stage_inputs.end(), [&](const auto& a, const auto& b) {
+                return cross.get_decoration(a.id, DecorationLocation) < cross.get_decoration(b.id, DecorationLocation);
+            });
         for (const auto &r : res.stage_inputs) {
-            auto s = semantic(r.id);
+            auto s = semantic(r.id, true);
             const auto &t = shape(r.type_id);
             require(t.columns == 1 && inputs.emplace(s, r.id).second, "invalid stage input");
             Value v = input(t.vecsize);
@@ -294,11 +318,18 @@ struct Lowering : Graph {
             }
         }
         for (const auto &r : res.stage_outputs) {
-            require(shape(r.type_id).columns == 1 && outputs.emplace(semantic(r.id), r.id).second,
+            require(shape(r.type_id).columns == 1 && outputs.emplace(semantic(r.id, false), r.id).second,
                     "invalid stage output");
         }
+        for (const auto &b : res.builtin_outputs) {
+            if (b.builtin != BuiltInPosition || fragment) continue;
+            positionBlock = b.resource.id;
+            positionType = b.resource.base_type_id;
+            if (cross.has_decoration(positionBlock, DecorationBuiltIn))
+                outputs.emplace(Semantic{11, 0}, positionBlock);
+        }
         for (const auto &r : res.uniform_buffers) {
-            require(!block && cross.get_name(r.base_type_id) == "$Global", "expected default uniforms");
+            require(!block, "expected a single default uniform block");
             block = r.id;
             const auto &members = cross.get_type(r.base_type_id).member_types;
             unsigned base = 0;
@@ -308,6 +339,15 @@ struct Lowering : Graph {
                 if (base % 4 + t.vecsize > 4) base = (base + 3) & ~3u;
                 auto v = input(t.vecsize, t.columns);
                 assign(v, Bank::SecondaryAttribute, base);
+                // Keep SPIR-V values in logical column order while binding
+                // row-major GLSL blocks to consecutive GXM uniform rows.
+                if (cross.get_name(r.base_type_id) != "$Global" && t.columns > 1 &&
+                    cross.has_member_decoration(r.base_type_id, i, DecorationRowMajor)) {
+                    require(t.columns == t.vecsize, "non-square row-major uniform");
+                    for (unsigned c = 0; c < t.columns; ++c)
+                        for (unsigned j = 0; j < c; ++j)
+                            std::swap(v.lanes[c*t.vecsize+j], v.lanes[j*t.vecsize+c]);
+                }
                 uniforms.emplace(i, v);
                 params.push_back({name(cross.get_member_name(r.base_type_id, i)), 1, 0,
                                   uint8_t(t.vecsize), 14, 0, 0, t.columns, base});
@@ -358,6 +398,13 @@ struct Lowering : Graph {
                     ext == GLSLstd450Pow, "unsupported GLSL extended operation");
         const auto &b = values.at(w[4]);
         if (op == OpDot) return {sum(a.lanes, b.lanes)};
+        if (op == OpMatrixTimesVector && optimizeVertex && a.rows == 4 && a.columns() == 4) {
+            Value rows{4, {}};
+            for (unsigned r = 0; r < 4; ++r)
+                for (unsigned c = 0; c < 4; ++c) rows.lanes.push_back(a.at(c, r));
+            auto result = transform(OpVectorTimesMatrix, b, rows);
+            if (!result.empty()) return result;
+        }
         if (op == OpMatrixTimesMatrix || op == OpMatrixTimesVector || op == OpVectorTimesMatrix)
             return product(op, a, b);
         Id twice = 0;
@@ -393,6 +440,15 @@ struct Lowering : Graph {
             result = {make(Math::Literal, w[3])};
             break;
         case OpAccessChain: {
+            if (positionBlock && w[3] == positionBlock) {
+                require(n == 5, "expected whole gl_Position");
+                unsigned member = integers.at(w[4]);
+                require(member < cross.get_type(positionType).member_types.size() &&
+                        cross.has_member_decoration(positionType, member, DecorationBuiltIn) &&
+                        cross.get_member_decoration(positionType, member, DecorationBuiltIn) == BuiltInPosition &&
+                        outputs.emplace(Semantic{11, 0}, w[2]).second, "unsupported built-in output");
+                return;
+            }
             unsigned i = 4;
             auto v = w[3] == block ? uniforms.at(integers.at(w[i++])) : values.at(w[3]);
             for (; i < n; ++i) v = v.extract(integers.at(w[i]));
@@ -646,13 +702,23 @@ struct Lowering : Graph {
     }
 
     bool vertexCopies() {
-        if (roots.size() < 6 || roots.size() > 12 || roots.size() % 2) return false;
-        Slot xy = nodes[roots[0]].slot, varying = nodes[roots[4]].slot;
+        if (roots.size() < 4 || roots.size() > 12 || roots.size() % 2) return false;
+        Slot xy = nodes[roots[0]].slot, varying = roots.size() > 4 ? nodes[roots[4]].slot : xy;
         if (xy.bank != Bank::PrimaryAttribute || varying.bank != Bank::PrimaryAttribute ||
             xy.lane() || varying.lane()) return false;
         for (unsigned j = 0; j < roots.size(); ++j) {
             if (j == 2 || j == 3) continue;
             if (!consecutive(roots[j], j < 2 ? xy : varying, j < 2 ? j : j - 4)) return false;
+        }
+        if (roots.size() > 4 && consecutive(roots[2], xy, 2) && consecutive(roots[3], xy, 3) &&
+            consecutive(roots[4], xy, 4)) {
+            VmovSemantic move;
+            move.dst = {Bank::Output, 0};
+            move.src = xy.pair();
+            move.repeat_count = uint8_t(roots.size()/2 - 1);
+            move.dest_mask = 3;
+            emit(move);
+            return true;
         }
         using C = SwizzleChannel;
         auto zw = copyVector({Bank::Output, 1}, {Bank::Immediate, 0});
@@ -667,13 +733,16 @@ struct Lowering : Graph {
             default: return false;
             }
         }
-        VmovSemantic move;
-        move.dst = {Bank::Output, 2};
-        move.src = varying.pair();
-        move.repeat_count = uint8_t((roots.size() - 4) / 2 - 1);
+        if (roots.size() > 4) {
+            VmovSemantic move;
+            move.dst = {Bank::Output, 2};
+            move.src = varying.pair();
+            move.repeat_count = uint8_t((roots.size() - 4) / 2 - 1);
+            move.dest_mask = 3;
+            emit(move);
+        }
         auto position = copyVector({Bank::Output, 0}, xy.pair());
-        move.dest_mask = position.dest_mask = zw.dest_mask = 3;
-        emit(move);
+        position.dest_mask = zw.dest_mask = 3;
         emit(position);
         emit(zw);
         return true;

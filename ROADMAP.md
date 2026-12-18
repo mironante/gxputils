@@ -1,6 +1,8 @@
 # gxputils roadmap
 
-The portable library powers both the desktop CLI and future Vita applications. Each milestone needs reproducible tests. Version numbers are targets.
+The portable library powers the desktop CLI and Vita examples. Version numbers group related goals. Work on independent goals can overlap. Unchecked items remain open.
+
+The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they can be checked against reference compilers and the textured cube. Full control-flow translation still needs the unresolved USSE and binding work below. Emulator results and physical hardware checks are tracked separately.
 
 ## 0.1 — Foundation and inspection
 
@@ -26,7 +28,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Inventory all 32 major opcode values, including reserved groups, and exercise each in C tests.
 - [x] Add conditional moves, packing, tests, packed and integer arithmetic, texture, memory and control listings. Preserve unknown words.
 - [ ] Complete unresolved RLP, I8MAD2, PCOEFF and PTOFF operand layouts when supported by field descriptions or verified examples. Keep the [coverage table](docs/USSE.md) current.
-- [ ] Verify remaining partial and conflicting encodings before starting SPIR-V translation.
+- [ ] Verify remaining partial and conflicting encodings before translating those operations to SPIR-V.
 - [x] Measure instruction coverage for all four local samples using the listing summaries.
 
 ## 0.3 — SPIR-V and GLSL output
@@ -44,7 +46,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [ ] Resolve memory-only uniforms, packed varyings and texture-buffer layouts before assigning backend bindings.
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
 - [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.
-- [ ] Implement `decompile --target spirv`, validate with SPIRV-Tools and emit GLSL via SPIRV-Cross.
+- [x] Export the supported straight-line subset through reconstructed Cg, SPIRV-Cross and glslang with SPIRV-Tools validation. See [GLSL and SPIR-V](docs/COMPILER.md#glsl-and-spir-v).
 - [x] Compare reconstructed clear color, position expansion, texture lighting and matrix/specular expressions with the paired Cg sources.
 - [ ] Verify numerical equivalence of generated shaders against reference outputs, including precision and exceptional inputs.
 
@@ -69,7 +71,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Match both lighting vertex instruction streams for original and reconstructed Cg against psp2cgc and libshacccg. See [comparison results](docs/COMPILER.md#local-comparison-results).
 - [x] Check public cube, sprite and texture compositing shader round trips and match the SDK and runtime instruction streams.
 - [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
-- [ ] Add SPIR-V input and GLSL via glslang.
+- [x] Compile a Vulkan GLSL 450 subset via glslang and accept validated SPIR-V 1.0 modules for vertex and fragment stages.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
 
 ## Vita integration
@@ -85,7 +87,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Disable the 01.00 renderer after a reported physical Vita black screen requiring reboot. Build a CPU-only diagnostic with separate logging.
 - [ ] Confirm the 01.01 display, shader inspection and logging on hardware. Isolate the 01.00 failure before re-enabling GPU submission.
 - [ ] Verify the cyan triangle and eight pixel probes on a physical Vita after resolving the failure.
-- [ ] Compile the matching GLSL pair, toggle paths and compare rendered pixels on hardware.
+- [x] Package Cg and GLSL cube programs, select a pair at startup and compare two frames pixel for pixel in Vita3K OpenGL.
+- [ ] Compare the Cg and GLSL paths on physical hardware.
 - [x] Build a [runtime Cg compiler](examples/vita/compiler/) and compare libshacccg round trips in Vita3K with supplied programs and the desktop SDK.
 - [ ] Verify runtime Cg compilation on hardware, measure memory and compilation time and evaluate caching.
 - [ ] Add a separate runtime GLSL example with optional dependencies.
@@ -93,7 +96,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 ## 1.0 — Round trips and distribution
 
-- [ ] Add `compare`, batch conversion and GXP → SPIR-V/Cg → GXP regression tests. Distinguish byte equality from rendering equivalence.
+- [x] Compare bindings and raw instruction streams for GXP → Cg/GLSL/SPIR-V → GXP on six public shaders.
+- [ ] Add `compare` and batch conversion. Distinguish byte equality from rendering equivalence.
 - [ ] Package tested desktop binaries and library headers. Document supported shaders, attribution and limitations.
 - [ ] Explore USSE assembly input, HLSL and MSL after core conversions stabilize.
 

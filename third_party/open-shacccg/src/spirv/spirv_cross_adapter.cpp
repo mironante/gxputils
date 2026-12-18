@@ -292,7 +292,9 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
 
         if (stage == backend::TypedStage::Fragment) {
             for (const auto &input : reflected.stage_inputs) {
-                if (compiler.get_decoration_string(input.id, spv::DecorationUserSemantic) == "COLOR1") {
+                if (compiler.get_decoration_string(input.id, spv::DecorationUserSemantic) == "COLOR1" ||
+                    (!compiler.has_decoration(input.id, spv::DecorationUserSemantic) &&
+                     compiler.get_decoration(input.id, spv::DecorationLocation) == 1)) {
                     error = "COLOR1 needs semantic-aware lowering";
                     return false;
                 }
@@ -301,7 +303,12 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
 
         for (const auto &resource : reflected.stage_inputs) {
             if (!compiler.has_decoration(resource.id, spv::DecorationLocation)) continue;
-            const uint32_t location = compiler.get_decoration(resource.id, spv::DecorationLocation);
+            uint32_t location = compiler.get_decoration(resource.id, spv::DecorationLocation);
+            // The GLSL interface reserves locations 0 and 1 for COLOR0/1.
+            // Texture iterators use their own zero-based indices in GXP.
+            const bool texcoord = stage == backend::TypedStage::Fragment && location >= 2 &&
+                location < 12 && !compiler.has_decoration(resource.id, spv::DecorationUserSemantic);
+            if (texcoord) location -= 2;
             if (location > std::numeric_limits<uint16_t>::max()) { error = "stage input location is too large"; return false; }
             const auto type = typed_type(compiler.get_type(resource.type_id));
             if (type == backend::TypedType::Invalid) { error = "SPIRV-Cross stage input has unsupported type"; return false; }
@@ -311,6 +318,10 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
             if (value.kind() == backend::TypedValueKind::None) { error = "failed to create Typed IR input"; return false; }
             uint8_t semantic_index = 0;
             auto semantic = reflected_semantic(compiler, resource.id, resource.name, semantic_index);
+            if (texcoord) {
+                semantic = backend::TypedSemantic::TexCoord;
+                semantic_index = static_cast<uint8_t>(location);
+            }
             // Glslang's HLSL path used by the Cg compatibility frontend can
             // lower a return value declared `: POSITION` to Location 0 without
             // retaining UserSemantic/BuiltIn decorations. A Vita vertex must

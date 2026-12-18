@@ -2,7 +2,7 @@
 
 **Do not launch GXP Triangle 01.00.** A physical Vita showed a black screen that persisted after minimizing the app and required a reboot. The original log was empty. The failure point is unknown. The old renderer in `main.cpp` is excluded from the build.
 
-**GXP CPU Check 01.01** uses the same title ID to replace the affected build. It runs [diagnostic.cpp](diagnostic.cpp) without linking GXM. It checks the desktop-compiled GXP files using the C library and writes a CPU framebuffer. The matching GLSL sources document the same math for a future GLSL frontend.
+**GXP CPU Check 01.01** uses the same title ID to replace the affected build. It runs [diagnostic.cpp](diagnostic.cpp) without linking GXM. It checks the desktop-compiled GXP files using the C library and writes a CPU framebuffer. The desktop shader round-trip test also compiles the matching GLSL sources.
 
 | Stage | GLSL | Cg |
 | --- | --- | --- |

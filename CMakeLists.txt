@@ -84,6 +84,9 @@ if(GXP_BUILD_TESTS)
                 "inverse[(].*normalize[(].*reflect[(].*pow[(].*out.COLOR0.xyz = .*out.COLOR1.xyz = "
                 FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
             foreach(shader IN ITEMS clear_v clear_f vertexShader fragmentShader)
+                add_test(NAME local_glsl_${shader} COMMAND gxputils decompile
+                         "${samples_dir}/${shader}.gxp" --target glsl)
+                set_tests_properties(local_glsl_${shader} PROPERTIES PASS_REGULAR_EXPRESSION "#version 450.*void main")
                 add_test(NAME local_cg_${shader} COMMAND gxputils decompile
                          "${samples_dir}/${shader}.gxp" --target cg)
                 set_tests_properties(local_cg_${shader} PROPERTIES

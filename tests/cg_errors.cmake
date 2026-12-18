@@ -9,3 +9,6 @@ endfunction()
 check_failure(flow.gxp cg 1 "unresolved instruction at primary")
 check_failure(synthetic.gxp cg 1 "missing fragment color")
 check_failure(values.gxp invalid 2 "Usage")
+
+check_failure(flow.gxp glsl 1 "unresolved instruction at primary")
+check_failure(values.gxp spirv 2 "Usage")

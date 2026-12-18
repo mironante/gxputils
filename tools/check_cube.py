@@ -1,4 +1,4 @@
-"""Check two tightly packed RGBA8 captures from GXP Cube Capture in Vita3K."""
+"""Compare Cg and GLSL RGBA8 captures from GXP Cube Capture in Vita3K."""
 from pathlib import Path
 import argparse
 
@@ -22,8 +22,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Vita3K storage/ux0/data/gxputils")
     args = parser.parse_args()
-    first = read_frame(args.folder, "start")
-    last = read_frame(args.folder, "end")
+    first = read_frame(args.folder, "cg-start")
+    last = read_frame(args.folder, "cg-end")
+    for name, expected in (("start", first), ("end", last)):
+        actual = read_frame(args.folder, f"glsl-{name}")
+        if actual != expected:
+            index = next(i for i, (a, b) in enumerate(zip(expected, actual)) if a != b) // 4
+            raise ValueError(f"{name}: first Cg/GLSL mismatch at ({index % 960}, {index // 960})")
+    print("Cg and GLSL match at every pixel in both frames")
     for frame in (first, last):
         probe(frame, 30, 30, (16, 23, 44))
         probe(frame, 480, 195, (215, 152, 35))

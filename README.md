@@ -2,7 +2,7 @@
 
 Inspect PlayStation Vita GXP 1.4 and 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported straight-line shaders to Cg](#decompile-to-cg) and [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. GLSL and SPIR-V output and native GXM rendering are [planned](ROADMAP.md).
+**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported straight-line shaders to Cg](#decompile-to-cg) and [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. The CLI also [exports and imports GLSL and SPIR-V](#glsl-and-spir-v). The [Vita cube](examples/vita/cube/) renders shaders compiled from either Cg or GLSL.
 
 ## Build and test
 
@@ -124,6 +124,21 @@ An unresolved instruction, missing output or unsupported binding produces exit c
 
 With a local `psp2cgc` installation, [enable SDK round-trip tests](docs/COMPILER.md#optional-sdk-comparison) and run `ctest --preset desktop -R psp2cgc -V` to check both raw instruction streams independently of header metadata.
 
+## GLSL and SPIR-V
+
+Try the public textured cube from the repository root with the desktop executable on your PATH. Every output path must be new.
+
+```sh
+gxputils compile examples/vita/cube/cube.vert --stage vertex -o cube.gxp
+gxputils decompile cube.gxp --target glsl
+gxputils decompile cube.gxp --target spirv -o cube.spv
+gxputils compile cube.spv --stage vertex -o rebuilt.gxp
+gxputils compile examples/vita/cube/cube.frag --stage fragment -o color.gxp
+gxputils decompile color.gxp --target glsl -o rebuilt.frag
+```
+
+GLSL output uses Vulkan GLSL 450. Both export paths require complete straight-line Cg reconstruction and validate the resulting SPIR-V with SPIRV-Tools. Binary output requires `-o`. The compiler recognizes `.vert`, `.frag`, `.glsl` and `.spv` by extension. Other filenames follow the Cg path. See [interface conventions and limits](docs/COMPILER.md#glsl-and-spir-v).
+
 ## Compile Cg to GXP
 
 Every desktop CLI includes the [editable open-shacccg core](third_party/open-shacccg/). The [compiler tests](docs/COMPILER.md#local-comparison-results) compare both instruction streams with psp2cgc and libshacccg. All six tested shaders match. Other shaders may use different schedules or unsupported features. The C99 library and Vita builds remain independent of the desktop compiler dependencies.
@@ -181,7 +196,7 @@ cmake --build --preset vita
 
 This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to the configure command to package the [C++ inspector](examples/vita/inspect/) as a VPK.
 
-Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross before rendering. Use Vita3K with OpenGL first. Physical hardware remains unverified.
+Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross (Cg) or Circle (GLSL) before rendering. Use Vita3K with OpenGL first. Physical hardware remains unverified.
 
 Use `-DGXP_BUILD_VITA_COMPILER=ON` to build the [runtime Cg compiler](examples/vita/compiler/). It uses an installed `libshacccg.suprx` and writes GXP files without GPU submission. The optional Vita3K regression compares original and decompiled sources against each other, supplied GXP files and a local desktop SDK.
 

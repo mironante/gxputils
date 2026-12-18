@@ -5,7 +5,11 @@ if(NOT EXISTS "${GXP_HOST_CLI}")
 endif()
 
 function(compile_stage stage stem)
-    set(source "${CMAKE_CURRENT_SOURCE_DIR}/${stem}.cg")
+    if(ARGC GREATER 2)
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/${ARGV2}")
+    else()
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/${stem}.cg")
+    endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/${stem}.gxp")
     # The CLI refuses overwrites. Replace only validated build artifacts.
     add_custom_command(OUTPUT "${output}"

@@ -130,25 +130,29 @@ struct Shader {
     }
 };
 
-Shader vertex, fragment;
-GxpParameter position, uv, mvp, tint, sampler;
 alignas(64) unsigned char host[SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE];
 
-bool inspect() {
-    if (!vertex.load("app0:cube_v.gxp", GXP_STAGE_VERTEX) ||
-        !fragment.load("app0:cube_f.gxp", GXP_STAGE_FRAGMENT) ||
-        !vertex.find("position", GXP_CATEGORY_ATTRIBUTE, position) ||
-        !vertex.find("uv", GXP_CATEGORY_ATTRIBUTE, uv) ||
-        !vertex.find("mvp", GXP_CATEGORY_UNIFORM, mvp) ||
-        !fragment.find("tint", GXP_CATEGORY_UNIFORM, tint) ||
-        !fragment.find("surface", GXP_CATEGORY_SAMPLER, sampler)) return false;
-    if (position.components != 4 || uv.components < 2 || mvp.array_size != 4 ||
-        mvp.components != 4 || tint.components != 4 || sampler.resource_index >= 16 ||
-        position.resource_index > 124 || uv.resource_index > 126)
-        return check(-1, "Unexpected shader interface");
-    return true;
-}
+struct Programs {
+    Shader vertex, fragment;
+    GxpParameter position, uv, mvp, tint, sampler;
 
+    bool inspect(bool glsl) {
+        if (!vertex.load(glsl ? "app0:glsl_v.gxp" : "app0:cube_v.gxp", GXP_STAGE_VERTEX) ||
+            !fragment.load(glsl ? "app0:glsl_f.gxp" : "app0:cube_f.gxp", GXP_STAGE_FRAGMENT) ||
+            !vertex.find("position", GXP_CATEGORY_ATTRIBUTE, position) ||
+            !vertex.find("uv", GXP_CATEGORY_ATTRIBUTE, uv) ||
+            !vertex.find("mvp", GXP_CATEGORY_UNIFORM, mvp) ||
+            !fragment.find("tint", GXP_CATEGORY_UNIFORM, tint) ||
+            !fragment.find("surface", GXP_CATEGORY_SAMPLER, sampler)) return false;
+        if (position.components != 4 || uv.components < 2 || mvp.array_size != 4 ||
+            mvp.components != 4 || tint.components != 4 || sampler.resource_index >= 16 ||
+            position.resource_index > 124 || uv.resource_index > 126)
+            return check(-1, "Unexpected shader interface");
+        return true;
+    }
+};
+
+Programs cgPair, glslPair;
 std::atomic<int> displayError{};
 
 int display(void* base) {
@@ -183,6 +187,9 @@ struct Buffer {
 };
 
 struct Renderer {
+    Programs& shaders;
+    explicit Renderer(Programs& pair) : shaders(pair) {}
+
     Block vdm, vertexRing, fragmentRing, usseRing, pool, vertexCode, fragmentCode, geometry;
     SceGxmContext* context = nullptr;
     SceGxmRenderTarget* target = nullptr;
@@ -235,6 +242,7 @@ struct Renderer {
     }
 
     bool link() {
+        auto& [vertex, fragment, position, uv, mvp, tint, sampler] = shaders;
         if (!vertex.attach(patcher) || !fragment.attach(patcher)) return false;
         transform = sceGxmProgramFindParameterByName(vertex.program(), mvp.name);
         color = sceGxmProgramFindParameterByName(fragment.program(), tint.name);
@@ -285,7 +293,7 @@ struct Renderer {
         sceGxmSetVertexProgram(context, vp);
         sceGxmSetFragmentProgram(context, fp);
         TRY(sceGxmSetVertexStream(context, 0, geometry.base));
-        TRY(sceGxmSetFragmentTexture(context, sampler.resource_index, &texture));
+        TRY(sceGxmSetFragmentTexture(context, shaders.sampler.resource_index, &texture));
         constexpr float identity[] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         if (!quad(0, identity, 1)) return false;
         View view(angle);
@@ -325,7 +333,9 @@ struct Renderer {
             if (!frame || frame == 89) {
                 sceGxmDisplayQueueFinish();
                 sceGxmFinish(context);
-                const char* path = frame ? "ux0:data/gxputils/cube-end.rgba" : "ux0:data/gxputils/cube-start.rgba";
+                char path[80];
+                std::snprintf(path, sizeof path, "ux0:data/gxputils/cube-%s-%s.rgba",
+                              &shaders == &cgPair ? "cg" : "glsl", frame ? "end" : "start");
                 const int fd = sceIoOpen(path, SCE_O_CREAT | SCE_O_TRUNC | SCE_O_WRONLY, 0666);
                 TRY(fd);
                 Pixel row[width];
@@ -351,6 +361,8 @@ struct Renderer {
     }
 
     ~Renderer() {
+        auto& vertex = shaders.vertex;
+        auto& fragment = shaders.fragment;
         if (fp) sceGxmShaderPatcherReleaseFragmentProgram(patcher, fp);
         if (vp) sceGxmShaderPatcherReleaseVertexProgram(patcher, vp);
         if (fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher, fragment.id);
@@ -361,7 +373,7 @@ struct Renderer {
     }
 };
 
-bool render(void* menu) {
+bool render(void* menu, Programs* selected) {
     checkpoint("Initializing GXM");
     SceGxmInitializeParams init{};
     init.displayQueueMaxPendingCount = 1;
@@ -375,9 +387,12 @@ bool render(void* menu) {
     init.displayQueueCallbackDataSize = sizeof(void*);
     init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
     TRY(sceGxmInitialize(&init));
-    bool result;
-    {
-        Renderer renderer;
+    bool result = true;
+    for (Programs* pair : {&cgPair, &glslPair}) {
+        if (selected && selected != pair) continue;
+        if (!result) break;
+        checkpoint(pair == &cgPair ? "Rendering Cg" : "Rendering GLSL");
+        Renderer renderer(*pair);
         result = renderer.run();
         sceGxmDisplayQueueFinish();
         if (renderer.context) sceGxmFinish(renderer.context);
@@ -417,27 +432,34 @@ int main() {
     Block menu;
     if (!menu.allocate(pitch*height*sizeof(Pixel), true)) return 1;
     auto* pixels = static_cast<Pixel*>(menu.base);
-    const bool ok = inspect() && logOk;
+    const bool ok = cgPair.inspect(false) && glslPair.inspect(true) && logOk;
     std::fill_n(pixels, pitch*height, 0xff301710u);
     text(pixels, 72, "GXP CUBE", 0xffcbe833);
     text(pixels, 172, ok ? "CPU PASS" : "CPU FAIL", ok ? 0xffffffff : 0xff6060ff);
-    if (ok) text(pixels, 312, "X   TEST GXP", 0xffffffff);
-    text(pixels, 412, "START   EXIT", 0xffffffff);
+    if (ok) {
+        text(pixels, 262, "X   CG", 0xffffffff);
+        text(pixels, 342, "O   GLSL", 0xffffffff);
+    }
+    text(pixels, 432, "START   EXIT", 0xffffffff);
     if (!check(display(pixels), "menu")) return 1;
     menu.id = -1; // OS reclaims the active scanout buffer on process exit.
+    Programs* selected = nullptr;
 #ifndef GXP_CUBE_CAPTURE
-    checkpoint(ok ? "CPU pass, waiting for X or START" : "CPU fail, waiting for START");
+    checkpoint(ok ? "CPU pass, waiting for X, O or START" : "CPU fail, waiting for START");
     bool released = false;
     for (;;) {
         sceDisplayWaitVblankStart();
         SceCtrlData pad{};
         if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) continue;
         if (pad.buttons & SCE_CTRL_START) return ok ? 0 : 1;
-        if (!(pad.buttons & SCE_CTRL_CROSS)) released = true;
-        else if (ok && released) break;
+        if (!(pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) released = true;
+        else if (ok && released) {
+            selected = (pad.buttons & SCE_CTRL_CIRCLE) ? &glslPair : &cgPair;
+            break;
+        }
     }
 #endif
-    if (!ok || !render(pixels)) {
+    if (!ok || !render(pixels, selected)) {
         checkpoint("Cube failed");
         return 1;
     }

@@ -1,4 +1,4 @@
-# Experimental Cg compiler
+# Experimental shader compiler
 
 Use the [desktop preset](../README.md#compile-cg-to-gxp) for desktop Cg compilation. The C99 core has no new dependencies. The backend is a host build of open-shacccg with its glslang HLSL/Cg frontend, SPIRV-Tools optimization and validation, SPIRV-Cross reflection and Vita USSE/GXP writer enabled.
 
@@ -21,6 +21,20 @@ Checkouts reside in `build/upstream` and can be shared between Windows and WSL. 
 | Windows, Visual Studio | `build/Windows/Release/gxputils.exe` |
 | Windows, Ninja | `build/Windows/gxputils.exe` |
 | Linux, Ninja or Make | `build/Linux/gxputils` |
+
+## GLSL and SPIR-V
+
+The desktop exporter feeds fully reconstructed Cg into the bundled frontend, optimizes its intermediate SPIR-V and uses SPIRV-Cross to emit Vulkan GLSL 450. It maps the position output to `gl_Position` and assigns matching locations across stages. glslang compiles that source again so the binary export has the same interface as the printed GLSL. SPIRV-Tools validates the final module against Vulkan 1.0 before either format is written. Unresolved instructions, missing outputs and unsupported interfaces stop export.
+
+Use a single `main` entry point with explicit locations and descriptor bindings. The [cube shaders](../examples/vita/cube/) illustrate the supported interface.
+
+- Varying locations 0 and 1 carry COLOR0 and COLOR1. Locations 2 through 11 carry TEXCOORD0 through TEXCOORD9. Fragment output uses location 0.
+- The extended vertex path binds attributes in location order. It treats location 0 as position, subsequent two-component attributes as texture coordinates, a three-component attribute at location 2 as normal and remaining locations 1 and 2 as colors. Review reflection with `bindings` when adapting other layouts.
+- Export uses set 0, bindings 16 and 17 for the vertex and fragment uniform blocks respectively. Texture units occupy bindings 0 through 15. GXM packs uniforms separately. Use reflected parameter indices instead of copying a Vulkan block into a GXM buffer.
+- The cube uploads four matrix rows. Its handwritten GLSL uses a row-major matrix times a column vector. The exported GLSL uses a row vector times a column-major transpose, preserving the dot products.
+- Inputs must fit the GXP compiler's supported operations and resource profiles. A valid Vulkan module can still fail GXP compilation. Exact original source names, half precision behavior and general control flow remain outside the guarantee.
+
+`shader_roundtrip` compares the six public shaders through all three formats and also builds the handwritten GLSL pairs. It checks reflected parameters, descriptors and raw instructions. Local GLSL export tests additionally check the four available private inputs. On reimport, the clear vertex acquired a position semantic and the lighting vertex had flattened attribute names and a different schedule. Their rendering equivalence is unverified.
 
 ## Try a round trip
 
@@ -68,7 +82,7 @@ python tools/compare_cg.py $cli --psp2cgc $env:PSP2CGC --vertex path/to/vertex.c
 python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC --require-sdk-streams path/to/program.gxp
 ```
 
-With no source arguments, `compare_cg.py` uses the triangle, textured cube, sprite vertex and texture compositing fragment shaders. The SDK-free `shader_roundtrip` test compiles these six sources, decompiles the results and checks that recompilation preserves parameters, layouts and raw instruction streams. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. Add `--require-backend-streams` to compare gxputils output with psp2cgc in `compare_cg.py`, the supplied GXP in `check_cg.py`, or libshacccg in `check_shacccg.py`. Both pair checkers test the original and reconstructed sources. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
+With no source arguments, `compare_cg.py` uses the triangle, textured cube, sprite vertex and texture compositing fragment shaders. The SDK-free `shader_roundtrip` test covers these six sources. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. Add `--require-backend-streams` to compare gxputils output with psp2cgc in `compare_cg.py`, the supplied GXP in `check_cg.py`, or libshacccg in `check_shacccg.py`. Both pair checkers test the original and reconstructed sources. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
 
 ## Runtime compiler comparison
 

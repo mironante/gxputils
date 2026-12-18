@@ -1,10 +1,12 @@
 include(../CompileStage.cmake)
 compile_stage(vertex cube_v)
 compile_stage(fragment cube_f)
+compile_stage(vertex glsl_v cube.vert)
+compile_stage(fragment glsl_f cube.frag)
 add_executable(gxp_cube main.cpp)
 target_link_libraries(gxp_cube PRIVATE gxp::core SceDisplay_stub SceCtrl_stub
     SceSysmem_stub SceIofilemgr_stub SceGxm_stub m)
-option(GXP_CUBE_CAPTURE "Vita3K only: automatically render and dump two frames" OFF)
+option(GXP_CUBE_CAPTURE "Vita3K only: automatically render and compare two frames per language" OFF)
 if(GXP_CUBE_CAPTURE)
     target_compile_definitions(gxp_cube PRIVATE GXP_CUBE_CAPTURE)
     set(cube_id GXPC00003)
@@ -14,7 +16,9 @@ else()
     set(cube_name "GXP Cube")
 endif()
 vita_create_self(cube.self gxp_cube)
-vita_create_vpk(gxp-cube.vpk ${cube_id} cube.self NAME "${cube_name}" VERSION "01.00"
+vita_create_vpk(gxp-cube.vpk ${cube_id} cube.self NAME "${cube_name}" VERSION "01.01"
+    FILE "${CMAKE_CURRENT_BINARY_DIR}/glsl_v.gxp" glsl_v.gxp
+    FILE "${CMAKE_CURRENT_BINARY_DIR}/glsl_f.gxp" glsl_f.gxp
     FILE "${CMAKE_CURRENT_BINARY_DIR}/cube_v.gxp" cube_v.gxp
     FILE "${CMAKE_CURRENT_BINARY_DIR}/cube_f.gxp" cube_f.gxp)
 add_dependencies(gxp-cube.vpk-vpk cube.self-self)

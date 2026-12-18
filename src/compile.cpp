@@ -1,4 +1,5 @@
 #include "compile.hpp"
+#include "compiler/translate.hpp"
 #include <openshacccg/compiler.h>
 #include <cstdio>
 #include <iostream>
@@ -16,11 +17,33 @@ bool check_binary(const VscCompileResult& result, GxpStage stage) {
     if (status != GXP_SUCCESS) std::cerr << gxp_result_string(status) << '\n';
     return status == GXP_SUCCESS;
 }
+bool write_new(const char* output, const void* bytes, size_t size) {
+    auto* file = std::fopen(output, "wbx");
+    if (!file) {
+        std::cerr << output << ": cannot create new output file (existing files are preserved)\n";
+        return false;
+    }
+    auto written = std::fwrite(bytes, 1, size, file);
+    if (std::fclose(file) != 0 || written != size) {
+        std::remove(output);
+        std::cerr << output << ": write failed\n";
+        return false;
+    }
+    return true;
+}
 } // namespace
 
-bool compile_cg(std::string_view source, const char* input, GxpStage stage, const char* output) {
-    if (source.empty() || source.find('\0') != std::string_view::npos) {
-        std::cerr << "Expected nonempty Cg text without embedded NUL bytes\n";
+bool compile_shader(std::string_view source, const char* input, GxpStage stage, const char* output) try {
+    std::string_view path = input;
+    bool binary = path.ends_with(".spv");
+    bool glsl = path.ends_with(".glsl") || path.ends_with(".vert") || path.ends_with(".frag");
+    if ((path.ends_with(".vert") && stage != GXP_STAGE_VERTEX) ||
+        (path.ends_with(".frag") && stage != GXP_STAGE_FRAGMENT)) {
+        std::cerr << "GLSL file extension disagrees with --stage\n";
+        return false;
+    }
+    if (!binary && (source.empty() || source.find('\0') != std::string_view::npos)) {
+        std::cerr << "Expected nonempty shader text without embedded NUL bytes\n";
         return false;
     }
     VscCompileRequest request{};
@@ -34,7 +57,21 @@ bool compile_cg(std::string_view source, const char* input, GxpStage stage, cons
     request.fast_int = 1;
     Compilation compilation;
     auto& result = compilation.result;
-    int rc = vsc_compile(&request, &result);
+    int rc;
+    if (glsl || binary) {
+        bool fragment = stage == GXP_STAGE_FRAGMENT;
+        auto words = binary ? gxpu::read_module(source, fragment) : gxpu::glsl_module(source, fragment);
+        VscSpirvRequest module{};
+        module.words = words.data();
+        module.word_count = words.size();
+        module.entrypoint = request.entrypoint;
+        module.stage = request.stage;
+        module.optimization_level = 3;
+        module.fast_math = module.fast_int = 1;
+        rc = vsc_compile_spirv(&module, &result);
+    } else {
+        rc = vsc_compile(&request, &result);
+    }
     for (size_t i = 0; i < result.diagnostic_count; ++i) {
         const auto& d = result.diagnostics[i];
         std::cerr << input << ":" << d.line << ":" << d.column << " [open-shacccg 0x"
@@ -48,17 +85,33 @@ bool compile_cg(std::string_view source, const char* input, GxpStage stage, cons
         std::cerr << "Invalid compiler output\n";
         return false;
     }
-    auto* file = std::fopen(output, "wbx");
-    if (!file) {
-        std::cerr << output << ": cannot create new output file (existing files are preserved)\n";
-        return false;
-    }
-    auto written = std::fwrite(result.gxp_data, 1, result.gxp_size, file);
-    if (std::fclose(file) != 0 || written != result.gxp_size) {
-        std::remove(output);
-        std::cerr << output << ": write failed\n";
-        return false;
-    }
+    if (!write_new(output, result.gxp_data, result.gxp_size)) return false;
     std::cout << "Wrote " << result.gxp_size << " bytes via " << vsc_version_string() << "\n";
     return true;
+} catch (const std::exception& e) {
+    std::cerr << input << ": " << e.what() << '\n';
+    return false;
+}
+
+bool export_shader(const std::string& cg, GxpStage stage, std::string_view target, const char* output) try {
+    std::string source;
+    if (target == "cg") source = cg;
+    else {
+        bool fragment = stage == GXP_STAGE_FRAGMENT;
+        source = gxpu::export_glsl(cg, fragment);
+        auto words = gxpu::glsl_module(source, fragment);
+        if (target == "spirv") {
+            std::vector<uint8_t> bytes;
+            bytes.reserve(4 * words.size());
+            for (auto word : words)
+                for (unsigned i = 0; i < 4; ++i) bytes.push_back(uint8_t(word >> (8*i)));
+            return write_new(output, bytes.data(), bytes.size());
+        }
+    }
+    if (output) return write_new(output, source.data(), source.size());
+    std::cout << source;
+    return std::cout.good();
+} catch (const std::exception& e) {
+    std::cerr << "Cannot export " << target << ": " << e.what() << '\n';
+    return false;
 }

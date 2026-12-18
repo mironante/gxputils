@@ -11,8 +11,9 @@
 
 namespace {
 constexpr auto usage = "Usage: gxputils info|validate|bindings|values|pseudocode|disasm|cfg FILE.gxp\n"
-                       "       gxputils decompile FILE.gxp --target cg\n"
-                       "       gxputils compile FILE.cg --stage vertex|fragment -o NEW.gxp\n"
+                       "       gxputils decompile FILE.gxp --target cg|glsl [-o NEW]\n"
+                       "       gxputils decompile FILE.gxp --target spirv -o NEW.spv\n"
+                       "       gxputils compile FILE.cg|.vert|.frag|.glsl|.spv --stage vertex|fragment -o NEW.gxp\n"
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
@@ -138,7 +139,8 @@ bool bindings(const GxpProgram& program) {
     return gxp_visit_bindings(&program, print_binding, &refs) == GXP_SUCCESS;
 }
 
-bool values(const GxpProgram& program, std::string_view command) {
+bool values(const GxpProgram& program, std::string_view command,
+            std::string_view target, const char* output) {
     std::size_t count = 0;
     if (gxp_reconstruct(&program, nullptr, 0, &count) != GXP_SUCCESS ||
         count > 128 * 1024 * 1024 / sizeof(GxpValue)) {
@@ -155,11 +157,10 @@ bool values(const GxpProgram& program, std::string_view command) {
     if (command == "decompile") {
         std::string source, error;
         if (!decompile_cg(program, nodes, resources, source, error)) {
-            std::cerr << "Cannot decompile to Cg: " << error << '\n';
+            std::cerr << "Cannot decompile to " << target << ": " << error << '\n';
             return false;
         }
-        std::cout << source;
-        return std::cout.good();
+        return export_shader(source, program.stage, target, output);
     }
 
     // Follow output roots backwards without recursively duplicating expressions.
@@ -347,14 +348,17 @@ int main(int argc, char** argv) {
     }
     const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
-    const bool cg = argc == 5 && command == "decompile" && std::string_view(argv[3]) == "--target" &&
-                    std::string_view(argv[4]) == "cg";
+    const std::string_view target = argc >= 5 ? argv[4] : "";
+    const bool decompile = command == "decompile" &&
+        (argc == 5 || (argc == 7 && std::string_view(argv[5]) == "-o")) &&
+        std::string_view(argv[3]) == "--target" &&
+        (target == "cg" || target == "glsl" || (target == "spirv" && argc == 7));
     const bool compile = command == "compile" && argc == 7 && std::string_view(argv[3]) == "--stage" &&
         (std::string_view(argv[4]) == "vertex" || std::string_view(argv[4]) == "fragment") &&
         std::string_view(argv[5]) == "-o";
-    if ((argc != 3 && !expand && !deps && !cg && !compile) ||
+    if ((argc != 3 && !expand && !deps && !decompile && !compile) ||
         (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
-         command != "bindings" && command != "values" && command != "pseudocode" && !cg && !compile)) {
+         command != "bindings" && command != "values" && command != "pseudocode" && !decompile && !compile)) {
         std::cerr << usage;
         return 2;
     }
@@ -372,7 +376,7 @@ int main(int argc, char** argv) {
     if (compile) {
         auto stage = std::string_view(argv[4]) == "vertex" ? GXP_STAGE_VERTEX : GXP_STAGE_FRAGMENT;
         auto source = data.empty() ? "" : reinterpret_cast<const char*>(data.data());
-        return compile_cg({source, data.size()}, argv[2], stage, argv[6]) ? 0 : 1;
+        return compile_shader({source, data.size()}, argv[2], stage, argv[6]) ? 0 : 1;
     }
     GxpProgram program;
     if (auto error = gxp_parse(&program, data.data(), data.size()); error != GXP_SUCCESS) {
@@ -381,8 +385,8 @@ int main(int argc, char** argv) {
     }
     if (command == "info") info(program);
     else if (command == "bindings") return bindings(program) ? 0 : 1;
-    else if (command == "values" || command == "pseudocode" || cg)
-        return values(program, command) ? 0 : 1;
+    else if (command == "values" || command == "pseudocode" || decompile)
+        return values(program, command, target, argc == 7 ? argv[6] : nullptr) ? 0 : 1;
     else if (command == "cfg") {
         if (!cfg(program.primary, GXP_PRIMARY, deps) || !cfg(program.secondary, GXP_SECONDARY, deps)) return 1;
     }
