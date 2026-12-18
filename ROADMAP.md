@@ -55,7 +55,9 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [x] Optimize SSA with copy propagation, finite F32 constant folding, redundant phi and select elimination and output-driven liveness. Preserve side effects.
 - [x] Recover simple pre-test `while` loops and single induction variable `for` loops. Group vector lanes, swizzles and square matrix products inside structured regions.
 - [x] Link primary SSA reads to straight-line secondary exits and reconstruct scalar VTSTMSK decisions consumed by VMOVCU8.
-- [ ] Extend structured source generation to texture operations and loops with distinct exit destinations. Validate runtime behavior against reference shaders.
+- [x] Reconstruct secondary control flow with live-outs at each terminal block.
+- [x] Emit descriptor texture queries, supported dependent 2D reads and disjoint exit paths of top-level natural loops.
+- [ ] Handle nested multi-exit loops, overlapping exit paths, other SMP modes and verify structured output on hardware.
 - [ ] Emit SPIR-V directly from the typed IR.
 - [x] Export the supported straight-line subset through reconstructed Cg, SPIRV-Cross and glslang with SPIRV-Tools validation. See [GLSL and SPIR-V](docs/COMPILER.md#glsl-and-spir-v).
 - [x] Compare reconstructed clear color, position expansion, texture lighting and matrix/specular expressions with the paired Cg sources.
@@ -94,7 +96,9 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
 - [x] Render the [textured cube](examples/vita/cube/) with reflected bindings and validate both display buffers in Vita3K OpenGL.
 - [x] Confirm packaged cube rendering on a physical Vita (user report).
-- [x] Compile cube Cg at runtime with libshacccg and compare both frames with packaged Cg and GLSL in Vita3K OpenGL.
+- [x] Compile the cube at runtime with the embedded C99 compiler and compare all six frames in Vita3K OpenGL without libshacccg.
+- [x] Compare seven embedded Cg variants byte for byte with desktop open-shacccg.
+- [ ] Extend embedded Cg beyond the supported position, UV and texture color expressions.
 - [ ] Verify the LIVE CG option and controls on a physical Vita.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.

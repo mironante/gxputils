@@ -130,7 +130,7 @@ half4 main() : COLOR
 
 The CLI writes source to stdout and diagnostics to stderr. To save a shader from a POSIX shell, run `gxputils decompile shader.gxp --target cg > shader.cg`. In Windows PowerShell, use `gxputils decompile shader.gxp --target cg | Set-Content -Encoding ascii shader.cg`. Choose a new filename because shell redirection can truncate existing files even on failure.
 
-For [structured control flow](docs/USSE.md#structured-source-generation), the decompiler can emit `if/else`, conditional assignments and single-exit `while` and `for` loops. [SSA optimization](docs/USSE.md#ssa-optimization) propagates copies, folds constants, simplifies joins and drops unused calculations. The formatter combines compatible lanes and recognizes square matrix products inside branches. The `ssa` listing keeps the original register definitions for debugging. This path supports floating-point arithmetic, straight-line secondary setup, scalar mask tests and conditional moves. Calls, secondary control flow, texture operations and irreducible regions are outside this subset. Run `gxputils cfg shader.gxp` to inspect branch destinations, then `gxputils pseudocode shader.gxp` to see the reconstruction. A partial listing can still be useful when decompilation fails.
+For [structured control flow](docs/USSE.md#structured-source-generation), the decompiler can emit `if/else`, conditional assignments, `while` and `for` loops, and separate loop exit paths. [SSA optimization](docs/USSE.md#ssa-optimization) propagates copies, folds constants, simplifies joins and drops unused calculations. The formatter combines compatible lanes and recognizes square matrix products inside branches. The `ssa` listing keeps the original register definitions for debugging. This path supports floating-point arithmetic, secondary branches and loops, scalar mask tests, conditional moves and selected 2D texture reads. Calls, nested multi-exit loops and irreducible regions remain outside this subset. Run `gxputils cfg shader.gxp` to inspect branch destinations, then `gxputils pseudocode shader.gxp` to see the reconstruction. A partial listing can still be useful when decompilation fails.
 
 The experimental Cg backend supports straight-line vertex and fragment expressions, float and half values, uniform arrays, inferred matrices and ordinary non-dependent 2D texture samples. It generates stage interfaces and a `main` entry point. Review inferred widths, matrix layouts, sampler units and fallback attribute semantics before integrating the result. The [cube example](examples/vita/cube/) exercises runtime Cg compilation in Vita3K. Rendering equivalence across the full shader corpus remains unverified.
 
@@ -154,6 +154,8 @@ gxputils decompile color.gxp --target glsl -o rebuilt.frag
 GLSL output uses Vulkan GLSL 450. Both export paths require complete linear or structured Cg reconstruction and validate the resulting SPIR-V with SPIRV-Tools. Binary output requires `-o`. The compiler recognizes `.vert`, `.frag`, `.glsl` and `.spv` by extension. Other filenames follow the Cg path. See [interface conventions and limits](docs/COMPILER.md#glsl-and-spir-v).
 
 ## Compile Cg to GXP
+
+Use [`gxp_compile_cg`](docs/COMPILER.md#embedded-cg-compiler) from C or C++ for a small allocation-free subset covering transforms and textured color arithmetic. It ships in `gxp::core` and runs on Vita.
 
 Every desktop CLI includes the [editable open-shacccg core](third_party/open-shacccg/). The [compiler tests](docs/COMPILER.md#local-comparison-results) compare both instruction streams with psp2cgc and libshacccg. All six tested shaders match. Other shaders may use different schedules or unsupported features. The C99 library and Vita builds remain independent of the desktop compiler dependencies.
 
@@ -225,9 +227,9 @@ cmake --build --preset vita
 
 This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to the configure command to package the [C++ inspector](examples/vita/inspect/) as a VPK.
 
-Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross (packaged Cg), Circle (packaged GLSL) or Square (runtime Cg). Square requires your own `ur0:/data/libshacccg.suprx`. The earlier packaged cube worked on hardware. The runtime path was tested in Vita3K OpenGL.
+Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross (packaged Cg), Circle (packaged GLSL) or Square (runtime Cg). Square compiles both shaders directly from Cg source with the [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler). The cube has no dependency on `libshacccg.suprx`. The earlier packaged cube worked on hardware. The runtime path was tested in Vita3K OpenGL.
 
-Use `-DGXP_BUILD_VITA_COMPILER=ON` to build the [runtime Cg compiler](examples/vita/compiler/). It uses an installed `libshacccg.suprx` and writes GXP files without GPU submission. The optional Vita3K regression compares original and decompiled sources against each other, supplied GXP files and a local desktop SDK.
+Use `-DGXP_BUILD_VITA_COMPILER=ON` to build the separate [reference Cg compiler](examples/vita/compiler/). It uses an installed `libshacccg.suprx` and writes GXP files without GPU submission. The optional Vita3K regression compares original and decompiled sources against each other, supplied GXP files and a local desktop SDK.
 
 **Do not run GXP Triangle 01.00.** A physical Vita showed a system-wide black screen until reboot. Version 01.01 replaces the renderer with a CPU-only diagnostic. First build the [desktop preset](docs/COMPILER.md) in WSL. Then run the following in the same shell.
 

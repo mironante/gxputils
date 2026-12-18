@@ -1,5 +1,5 @@
 #include "scene.hpp"
-#include "../runtime_cg.hpp"
+#include <gxp.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -114,11 +114,23 @@ struct Shader {
     }
 
     bool compile(const char* path, GxpStage stage) {
-        return runtime_cg::compile(path, stage, checkpoint, [&](const auto& output) {
-            if (output.programSize > sizeof bytes) return check(-1, "Compiled GXP too large");
-            std::memcpy(bytes, output.programData, output.programSize);
-            return validate(output.programSize, stage);
-        });
+        checkpoint(path);
+        char source[16384];
+        auto* file = std::fopen(path, "rb");
+        if (!file) return check(-1, path);
+        auto length = std::fread(source, 1, sizeof source, file);
+        bool ok = std::fgetc(file) == EOF && !std::ferror(file);
+        std::fclose(file);
+        if (!ok) return check(-1, "Cg read or size");
+        size_t size, offset;
+        auto rc = gxp_compile_cg(stage, source, length, bytes, sizeof bytes, &size, &offset);
+        if (rc != GXP_SUCCESS) {
+            char msg[160];
+            std::snprintf(msg, sizeof msg, "%s at byte %u", gxp_result_string(rc), unsigned(offset));
+            checkpoint(msg);
+            return false;
+        }
+        return validate(size, stage);
     }
 
     bool validate(size_t n, GxpStage stage) {
@@ -160,11 +172,9 @@ struct Programs {
     }
 
     bool compile() {
-        checkpoint("Loading runtime Cg compiler");
-        if (!runtime_cg::initialize(checkpoint)) return false;
+        checkpoint("Compiling Cg with libgxp");
         bool ok = vertex.compile("app0:cube_v.cg", GXP_STAGE_VERTEX) &&
                   fragment.compile("app0:cube_f.cg", GXP_STAGE_FRAGMENT) && reflect();
-        sceShaccCgReleaseCompiler();
         checkpoint(ok ? "Runtime Cg ready" : "Runtime Cg failed");
         return ok && logOk;
     }
