@@ -58,6 +58,7 @@ The portable library powers both the desktop CLI and future Vita applications. E
 
 - [x] Integrate a pinned open-shacccg desktop backend for `compile FILE.cg --stage vertex|fragment -o NEW.gxp`. Document [tested cases and licenses](docs/COMPILER.md).
 - [x] Validate GXP 1.4 and 1.5 compiler output and compare original and reconstructed Cg on Windows and Linux.
+- [x] Add optional local SDK compiler comparisons for Cg sources, reconstructed pairs and the triangle interface.
 - [x] Extend compilation coverage for direct texture arithmetic, multiple varyings and matrix composite operations.
 - [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
 - [ ] Add SPIR-V input and GLSL via glslang.
@@ -71,10 +72,12 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.
-- [ ] Verify the cyan triangle and eight pixel probes on a physical Vita.
+- [x] Disable the 01.00 renderer after a reported physical Vita black screen requiring reboot. Build a CPU-only diagnostic with separate logging.
+- [ ] Confirm the 01.01 display, shader inspection and logging on hardware. Isolate the 01.00 failure before re-enabling GPU submission.
+- [ ] Verify the cyan triangle and eight pixel probes on a physical Vita after resolving the failure.
 - [ ] Compile the matching GLSL pair, toggle paths and compare rendered pixels on hardware.
 - [ ] Add separate runtime GLSL and Cg compilation examples with source, build instructions, logs, cache invalidation and memory measurements. Keep heavy dependencies optional.
-- [ ] Record hardware and emulator results separately from cross-build results.
+- [x] Record hardware and [emulator results](examples/vita/triangle/README.md#emulator-results) separately from cross-build results.
 
 ## 1.0 — Round trips and distribution
 

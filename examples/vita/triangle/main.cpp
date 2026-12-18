@@ -1,3 +1,5 @@
+// Quarantined 01.00 renderer. A physical Vita required a reboot after launch.
+// Retained for investigation only. The VPK builds diagnostic.cpp instead.
 #include <gxp.h>
 #include <psp2/ctrl.h>
 #include <psp2/display.h>

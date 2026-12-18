@@ -188,14 +188,14 @@ cmake --build --preset vita
 
 This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to the configure command to package the [C++ inspector](examples/vita/inspect/) as a VPK.
 
-To exercise desktop-compiled GXP on hardware, first build the [compiler preset](docs/COMPILER.md) in WSL. Then run the following in the same shell.
+**Do not run GXP Triangle 01.00.** A physical Vita showed a system-wide black screen until reboot. Version 01.01 replaces the renderer with a CPU-only diagnostic. First build the [compiler preset](docs/COMPILER.md) in WSL. Then run the following in the same shell.
 
 ```sh
 cmake --preset vita -DGXP_BUILD_VITA_TRIANGLE=ON
 cmake --build --preset vita
 ```
 
-Install `build/vita/examples/vita/triangle/gxp-triangle.vpk` on a homebrew-enabled Vita. The [triangle example](examples/vita/triangle/) checks eight pixels and should show a cyan triangle with a green `PASS` label. It writes diagnostics to `ux0:data/gxputils/triangle.txt`. Hardware results are pending.
+Check that `build/vita/examples/vita/triangle/gxp-triangle.vpk` identifies itself as **GXP CPU Check 01.01**. The [diagnostic](examples/vita/triangle/) inspects the packaged shaders without submitting GPU work and appends to `ux0:data/gxputils/triangle-cpu.txt`. The cause of the 01.00 failure is unresolved.
 
 See the [binary format notes](docs/GXP_FORMAT.md) and [roadmap](ROADMAP.md) for coverage and references.
 
