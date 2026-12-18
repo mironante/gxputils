@@ -42,7 +42,6 @@ function(install_dep name)
         COMMAND_ERROR_IS_FATAL ANY)
 endfunction()
 
-checkout(frangarcj/open-shacccg 26da8ebc44717147d002c60d4a80cd6604aace7f)
 # Khronos Vulkan SDK 1.4.328.0. Tools and Headers match glslang's known_good.json.
 checkout(KhronosGroup/SPIRV-Headers 01e0577914a75a2569c846778c2f93aa8e6feddd)
 checkout(KhronosGroup/SPIRV-Tools 7f2d9ee926f98fc77a3ed1e1e0f113b8c9c49458)

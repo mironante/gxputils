@@ -1,0 +1,7 @@
+# open-shacccg desktop core
+
+Based on [frangarcj/open-shacccg at 26da8ebc44717147d002c60d4a80cd6604aace7f](https://github.com/frangarcj/open-shacccg/tree/26da8ebc44717147d002c60d4a80cd6604aace7f), copyright 2026 open-shacccg contributors. See the [MIT license](LICENSE).
+
+This snapshot contains the compiler API header and library sources. The ABI wrapper, standalone tools, tests, fixtures and Vita targets are omitted. CMake builds only the desktop core within the gxputils compiler preset. Trailing whitespace has been normalized.
+
+Local changes include the missing `<array>` include in shader profiles, frontend selector handling, a guard against interpreting COLOR1 as TEXCOORD1, and a call to [extended lowering](../../src/compiler/lower.cpp) before the portable fallback. On upstream updates, review these changes against the pinned revision and rerun the [compiler tests](../../docs/COMPILER.md).
