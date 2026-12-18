@@ -48,28 +48,27 @@ std::string safe_name(const char* raw, bool attribute, std::set<std::string>& us
     return name;
 }
 
-// Generate the transposed cofactor matrix explicitly. No inverse intrinsic
-// is required from the target profile.
+// Keep cofactors in row order until transpose so the SDK can share minors.
 void inverse_helper(std::ostream& out, unsigned n) {
     auto type = [](unsigned size) {
         return "float" + std::to_string(size) + "x" + std::to_string(size);
     };
     out << type(n) << " gxpInverse" << n << "(" << type(n) << " m)\n{\n"
-        << "    return " << type(n) << "(\n";
+        << "    " << type(n) << " cofactors = " << type(n) << "(\n";
     for (unsigned r = 0; r < n; ++r) for (unsigned c = 0; c < n; ++c) {
         out << "        " << ((r + c) % 2 ? "-" : "") << "determinant(" << type(n-1) << "(";
         bool comma = false;
         for (unsigned i = 0; i < n; ++i) {
-            if (i == c) continue;
+            if (i == r) continue;
             if (comma) out << ", ";
             comma = true;
             out << "m[" << i << "].";
             for (unsigned j = 0; j < n; ++j)
-                if (j != r) out << "xyzw"[j];
+                if (j != c) out << "xyzw"[j];
         }
         out << "))" << (r+1 == n && c+1 == n ? "\n" : ",\n");
     }
-    out << "    ) * (1.0 / determinant(m));\n}\n\n";
+    out << "    );\n    return transpose(cofactors) * (1.0 / determinant(m));\n}\n\n";
 }
 } // namespace
 
@@ -113,7 +112,7 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
         "in", "out", "inout", "void", "return", "if", "else", "while", "do", "for",
         "true", "false", "uniform", "static", "const", "struct", "typedef", "register",
         "discard", "break", "continue", "inline", "switch", "case", "default", "extern",
-        "matrix", "vector", "texture", "mul", "determinant", "dot", "normalize", "pow",
+        "matrix", "vector", "texture", "mul", "determinant", "transpose", "dot", "normalize", "pow",
         "asm", "class", "enum", "interface", "namespace", "template", "typedef", "union",
         "unsigned", "signed", "long", "short", "char", "volatile", "varying", "packed",
         "row_major", "column_major", "technique", "pass", "compile", "shared", "string",
@@ -199,8 +198,18 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
     for (auto& b : bindings)
         if (b.kind == GXP_BIND_INPUT && varyingWidths.contains(varying_name(b)))
             b.components = static_cast<uint8_t>(varyingWidths.at(varying_name(b)));
-    for (const auto& [semantic, width] : varyingWidths)
-        inputs += "    " + type(varyingTypes[semantic], width) + " " + semantic + " : " + semantic + ";\n";
+    // The SDK can schedule flat interpolators differently from struct
+    // members. Keep the struct for texture queries and name collisions.
+    const bool flatInputs = samplers.empty() &&
+        std::none_of(varyingWidths.begin(), varyingWidths.end(),
+                     [&](const auto& entry) { return used.contains(entry.first); });
+    for (const auto& [semantic, width] : varyingWidths) {
+        auto field = type(varyingTypes[semantic], width) + " " + semantic + " : " + semantic;
+        if (flatInputs) {
+            if (!parameters.empty()) parameters += ", ";
+            parameters += field;
+        } else inputs += "    " + field + ";\n";
+    }
     if (result.empty()) return fail(vertex ? "missing position output" : "missing fragment color");
     return true;
 }

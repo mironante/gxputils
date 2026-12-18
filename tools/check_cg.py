@@ -11,8 +11,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--psp2cgc", type=Path, help="also compare both sources with a local SDK compiler")
+    parser.add_argument("--require-sdk-streams", action="store_true",
+                        help="require both SDK compilations to match the supplied GXP instructions")
     parser.add_argument("pairs", nargs="+", type=Path, help="GXP files with matching .cg files")
     args = parser.parse_args()
+    if args.require_sdk_streams and not args.psp2cgc:
+        parser.error("--require-sdk-streams needs --psp2cgc")
     cli = args.cli.resolve()
 
     def run(*argv):
@@ -69,9 +73,12 @@ def main():
                     continue
                 compiled = signature(output)
                 if args.psp2cgc:
-                    from compare_cg import compare
+                    from compare_cg import check_streams, compare
                     try:
-                        compare(cli, args.psp2cgc, path, stage, output, root / (label + "-sdk.gxp"))
+                        sdk = root / (label + "-sdk.gxp")
+                        compare(cli, args.psp2cgc, path, stage, output, sdk)
+                        if not check_streams(binary, sdk) and args.require_sdk_streams:
+                            failed += 1
                     except (OSError, RuntimeError) as error:
                         print("    SDK comparison failed:", error)
                         failed += 1

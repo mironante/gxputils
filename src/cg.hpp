@@ -16,6 +16,9 @@ struct Interface {
     bool prepare(const GxpProgram& program, const std::vector<GxpValue>& nodes,
                  const std::vector<GxpBinding>& resources);
     std::string source(const std::string& body) const;
+    std::string input_name(const std::string& semantic) const {
+        return inputs.empty() ? semantic : "IN." + semantic;
+    }
 private:
     bool vertex = false;
     std::vector<std::string> names;

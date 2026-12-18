@@ -122,6 +122,8 @@ The experimental Cg backend supports straight-line vertex and fragment expressio
 
 An unresolved instruction, missing output or unsupported binding produces exit code 1 and no source. Use `pseudocode` to inspect partial results. See [Cg reconstruction](docs/USSE.md#cg-reconstruction) for supported interfaces and assumptions.
 
+With a local `psp2cgc` installation, [enable SDK round-trip tests](docs/COMPILER.md#optional-sdk-comparison) and run `ctest --preset compiler -R psp2cgc -V` to check both raw instruction streams independently of header metadata.
+
 ## Compile Cg to GXP
 
 The optional `compiler` preset links [open-shacccg](https://github.com/frangarcj/open-shacccg) into the desktop CLI. The regular `desktop` and `vita` presets stay independent of the compiler. See [compiler setup and dependency licenses](docs/COMPILER.md) for prerequisites and troubleshooting.

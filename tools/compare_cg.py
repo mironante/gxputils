@@ -50,9 +50,44 @@ def inspect(cli, path, stage):
     return binary, params, layout, instructions, summary
 
 
-def compare(cli, compiler, source, stage, generated, reference):
+def compile_sdk(compiler, source, stage, reference):
     profile = {"vertex": "sce_vp_psp2", "fragment": "sce_fp_psp2"}[stage]
     run(compiler, "-profile", profile, "-O3", "-o", reference, source)
+
+
+def instruction_streams(path):
+    """Extract raw USSE words from a validated GXP, ignoring metadata and padding."""
+    data = path.read_bytes()
+    size = struct.unpack_from("<I", data, 8)[0]
+    if not 0x98 <= size <= len(data):
+        raise RuntimeError(f"Invalid program length in {path}")
+    streams = {}
+    for name, field in (("primary", 0x40), ("secondary", 0x48)):
+        count, delta = struct.unpack_from("<II", data, field - 4)
+        start = field + delta
+        if count and (start < 0x98 or start > size or count > (size - start) // 8):
+            raise RuntimeError(f"Invalid {name} stream in {path}")
+        streams[name] = data[start:start + count * 8]
+    return streams
+
+
+def check_streams(expected, actual):
+    reference = instruction_streams(expected)
+    compiled = instruction_streams(actual)
+    for name, before in reference.items():
+        after = compiled[name]
+        if before == after:
+            print(f"    SDK {name}: {len(before) // 8} instructions match")
+        else:
+            first = next((i for i, (x, y) in enumerate(zip(before, after)) if x != y),
+                         min(len(before), len(after))) // 8
+            print(f"    SDK {name}: first difference at instruction {first} "
+                  f"({len(before) // 8} expected, {len(after) // 8} actual)")
+    return reference == compiled
+
+
+def compare(cli, compiler, source, stage, generated, reference):
+    compile_sdk(compiler, source, stage, reference)
     ours = inspect(cli, generated, stage)
     sdk = inspect(cli, reference, stage)
     print("    gxputils:", ours[-1])
@@ -76,6 +111,8 @@ def main():
     parser.add_argument("--fragment", type=Path, action="append", default=[])
     parser.add_argument("--require-layout", action="store_true",
                         help="fail on parameter or physical binding differences")
+    parser.add_argument("--require-sdk-streams", action="store_true",
+                        help="require identical raw instructions after SDK GXP -> Cg -> SDK GXP")
     args = parser.parse_args()
     if not args.vertex and not args.fragment:
         triangle = Path(__file__).resolve().parents[1] / "examples/vita/triangle"
@@ -89,8 +126,16 @@ def main():
                 with tempfile.TemporaryDirectory() as tmp:
                     generated = Path(tmp) / "gxputils.gxp"
                     run(args.cli, "compile", source, "--stage", stage, "-o", generated)
-                    same = compare(args.cli, args.psp2cgc, source, stage, generated, Path(tmp) / "sdk.gxp")
+                    sdk = Path(tmp) / "sdk.gxp"
+                    same = compare(args.cli, args.psp2cgc, source, stage, generated, sdk)
                     failed |= args.require_layout and not same
+                    if args.require_sdk_streams:
+                        cg = Path(tmp) / "reconstructed.cg"
+                        cg.write_text(run(args.cli, "decompile", sdk, "--target", "cg"), encoding="utf-8")
+                        rebuilt = Path(tmp) / "rebuilt.gxp"
+                        compile_sdk(args.psp2cgc, cg, stage, rebuilt)
+                        run(args.cli, "validate", rebuilt)
+                        failed |= not check_streams(sdk, rebuilt)
             except (OSError, RuntimeError, struct.error) as error:
                 failed = True
                 print("    failed:", error)

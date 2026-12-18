@@ -181,6 +181,7 @@ struct Product {
     unsigned rows, columns;
     std::array<uint32_t, 16> results{};
     std::string name{};
+    bool truncate = false;
 };
 
 bool dot(const GxpValue& v) {
@@ -305,8 +306,12 @@ std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resour
         if (!first) continue;
         auto name = derived ? plan.at(binding).name : identifier(resources[binding], binding);
         if (target && !derived) target->matrices.insert(binding);
-        if (derived ? rows != n : (rows != resources[binding].parameter.array_size ||
-                                   n != resources[binding].components)) {
+        // Three full dot4 rows are the xyz prefix of a float4 transform.
+        bool truncate = target && rows == 3 && n == 4 &&
+                        (derived || resources[binding].parameter.array_size == 4);
+        bool full = derived ? rows == n : rows == resources[binding].parameter.array_size &&
+                                           n == resources[binding].components;
+        if (!truncate && !full) {
             auto args = name;
             if (target) {
                 args.clear();
@@ -318,10 +323,73 @@ std::map<uint32_t, Product> products(const Values& nodes, const Bindings& resour
             name = "float" + std::to_string(rows) + "x" + std::to_string(n) + "(" + args + ")";
         }
         Product p{name, {}, args, rows, n};
+        p.truncate = truncate;
         std::copy_n(ids.begin(), rows, p.results.begin());
         plan[first] = p;
     }
     return plan;
+}
+
+// Recover a translated origin only from the first three entries of one
+// inverse matrix's last column. Other rows and swizzles stay explicit.
+std::optional<uint32_t> translated_origin(const listing::Call& call,
+        const std::map<uint32_t, listing::Call>& calls, const Bindings& resources) {
+    if (call.function != listing::Function::Normalize || call.width != 3 ||
+        !call.right[0] || call.negateLeft) return {};
+    uint32_t binding = 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        auto it = calls.find(call.left[k]);
+        if (it == calls.end()) return {};
+        const auto& cell = it->second;
+        if (cell.function != listing::Function::InverseElement || cell.row != k ||
+            cell.column != 3 || (k && cell.binding != binding)) return {};
+        binding = cell.binding;
+    }
+    if (resources[binding].components != 4 || resources[binding].parameter.array_size != 4)
+        return {};
+    return binding;
+}
+
+struct ScaledPower {
+    uint32_t power, scale;
+    Lanes color;
+};
+
+// In fast-math vertex code the compiler can fold the uniform scale into
+// the vector before the final power is available. Only regroup an unshared
+// F32 product with a scalar uniform and a complete uniform vector.
+std::optional<ScaledPower> scaled_power(const listing::VectorOp& inner,
+        const listing::VectorOp& outer, const Values& nodes, const Bindings& bindings,
+        const std::map<uint32_t, listing::Call>& calls) {
+    if (inner.width != outer.width || inner.width < 2 ||
+        std::string_view(expression(nodes[inner.results[0] - 1])) != "mul" ||
+        std::string_view(expression(nodes[outer.results[0] - 1])) != "mul") return {};
+    auto broadcast = [&](const Lanes& lanes) {
+        return std::all_of(lanes.begin(), lanes.begin() + inner.width,
+                           [&](auto id) { return id == lanes[0]; });
+    };
+    auto uniform = [&](uint32_t id, unsigned width) {
+        const auto& v = nodes[id - 1];
+        if (v.kind != GXP_VALUE_INPUT || v.component != 0) return false;
+        const auto& b = bindings[v.binding];
+        return b.kind == GXP_BIND_PARAMETER && b.parameter.category == GXP_CATEGORY_UNIFORM &&
+               b.parameter.array_size == 1 && b.components == width;
+    };
+    unsigned side = outer.operands[0] == inner.results ? 1 : 0;
+    const auto& factor = outer.operands[side];
+    auto call = calls.find(factor[0]);
+    if (outer.operands[1-side] != inner.results || !broadcast(factor) ||
+        call == calls.end() || call->second.function != listing::Function::Power) return {};
+    unsigned scalar = broadcast(inner.operands[0]) ? 0 : 1;
+    const auto& scale = inner.operands[scalar];
+    const auto& color = inner.operands[1-scalar];
+    if (!broadcast(scale) || !uniform(scale[0], 1) || !uniform(color[0], inner.width)) return {};
+    for (unsigned i = 1; i < inner.width; ++i) {
+        const auto& lane = nodes[color[i] - 1];
+        if (lane.kind != GXP_VALUE_INPUT || lane.component != i ||
+            lane.binding != nodes[color[0] - 1].binding) return {};
+    }
+    return ScaledPower{factor[0], scale[0], color};
 }
 } // namespace
 
@@ -389,6 +457,8 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
     const auto matrix = products(nodes, resources, live, names, target);
     std::map<uint32_t, std::string> inverses;
     std::map<Lanes, std::string> transformed;
+    std::multimap<uint32_t, std::string> stores;
+    std::map<uint32_t, ScaledPower> scales;
     bool outputs = false, partial = false;
     if (!target) out << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment") << " {\n";
     for (std::size_t i = 0; i < count;) {
@@ -401,7 +471,24 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
         }
         if (auto vec = vectors.find(i + 1); vec != vectors.end()) {
             const auto& op = vec->second;
-            auto rhs = operation(nodes, i, refs, op.width, target != nullptr, &op);
+            std::string rhs;
+            if (auto scale = scales.find(i + 1); scale != scales.end()) {
+                const auto& s = scale->second;
+                rhs = refs[s.power].base + " * " + refs[s.scale].base + " * " +
+                      pack(refs, s.color.data(), op.width, GXP_FMT_F32);
+            } else if (target && program.stage == GXP_STAGE_VERTEX) {
+                // vector_operations excludes shared lanes and records the
+                // owning operation for each of the consumer's components.
+                auto next = vectors.find(owner[consumer[op.results[0]]]);
+                if (next != vectors.end() && feeds_output(next->second.results.data(), next->second.width)) {
+                    if (auto scale = scaled_power(op, next->second, nodes, resources, calls)) {
+                        scales.emplace(next->first, *scale);
+                        ++i;
+                        continue;
+                    }
+                }
+            }
+            if (rhs.empty()) rhs = operation(nodes, i, refs, op.width, target != nullptr, &op);
             if (!feeds_output(op.results.data(), op.width)) {
                 auto name = names.make(operation_name(v));
                 out << "    " << type(v.format, op.width) << " " << name << " = " << rhs << ";\n";
@@ -431,6 +518,10 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 bool reflect = call.function == Function::Reflect;
                 auto fn = normalize ? "normalize" : reflect ? "reflect" : "pow";
                 auto args = pack(refs, call.left.data(), call.width, GXP_FMT_F32);
+                if (target) {
+                    if (auto binding = translated_origin(call, calls, resources))
+                        args = "float3(mul(" + inverses.at(*binding) + ", float4(0.0, 0.0, 0.0, 1.0)))";
+                }
                 auto label = input_label(nodes, resources, call.left);
                 std::string stem = reflect ? "reflectedDirection" : "power";
                 if (normalize) {
@@ -455,6 +546,7 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
             bool grid = !p.right.empty();
             auto rhs = grid ? p.right : pack(refs, p.vector.data(), p.columns, GXP_FMT_F32);
             auto name = "mul(" + p.left + ", " + rhs + ")";
+            if (p.truncate) name = "float3(" + name + ")";
             if (grid || !feeds_output(p.results.data(), p.rows)) {
                 auto label = input_label(nodes, resources, p.vector);
                 if (!grid && !label.empty()) {
@@ -484,7 +576,8 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
             partial = true;
         } else if (v.kind == GXP_VALUE_INPUT) {
             const auto& b = resources[v.binding];
-            ref = {(target ? "IN." : "in.") + varying_name(b), b.components, v.component};
+            ref = {target ? target->input_name(varying_name(b)) : "in." + varying_name(b),
+                   b.components, v.component};
             if (b.kind == GXP_BIND_PARAMETER) {
                 ref.base = identifier(b, v.binding);
                 if (b.parameter.array_size > 1) ref.base += "[" + std::to_string(v.element) + "]";
@@ -506,13 +599,18 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 if (!ids[k]) partial = true;
             }
             const auto& b = resources[v.binding];
-            if (target && program.stage == GXP_STAGE_FRAGMENT) out << "    return ";
+            auto rhs = pack(refs, ids, width, v.format);
+            if (target && program.stage == GXP_STAGE_FRAGMENT) out << "    return " << rhs << ";\n";
             else {
-                out << (target ? "    OUT." : "    out.") << varying_name(b);
-                if (width != b.components) out << "." << std::string_view("xyzw").substr(v.component, width);
-                out << " = ";
+                auto dest = (target ? "    OUT." : "    out.") + varying_name(b);
+                if (width != b.components) dest += "." + std::string("xyzw").substr(v.component, width);
+                auto store = dest + " = " + rhs + ";\n";
+                if (target) {
+                    // Position first, then independent varyings in producer order.
+                    auto order = b.varying == GXP_VARYING_POSITION ? 0 : *std::max_element(ids, ids + width);
+                    stores.emplace(order, store);
+                } else out << store;
             }
-            out << pack(refs, ids, width, v.format) << ";\n";
         } else {
             width = group_width(nodes, i);
             for (unsigned k = 1; k < width; ++k)
@@ -535,6 +633,7 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
         }
         i += width;
     }
+    for (const auto& store : stores) out << store.second;
     if (target) return outputs && !partial;
     if (!outputs) out << "    // No reflected outputs\n";
     if (partial) out << "    // Partial reconstruction\n";

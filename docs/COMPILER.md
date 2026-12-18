@@ -49,20 +49,25 @@ If you have a local `psp2cgc.exe`, set `PSP2CGC` in your PowerShell environment 
 ```powershell
 cmake --preset compiler "-DGXP_PSP2CGC=$env:PSP2CGC"
 cmake --build --preset compiler
-ctest --preset compiler -R compare_psp2cgc -V
+ctest --preset compiler -R psp2cgc -V
 ```
 
-The setting is cached locally. Clear it with `cmake --preset compiler -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The test invokes it with the appropriate Vita vertex or fragment profile at optimization level 3. Both compilers must produce structurally valid programs with matching reflected parameters, binding locations and fragment descriptors. Differences in bytes, instructions, header flags and temporary register counts are reported for review.
+The setting is cached locally. Clear it with `cmake --preset compiler -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The tests use the Vita vertex or fragment profile at optimization level 3.
+
+- `compare_psp2cgc` checks reflected parameters, binding locations and fragment descriptors for the two public triangle shaders across compilers. It also decompiles each SDK binary, recompiles it with the SDK and requires identical primary and secondary instruction bytes.
+- Each available local Cg/GXP pair gets a `local_psp2cgc_*` regression. The SDK builds of **both** the original and reconstructed Cg must match the supplied GXP instruction streams. This also detects differences introduced by using another compiler revision or optimization level.
+
+The strict comparison uses the declared count and field-relative offset of each stream. It reports the first differing zero-based instruction or a length mismatch. Header identifiers, padding and physical offsets are excluded. The separate gxputils compiler can emit different machine code.
 
 For other sources or original/decompiled pairs, use the following PowerShell commands with your own paths.
 
 ```powershell
 $cli = "build/compiler-Windows/gxputils/Release/gxputils.exe"
 python tools/compare_cg.py $cli --psp2cgc $env:PSP2CGC --vertex path/to/vertex.cg --fragment path/to/fragment.cg
-python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC path/to/program.gxp
+python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC --require-sdk-streams path/to/program.gxp
 ```
 
-With no source arguments, `compare_cg.py` uses the triangle. Add `--require-layout` to fail on interface differences. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
+With no source arguments, `compare_cg.py` uses the triangle. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
 
 ## Limits and diagnostics
 

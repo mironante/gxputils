@@ -238,6 +238,9 @@ int inverse_element() {
     CHECK(g.fragment(source, error));
     CHECK(source.find("uniform float3x3 basis;") != std::string::npos);
     CHECK(source.find("float3x3 gxpInverse3(float3x3 m)") != std::string::npos);
+    CHECK(source.find("float3x3 cofactors = float3x3(") != std::string::npos);
+    CHECK(source.find("-determinant(float2x2(m[1].xz, m[2].xz))") != std::string::npos);
+    CHECK(source.find("return transpose(cofactors) * (1.0 / determinant(m));") != std::string::npos);
     CHECK(source.find("return inverseMatrix[1].x;") != std::string::npos);
     auto broken = g;
     broken.nodes[det-1].arguments[4] = a;
@@ -249,6 +252,48 @@ int inverse_element() {
     CHECK(g.render().find("inverse(") == std::string::npos);
     return 0;
 }
+int cg_vertex_products() {
+    Graph g;
+    auto position = g.input("clip", 1, 4);
+    auto direction = g.input("inputVec", 1, 4);
+    auto basis = g.input("basis", 4, 4);
+    auto color = g.input("tint", 1, 3);
+    auto scale = g.input("gain", 1, 1);
+    auto exponent = g.input("exponent", 1, 1);
+    auto log = g.op(GXP_OP_FLOG, {scale});
+    auto power = g.op(GXP_OP_FEXP, {g.op(GXP_OP_FMUL, {log, exponent})});
+    uint32_t scaled[3], lit[3], transformed[3];
+    for (unsigned i = 0; i < 3; ++i) scaled[i] = g.op(GXP_OP_VMUL, {color+i, scale});
+    for (unsigned i = 0; i < 3; ++i) lit[i] = g.op(GXP_OP_VMUL, {power, scaled[i]});
+    for (unsigned i = 0; i < 3; ++i) {
+        auto row = basis + 4*i;
+        transformed[i] = g.op(GXP_OP_VDP4, {row,row+1,row+2,row+3,
+                                            direction,direction+1,direction+2,direction+3});
+    }
+    uint32_t pos[] = {position, position+1, position+2, position+3};
+    g.output(pos, 4);
+    g.output(transformed, 3);
+    g.bindings.back().varying = GXP_VARYING_COLOR;
+    g.output(lit, 3);
+    g.bindings.back().varying = GXP_VARYING_COLOR;
+    g.bindings.back().varying_index = 1;
+    std::string source, error;
+    auto nodes = g.nodes;
+    CHECK(decompile_cg({}, nodes, g.bindings, source, error));
+    CHECK(source.find("float3(mul(basis, inputVec))") != std::string::npos);
+    CHECK(source.find("OUT.COLOR1 = power * gain * tint;") != std::string::npos);
+    CHECK(source.find("OUT.POSITION = ") < source.find("OUT.COLOR1 = "));
+    CHECK(source.find("OUT.COLOR1 = ") < source.find("OUT.COLOR0 = "));
+
+    // A shared intermediate must still be defined for the second use.
+    g.output(scaled, 3);
+    g.bindings.back().varying = GXP_VARYING_TEXCOORD;
+    CHECK(decompile_cg({}, g.nodes, g.bindings, source, error));
+    CHECK(source.find("power * gain * tint") == std::string::npos);
+    CHECK(source.find("OUT.TEXCOORD0 = ") != std::string::npos);
+    return 0;
+}
+
 int cg_interfaces() {
     Graph g;
     auto x = g.input("return", 1, 1);
@@ -263,6 +308,20 @@ int cg_interfaces() {
     g.nodes.back().arguments[0] = 0;
     CHECK(!g.fragment(source, error) && source.empty());
     CHECK(error.find("COLOR0.z") != std::string::npos);
+
+    Graph flat;
+    auto gain = flat.input("gain", 1, 1);
+    auto varying = flat.input("varying", 1, 1);
+    flat.bindings.back().kind = GXP_BIND_INPUT;
+    flat.bindings.back().varying = GXP_VARYING_COLOR;
+    auto product = flat.op(GXP_OP_VMUL, {gain, varying});
+    flat.output(&product, 1);
+    CHECK(flat.fragment(source, error));
+    CHECK(source.find("main(float COLOR0 : COLOR0)") != std::string::npos);
+    CHECK(source.find("gain * COLOR0") != std::string::npos);
+    flat.bindings.front().parameter.name = "COLOR0";
+    CHECK(flat.fragment(source, error));
+    CHECK(source.find("COLOR0 * IN.COLOR0") != std::string::npos);
 
     Graph texture;
     GxpBinding sampler{};
@@ -294,6 +353,7 @@ int cg_interfaces() {
 
 int main() {
     CHECK(cg_interfaces() == 0);
+    CHECK(cg_vertex_products() == 0);
     CHECK(split_vectors() == 0);
     CHECK(matrix(3) == 0 && matrix(4) == 0);
     CHECK(functions() == 0 && inverse_element() == 0);

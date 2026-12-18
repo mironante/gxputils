@@ -165,7 +165,9 @@ Names such as `transformedPosition` and `unitNormal` come from input labels and 
 - **Parameters** keep usable names. Attribute field names come from the last part of a dotted path. The formatter sanitizes identifiers, handles common reserved words and resolves collisions. Uniform arrays become matrices when dot products or signed cofactors establish matrix use. A generated helper calculates the inverse from transposed cofactors and a determinant. Original uniform packing and binary offsets are not reproduced.
 - **Texture queries** use `tex2D` with the matching sampler unit and the first two lanes of the reflected texture coordinate. This assumes an ordinary 2D lookup. Cube samplers, sampler arrays and missing sampler bindings are rejected. Projected coordinates and specialized filtering modes are outside the supported subset.
 
-Source generation can change floating-point rounding, including multiply-add contraction. A successful exit reports source generation only. Verify the target compiler profile, stage linkage and rendered results before using a reconstructed shader.
+The Cg emitter writes position first and orders independent varyings by their last contributing value. It emits flat fragment inputs when there are no samplers or name conflicts. Three consecutive dot4 rows from a 4×4 transform become `float3(mul(m, v))`. A normalized difference using the xyz part of an inverse matrix's final column can recover the transformed origin `mul(inv, float4(0, 0, 0, 1))`.
+
+For a vertex output that scales a complete uniform vector by a scalar uniform and a power, the emitter groups the scalar factors first if the inner F32 product has no other consumers. The pseudocode retains the original grouping. This fast-math rewrite can change rounding or overflow behavior. Use the [SDK regression tests](COMPILER.md#optional-sdk-comparison) to check the actual instruction streams. Verify stage linkage and rendered results separately.
 
 ## Control-flow analysis
 
