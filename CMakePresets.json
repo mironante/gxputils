@@ -11,8 +11,7 @@
     {
       "name": "compiler",
       "inherits": "desktop",
-      "binaryDir": "${sourceDir}/build/compiler-${hostSystemName}/gxputils",
-      "cacheVariables": { "GXP_ENABLE_OPENSHACCCG": "ON" }
+      "binaryDir": "${sourceDir}/build/compiler-${hostSystemName}/gxputils"
     },
     {
       "name": "vita",

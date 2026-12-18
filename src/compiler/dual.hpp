@@ -62,4 +62,14 @@ inline uint64_t expAndDot(unsigned dst, unsigned src) {
            (uint64_t(dst) << 21) | (1ull << 18) | (1ull << 16) |
            (2ull << 12) | (1ull << 7) | (src / 2);
 }
+
+// VMAD i0.xyz, -i0.xyz, i2.xyz, i1.xyz || VMOV pa.xy, i2.xyz.
+// Slot U reads the old i0 through its paired temporary alias.
+inline uint64_t subtractProductsAndSave(unsigned dst) {
+    if (dst >= 120 || dst % 2) throw std::runtime_error("invalid dual save");
+    return (2ull << 60) | (1ull << 55) | (4ull << 48) | (1ull << 47) |
+           (4ull << 38) | (4ull << 34) | (2ull << 32) | (uint64_t(dst / 2) << 21) |
+           (uint64_t(Op::Move) << 18) | (1ull << 14) | (2ull << 12) |
+           (2ull << 10) | (7ull << 7) | 124;
+}
 } // namespace gxpu::dual

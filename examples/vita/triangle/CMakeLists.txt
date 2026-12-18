@@ -1,7 +1,7 @@
-set(GXP_HOST_CLI "${PROJECT_SOURCE_DIR}/build/compiler-${CMAKE_HOST_SYSTEM_NAME}/gxputils/gxputils"
+set(GXP_HOST_CLI "${PROJECT_SOURCE_DIR}/build/${CMAKE_HOST_SYSTEM_NAME}/gxputils"
     CACHE FILEPATH "Native compiler-enabled gxputils executable")
 if(NOT EXISTS "${GXP_HOST_CLI}")
-    message(FATAL_ERROR "Build the native compiler preset first or set GXP_HOST_CLI")
+    message(FATAL_ERROR "Build the desktop preset first or set GXP_HOST_CLI")
 endif()
 
 function(compile_stage stage stem)

@@ -34,15 +34,15 @@ Each comparison checks the primary and secondary instruction bytes. `--require-l
 
 The script creates a temporary `ux0/data/gxputils/shacccg/batch` directory. A file named `stages` contains one byte per job (`v` or `f`). Inputs and outputs are numbered from `00.cg` and `00.gxp`. The script removes its job files on exit and refuses to reuse an existing batch. After an interruption inspect any leftover batch before moving it aside. Use local storage for private inputs.
 
-To enable the public triangle comparison in the [compiler preset](../../../docs/COMPILER.md), run
+To enable the public triangle comparison in the [desktop preset](../../../docs/COMPILER.md), run
 
 ```powershell
-cmake --preset compiler "-DGXP_VITA3K=$env:VITA3K" "-DGXP_VITA3K_STORAGE=$env:VITA3K_STORAGE"
-cmake --build --preset compiler
-ctest --preset compiler -R compare_shacccg -V
+cmake --preset desktop "-DGXP_VITA3K=$env:VITA3K" "-DGXP_VITA3K_STORAGE=$env:VITA3K_STORAGE"
+cmake --build --preset desktop
+ctest --preset desktop -R compare_shacccg -V
 ```
 
-This test also uses `GXP_PSP2CGC` when configured. Clear the emulator settings with `cmake --preset compiler -UGXP_VITA3K -UGXP_VITA3K_STORAGE`.
+This test also uses `GXP_PSP2CGC` when configured. Clear the emulator settings with `cmake --preset desktop -UGXP_VITA3K -UGXP_VITA3K_STORAGE`.
 
 ## Diagnostics and coverage
 

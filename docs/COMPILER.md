@@ -1,32 +1,33 @@
 # Experimental Cg compiler
 
-Use the [compiler preset](../README.md#compile-cg-to-gxp) for desktop Cg compilation. The C99 core has no new dependencies. The backend is a host build of open-shacccg with its glslang HLSL/Cg frontend, SPIRV-Tools optimization and validation, SPIRV-Cross reflection and Vita USSE/GXP writer enabled.
+Use the [desktop preset](../README.md#compile-cg-to-gxp) for desktop Cg compilation. The C99 core has no new dependencies. The backend is a host build of open-shacccg with its glslang HLSL/Cg frontend, SPIRV-Tools optimization and validation, SPIRV-Cross reflection and Vita USSE/GXP writer enabled.
 
 ## Build
 
-Install Git, CMake 3.24 or newer, Python 3, Ninja and a C++20 toolchain. On Windows use an x64 Visual Studio developer prompt with Ninja on PATH. Linux builds were tested in WSL with GCC. The compiler preset has not been tested on macOS.
+Install Git, CMake 3.24 or newer, Python 3 and a C++20 toolchain. Use Visual Studio x64 on Windows or a native compiler on Linux or macOS. Windows and Linux in WSL were tested locally.
 
 ```sh
-cmake -E env CMAKE_GENERATOR=Ninja cmake -Djobs=4 -P cmake/BuildShaderDeps.cmake
-cmake --preset compiler
-cmake --build --preset compiler
-ctest --preset compiler
+cmake --preset desktop
+cmake --build --preset desktop
+ctest --preset desktop
 ```
 
-Run the bootstrap once per host and again when dependency versions change. Checkouts reside in `build/upstream` and can be shared between Windows and WSL. Each host has its own `build/compiler-<host>/install` directory. The script stops at an existing checkout with a different revision. Move that checkout aside before retrying. No system install or network access is required for subsequent gxputils builds. Verify the checkouts are clean if you edit the dependency sources.
+The first configure runs the [dependency bootstrap](../cmake/BuildShaderDeps.cmake) automatically. It requires network access. To set the initial parallel job count or rebuild after a pin change, run `cmake -Djobs=4 -P cmake/BuildShaderDeps.cmake` before configuring. The previous `compiler` preset remains available for existing build directories and cached SDK paths. Both presets build the same CLI.
+
+Checkouts reside in `build/upstream` and can be shared between Windows and WSL. Each host has its own `build/compiler-<host>/install` directory. The script stops at an existing checkout with a different revision. Move that checkout aside before retrying. No system install or network access is required for subsequent gxputils builds. Verify the checkouts are clean if you edit the dependency sources.
 
 | Host and generator | Executable |
 | --- | --- |
-| Windows, Visual Studio | `build/compiler-Windows/gxputils/Release/gxputils.exe` |
-| Windows, Ninja | `build/compiler-Windows/gxputils/gxputils.exe` |
-| Linux, Ninja or Make | `build/compiler-Linux/gxputils/gxputils` |
+| Windows, Visual Studio | `build/Windows/Release/gxputils.exe` |
+| Windows, Ninja | `build/Windows/gxputils.exe` |
+| Linux, Ninja or Make | `build/Linux/gxputils` |
 
 ## Try a round trip
 
 CTest creates public vertex and fragment fixtures. From the root in a Linux shell, run the following with a new output path.
 
 ```sh
-dir=build/compiler-Linux/gxputils
+dir=build/Linux
 "$dir/gxputils" decompile "$dir/values.gxp" --target cg > "$dir/color.cg"
 "$dir/gxputils" compile "$dir/color.cg" --stage fragment -o "$dir/color.gxp"
 "$dir/gxputils" info "$dir/color.gxp"
@@ -37,7 +38,7 @@ A successful run reports a fragment shader with the `testTint` uniform. The `com
 To check your own paired files use Python 3. Each input GXP needs a sibling with the same basename and a `.cg` extension.
 
 ```sh
-python3 tools/check_cg.py build/compiler-Linux/gxputils/gxputils path/to/a.gxp path/to/b.gxp
+python3 tools/check_cg.py build/Linux/gxputils path/to/a.gxp path/to/b.gxp
 ```
 
 The script reads the stage, decompiles each binary and compiles both the supplied and reconstructed sources in a temporary directory beside the executable. It prints byte counts, SHA-256 prefixes, instruction and binding comparisons with the supplied binary, and equality of the two recompiled files. Instruction comparison ignores file offsets. Binding comparison includes names and register references. The script returns nonzero if a conversion or structural check fails. Differences alone are informational. It does not execute shaders or compare pixels.
@@ -47,22 +48,22 @@ The script reads the stage, decompiles each binary and compiles both the supplie
 If you have a local `psp2cgc.exe`, set `PSP2CGC` in your PowerShell environment to its full path. To include the public triangle comparison in CTest, run
 
 ```powershell
-cmake --preset compiler "-DGXP_PSP2CGC=$env:PSP2CGC"
-cmake --build --preset compiler
-ctest --preset compiler -R psp2cgc -V
+cmake --preset desktop "-DGXP_PSP2CGC=$env:PSP2CGC"
+cmake --build --preset desktop
+ctest --preset desktop -R psp2cgc -V
 ```
 
-The setting is cached locally. Clear it with `cmake --preset compiler -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The tests use the Vita vertex or fragment profile at optimization level 3.
+The setting is cached locally. Clear it with `cmake --preset desktop -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The tests use the Vita vertex or fragment profile at optimization level 3.
 
 - `compare_psp2cgc` checks reflected parameters, binding locations, fragment descriptors and raw backend instruction streams for both public triangle shaders across compilers. It also decompiles each SDK binary, recompiles it with the SDK and requires identical primary and secondary instruction bytes.
-- Each available local Cg/GXP pair gets a `local_psp2cgc_*` regression. The SDK builds of **both** the original and reconstructed Cg must match the supplied GXP instruction streams. This also detects differences introduced by using another compiler revision or optimization level.
+- Each available local Cg/GXP pair gets a `local_psp2cgc_*` regression. The SDK and gxputils builds of **both** the original and reconstructed Cg must match the supplied GXP instruction streams. This also detects differences introduced by using another compiler revision or optimization level.
 
 The strict comparison uses the declared count and field-relative offset of each stream. It reports the first differing zero-based instruction or a length mismatch. Header identifiers, padding and physical offsets are excluded. The separate gxputils compiler can emit different machine code.
 
 For other sources or original/decompiled pairs, use the following PowerShell commands with your own paths.
 
 ```powershell
-$cli = "build/compiler-Windows/gxputils/Release/gxputils.exe"
+$cli = "build/Windows/Release/gxputils.exe"
 python tools/compare_cg.py $cli --psp2cgc $env:PSP2CGC --vertex path/to/vertex.cg --fragment path/to/fragment.cg
 python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC --require-sdk-streams path/to/program.gxp
 ```
@@ -86,7 +87,7 @@ The compiler uses the upstream command-line defaults for optimization level 3, f
 
 ## Extended lowering
 
-The compiler preset builds the [editable desktop core](../third_party/open-shacccg/) directly. The frontend preserves explicit `TEXUNIT` numbers and turns same-row matrix swizzles such as `m._23_21_24` into a row lookup and a vector swizzle. This keeps integer selectors out of floating-point SPIR-V constructors. SPIRV-Tools validation stays enabled.
+The desktop preset builds the [editable desktop core](../third_party/open-shacccg/) directly. The frontend preserves explicit `TEXUNIT` numbers and turns same-row matrix swizzles such as `m._23_21_24` into a row lookup and a vector swizzle. This keeps integer selectors out of floating-point SPIR-V constructors. SPIRV-Tools validation stays enabled.
 
 The [Vita triangle](../examples/vita/triangle/) exercises a second color varying. The upstream location-based profile can encode fragment `COLOR1` as `TEXCOORD1`. The adapter sends that case to semantic-aware lowering. The host test checks both stage interfaces and evaluates the triangle and background colors.
 
@@ -108,23 +109,25 @@ Both source forms were checked against psp2cgc 3.5 and libshacccg 3.0 in Vita3K.
 | Public triangle fragment | 6 / 0 | 6 / 0 | Identical |
 | Local clear vertex and fragment | 4 / 0 and 2 / 0 | 4 / 0 and 2 / 0 | Identical |
 | Local textured fragment | 6 / 0 | 6 / 0 | Identical |
-| Local lighting vertex | 63 / 43 for both sources | 74 / 53 | Different |
+| Local lighting vertex | 74 / 53 | 74 / 53 | Identical |
 
-The five matching cases also produced identical complete files with the tested runtime compiler. SDK identifiers can vary. CTest enforces backend stream equality for the triangle when either reference is configured and for the three matching local pairs with psp2cgc. The lighting pair still checks the SDK round trip. A strict backend comparison for that pair fails. The first four primary instructions match. At index 4, the SDK begins camera calculations while gxputils loads the normal. Secondary instructions differ starting at index 0. The backend uses 12 primary attributes, 82 secondary attributes and 16 temporary words. The SDK uses 12, 75 and 16 respectively. Parameter slots match. The detailed bindings listing includes read and write counts, which can differ with scheduling.
+All six cases produced identical complete files with the tested runtime compiler for both original and reconstructed Cg. The desktop SDK can differ in version and identifier fields. The lighting vertex shader uses 12 primary attribute words, 75 secondary attribute words and 16 temporary words. CTest checks backend streams for the triangle with either configured reference and for all four local pairs with psp2cgc.
 
 ### Vertex scheduling
 
-The extended vertex path retains groups of matrix results until allocation. A single VPCK loads the vector into i0. Repeated VDP3 or VDP4 instructions use a four-word matrix stride. Computed values occupy aligned contiguous lanes until their final use. Terminal expressions can write straight to the output bank. If allocation fails the compiler retries scalar lowering.
+The extended vertex path retains groups of matrix results until allocation. VPCK loads vector inputs into internal registers. Repeated VDP3 or VDP4 instructions use a four-word matrix stride. Computed values occupy aligned contiguous lanes until their final use. Terminal expressions can write straight to the output bank. If allocation fails the compiler retries scalar lowering.
 
 For compatible vertex inputs, two independent normalizations share internal registers and reuse primary attributes after their last read. A terminal matrix projection can overlap two uniform loads with a reciprocal square root and a multiply. A separate power calculation can pair its exponent with a diffuse dot. The compiler checks the dependency graph and retains the existing scalar path when the required register lifetimes or input shapes do not fit. See the [dual-issue encoding notes](USSE.md#compiler-encoding-notes).
 
 Uniform-only arithmetic runs in the secondary stream. A shared transpose uses eight VPCK instructions to prepare one 4x4 operand for primary matrix products. Under fast math the compiler drops zero-weight columns and expands 4x4 determinants along the last column to share cofactors with inverse translations. This can change rounding, signed zeros and results involving non-finite inputs.
 
-Run `ctest --preset compiler -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produces identical gxputils files on each tested host. The optional `local_vertex_pair` test enforces this with `check_cg.py --require-pair-bytes`. This compares the two gxputils compilations. Use `--require-backend-streams` for the stricter comparison with the supplied reference. Hardware rendering remains unverified.
+The [inverse-lighting schedule](../src/compiler/lighting.hpp) handles a specific combination of non-dependent vertex transforms, inverse-view camera direction, diffuse and specular lighting. The compiler checks the expression graph, output widths and register layout before choosing it. Secondary code shares cofactors and stores three transposed columns in scratch registers. Primary code computes the eye vector first and gathers the last column after shading. A public test varies input and matrix order and checks that changing the camera subtraction bypasses this schedule. This coverage does not imply general instruction parity.
+
+Run `ctest --preset desktop -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produces identical gxputils files on each tested host. When the lighting pair is available, `local_vertex_pair` runs `check_cg.py` with both `--require-pair-bytes` and `--require-backend-streams` to check file equality between compilations and instruction equality with the supplied reference. This test runs without an SDK. Hardware rendering remains unverified.
 
 ## Pinned source and licensing
 
-The [included compiler core](../third_party/open-shacccg/) records its upstream revision, license and local changes. The [bootstrap script](../cmake/BuildShaderDeps.cmake) pins the remaining dependencies. The compiler preset links static libraries. Preserve applicable copyright, license, attribution and notice files when distributing a compiler-enabled build, including the component-specific notices in the linked files.
+The [included compiler core](../third_party/open-shacccg/) records its upstream revision, license and local changes. The [bootstrap script](../cmake/BuildShaderDeps.cmake) pins the remaining dependencies. The desktop preset links static libraries. Preserve applicable copyright, license, attribution and notice files when distributing a desktop build, including the component-specific notices in the linked files.
 
 | Project and contributors | Revision and license |
 | --- | --- |

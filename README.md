@@ -2,11 +2,11 @@
 
 Inspect PlayStation Vita GXP 1.4 and 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported straight-line shaders to Cg](#decompile-to-cg) and optionally [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. GLSL and SPIR-V output and native GXM rendering are [planned](ROADMAP.md).
+**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported straight-line shaders to Cg](#decompile-to-cg) and [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. GLSL and SPIR-V output and native GXM rendering are [planned](ROADMAP.md).
 
 ## Build and test
 
-Use CMake 3.24 or newer with C99 and C++20 compilers. From the repository root on Windows, Linux or macOS, run
+Install Git, CMake 3.24 or newer, Python 3, and a toolchain supporting C99 and C++20. The first desktop configure downloads and builds the pinned Khronos dependencies. Allow time for this one-time build. From the repository root on Windows, Linux or macOS, run
 
 ```sh
 cmake --preset desktop
@@ -122,22 +122,13 @@ The experimental Cg backend supports straight-line vertex and fragment expressio
 
 An unresolved instruction, missing output or unsupported binding produces exit code 1 and no source. Use `pseudocode` to inspect partial results. See [Cg reconstruction](docs/USSE.md#cg-reconstruction) for supported interfaces and assumptions.
 
-With a local `psp2cgc` installation, [enable SDK round-trip tests](docs/COMPILER.md#optional-sdk-comparison) and run `ctest --preset compiler -R psp2cgc -V` to check both raw instruction streams independently of header metadata.
+With a local `psp2cgc` installation, [enable SDK round-trip tests](docs/COMPILER.md#optional-sdk-comparison) and run `ctest --preset desktop -R psp2cgc -V` to check both raw instruction streams independently of header metadata.
 
 ## Compile Cg to GXP
 
-The optional `compiler` preset builds the [included open-shacccg core](third_party/open-shacccg/) into the desktop CLI. Both public triangle stages match the instruction streams from psp2cgc and libshacccg in local tests. The extended vertex backend supports secondary uniform calculations, repeated matrix dot products and selected dual-issue vertex instructions. More complex programs can still differ from the reference instruction streams. The regular `desktop` and `vita` presets stay independent of the compiler. See [compiler setup and dependency licenses](docs/COMPILER.md) for prerequisites and troubleshooting.
+Every desktop CLI includes the [editable open-shacccg core](third_party/open-shacccg/). The [compiler tests](docs/COMPILER.md#local-comparison-results) compare both instruction streams with psp2cgc and libshacccg. All six tested shaders match. Other shaders may use different schedules or unsupported features. The C99 library and Vita builds remain independent of the desktop compiler dependencies.
 
-From the repository root, use an x64 Visual Studio developer shell on Windows or a Linux shell with Ninja. The first command downloads pinned sources into `build/upstream` and builds the dependencies locally.
-
-```sh
-cmake -E env CMAKE_GENERATOR=Ninja cmake -P cmake/BuildShaderDeps.cmake
-cmake --preset compiler
-cmake --build --preset compiler
-ctest --preset compiler
-```
-
-Put the compiler-enabled executable on PATH. Use a new output filename for each invocation.
+Put the desktop executable on PATH. Use a new output filename for each invocation.
 
 ```sh
 gxputils compile shader.cg --stage vertex -o shader.gxp
@@ -192,7 +183,7 @@ This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to
 
 Use `-DGXP_BUILD_VITA_COMPILER=ON` to build the [runtime Cg compiler](examples/vita/compiler/). It uses an installed `libshacccg.suprx` and writes GXP files without GPU submission. The optional Vita3K regression compares original and decompiled sources against each other, supplied GXP files and a local desktop SDK.
 
-**Do not run GXP Triangle 01.00.** A physical Vita showed a system-wide black screen until reboot. Version 01.01 replaces the renderer with a CPU-only diagnostic. First build the [compiler preset](docs/COMPILER.md) in WSL. Then run the following in the same shell.
+**Do not run GXP Triangle 01.00.** A physical Vita showed a system-wide black screen until reboot. Version 01.01 replaces the renderer with a CPU-only diagnostic. First build the [desktop preset](docs/COMPILER.md) in WSL. Then run the following in the same shell.
 
 ```sh
 cmake --preset vita -DGXP_BUILD_VITA_TRIANGLE=ON

@@ -1,5 +1,6 @@
 #include "lower.hpp"
 #include "dual.hpp"
+#include "lighting.hpp"
 #include "gxp/gxp_writer.hpp"
 #include "usse/usse.hpp"
 #include <spirv_cross/spirv_cross.hpp>
@@ -749,8 +750,7 @@ struct Lowering : Graph {
         emit(PhaseSemantic{});
         vectorPath = fragment ? fragmentMad() : vertexCopies();
         if (!vectorPath && optimizeVertex) {
-            schedule();
-            outputMoves();
+            if (!schedule()) outputMoves();
         } else if (!vectorPath) scalarCode();
         if (!fragment) {
             uint64_t word;
@@ -1263,7 +1263,123 @@ struct Lowering : Graph {
         return order;
     }
 
-    void schedule() {
+    // Specialize only a proven data-flow pattern. Rebuild the required
+    // expressions against a private copy of the intern table: an expression
+    // missing from the shader gets a new ID and cannot match an output.
+    bool inverseLighting() {
+        if (!projection.product || !dualExp || roots.size() < 12 ||
+            image.primary_register_count < 12 || image.default_uniform_buffer_count > 101) return false;
+        for (unsigned j = 12; j < roots.size(); ++j)
+            if (!copied.count(j & ~1u)) return false;
+        for (uint8_t index : {0, 1}) {
+            auto it = outputs.find({6, index});
+            if (it == outputs.end() || stored.at(it->second).rows != 3) return false;
+        }
+
+        const auto &p = pairPlan;
+        const auto &normal = transforms[p.normal];
+        const auto &point = transforms[p.point];
+        const auto &world = transforms[nodes[point.vector.front()].a];
+        const auto &product = *projection.product;
+        if (!world.appendOne || world.matrix != point.matrix ||
+            nodes[world.vector.front()].op != Math::Input ||
+            nodes[normal.vector.front()].op != Math::Input ||
+            nodes[world.vector.front()].slot.bank != Bank::PrimaryAttribute ||
+            nodes[normal.vector.front()].slot.bank != Bank::PrimaryAttribute ||
+            world.matrix.size() != 16 || nodes[world.matrix.front()].op != Math::Input ||
+            normal.vector.size() != 3 || point.width != 4) return false;
+        for (unsigned i = 0; i < 3; ++i)
+            for (unsigned j = 0; j < 3; ++j)
+                if (normal.matrix[i * (normal.matrix.size() == 9 ? 3 : 4) + j] !=
+                    world.matrix[i * 4 + j]) return false;
+
+        const Node &specular = nodes[roots[8]];
+        if (specular.op != Math::Mul) return false;
+        const Node &factor = nodes[specular.b];
+        const Node &power = nodes[nodes[dualExp].a];
+        if (factor.op != Math::Mul || factor.a != dualExp || power.op != Math::Mul) return false;
+        Slot color = nodes[specular.a].slot;
+        if (color.bank != Bank::SecondaryAttribute || color.lane()) return false;
+        for (Id id : {power.b, factor.b})
+            if (nodes[id].op != Math::Input || nodes[id].slot.bank != Bank::SecondaryAttribute)
+                return false;
+        unsigned literalBase = (image.default_uniform_buffer_count + 2) & ~1u;
+        lighting::Layout l{nodes[world.matrix.front()].slot.word,
+                           nodes[product.vector.front()].slot.word,
+                           nodes[product.matrix.front()].slot.word,
+                           p.light.word, color.word, nodes[power.b].slot.word,
+                           nodes[factor.b].slot.word, literalBase,
+                           nodes[normal.vector.front()].slot.word, nodes[world.vector.front()].slot.word};
+        // Transposing in place must not overwrite a later uniform read.
+        if (l.view == l.model || l.view == l.projection || l.light % 4 ||
+            l.reciprocal() == l.minorZ()) return false;
+        for (unsigned slot : {l.color, l.color + 1, l.color + 2, l.exponent, l.gain})
+            if (slot >= l.view && slot < l.view + 16) return false;
+        for (const auto &entry : uniforms) {
+            const auto &uniform = entry.second;
+            unsigned start = nodes[uniform.lanes.front()].slot.word;
+            unsigned end = start + unsigned(uniform.lanes.size());
+            if (start <= l.reciprocal() && end > l.reciprocal()) return false;
+            if (start < l.view + 16 && end > l.view && uniform.lanes != product.vector) return false;
+        }
+
+        Graph g = *this;
+        Id one = g.make(Math::Literal, 0x3f800000);
+        Id neg = g.make(Math::Literal, 0xbf800000);
+        Id zero = g.make(Math::Literal, 0);
+        if (roots[7] != one || roots[11] != one) return false;
+        Value view{4, product.vector};
+        Id scale = g.mul(one, g.make(Math::Rcp, g.determinant(view)));
+        Lanes eye, incident, reflected;
+        for (unsigned i = 0; i < 3; ++i) {
+            Value minor{3, {}};
+            for (unsigned col = 0; col < 3; ++col)
+                for (unsigned row = 0; row < 4; ++row)
+                    if (row != i) minor.lanes.push_back(view.at(col, row));
+            Id cofactor = g.determinant(minor);
+            if (i != 1) cofactor = g.mul(cofactor, neg);
+            eye.push_back(g.make(Math::Sub, g.mul(cofactor, scale), point.vector[i]));
+            incident.push_back(g.mul(p.directionLanes[i], neg));
+        }
+        Id length = g.make(Math::Rsqrt, g.sum(eye, eye));
+        for (Id &x : eye) x = g.mul(x, length);
+        Id cosine = g.sum(incident, p.normalLanes);
+        Id twice = g.make(Math::Add, cosine, cosine);
+        for (unsigned i = 0; i < 3; ++i)
+            reflected.push_back(g.make(Math::Sub, incident[i], g.mul(twice, p.normalLanes[i])));
+        Id highlight = g.make(Math::Max, g.sum(reflected, eye), zero);
+        if (g.make(Math::Log, highlight) != power.a) return false;
+        Id diffuse = g.make(Math::Max, g.sum(p.normalLanes, p.directionLanes), zero);
+        for (unsigned i = 0; i < 3; ++i) {
+            if (nodes[roots[8 + i]].op != Math::Mul) return false;
+            Id channel = nodes[roots[8 + i]].a;
+            if (!consecutive(channel, color, i) || g.mul(channel, diffuse) != roots[4 + i] ||
+                g.mul(channel, specular.b) != roots[8 + i]) return false;
+        }
+
+        // Pad to a pair boundary with room for minorZ. Indices in
+        // container 19 are relative to the first literal, not SA zero.
+        image.default_uniform_buffer_count = literalBase;
+        containers.front().size_in_f32 = uint16_t(literalBase);
+        literals = {{0, 0x3f800000}, {1, 0xbf800000}, {2, 0x40000000}};
+        image.data_buffer_count = uint32_t(literals.size());
+        image.temp_register_count = 16;
+        image.secondary_register_count = uint16_t(l.minorX() + 1);
+        lighting::Secondary setup{{secondary}};
+        setup.translationMinors(l);
+        setup.determinant(l);
+        setup.transpose(l);
+        lighting::Primary vertex{{code}};
+        vertex.eye(l);
+        vertex.directions(l);
+        vertex.projectRows(l);
+        vertex.shade(l);
+        vertex.clip(l);
+        return true;
+    }
+
+    // Return true when the selected profile also emits the final outputs.
+    bool schedule() {
         // Keep matrix products in the primary stream and prepare only
         // the transposed operand in secondary attributes.
         for (Id id = 1; id < nodes.size(); ++id) {
@@ -1303,6 +1419,7 @@ struct Lowering : Graph {
         planDual();
         planProjection();
         planExpDot();
+        if (inverseLighting()) return true;
         fuseProducts();
         for (bool setup : {true, false}) {
             Pool pool;
@@ -1376,6 +1493,7 @@ struct Lowering : Graph {
                     if (n.uniform && n.slot.bank == Bank::Temp) n.slot.bank = Bank::SecondaryAttribute;
             } else image.temp_register_count = pool.high;
         }
+        return false;
     }
 
     void scalarCode() {

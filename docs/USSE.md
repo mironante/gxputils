@@ -262,3 +262,5 @@ The [dual-issue encoder](../src/compiler/dual.hpp) supports five F32 pairs. Both
 | FEXP | VDP | Replace the exponent input in i0 while writing a scalar dot to a reusable primary attribute |
 
 For the overlapping row loads, the vector destination aliases use paired addresses 124 and 125. Ordinary VMUL uses 60 and 61 for the same internal registers. A scalar VDUAL destination in the primary attribute bank uses word addressing.
+
+The inverse-lighting secondary program uses another F32 dual-issue form. VMAD subtracts products to complete a minor in i0 while VMOV preserves two components of the rotated row for the determinant. In this stream, PA encodings address secondary attributes. The view matrix can be transposed in place after its last cofactor use. SMLSI controls repeated moves and packs during the transpose. Literal indices are relative to container 19, including when padding separates the last uniform from the first literal.

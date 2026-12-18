@@ -282,7 +282,60 @@ Result main(float3 p : POSITION, float2 uv : TEXCOORD0, float3 n : NORMAL) {
             math.isclose(a, b, abs_tol=1e-6) for a, b in zip(actual, expected)), actual
 
 
+def check_inverse_lighting(directory):
+    # Use a generated minor expansion and a different resource order.
+    def minor(channels):
+        rows = ", ".join(f"camera[{i}].{channels}" for i in range(3))
+        return f"determinant(float3x3({rows}))"
+
+    source = """
+uniform float4x4 projection;
+uniform float4x4 model;
+uniform float4x4 camera;
+uniform float3 lamp;
+uniform float3 rgb;
+uniform float gloss;
+uniform float strength;
+struct Result {
+    float4 pos : POSITION;
+    float3 matte : COLOR0;
+    float3 shine : COLOR1;
+    float2 uv : TEXCOORD1;
+};
+Result main(float3 normal : NORMAL, float3 coord : POSITION, float2 uv : TEXCOORD1) {
+    Result r;
+    float3 eye = float3(-MINOR_X, MINOR_Y, -MINOR_Z) * (1.0 / determinant(camera));
+    float4 q = mul(model, float4(coord, 1));
+    float3 n = normalize(mul(model, float4(normal, 0)).xyz);
+    float3 light = normalize(lamp - mul(model, q).xyz);
+    float3 v = normalize(eye - q.xyz);
+    float glossTerm = pow(max(dot(reflect(-light, n), v), 0.0), gloss);
+    r.shine = rgb * (glossTerm * strength);
+    r.matte = rgb * max(dot(n, light), 0.0);
+    r.uv = uv;
+    r.pos = mul(mul(projection, camera), q);
+    return r;
+}
+"""
+    for axis, channels in zip("XYZ", ("yzw", "xzw", "xyw")):
+        source = source.replace("MINOR_" + axis, minor(channels))
+    bindings, listing = compile_shader(source, "vertex", directory, "camera")
+    assert "Primary (74)" in listing and "Secondary (53)" in listing, listing
+    assert "literal 0x40000000 -> sa60" in bindings
+    assert "sa32.yzw" in listing and "sa16.xyzw" in listing
+    assert "pa4+pa6.xyzx" in listing
+    assert "VMUL F32 pa4.x" in listing and "pa0+pa2.xyzx" in listing
+    assert listing.index("pa0+pa2.xyzx") < listing.index("VSSQ pa0.x")
+    assert "NORMAL" in cli("decompile", directory / "camera.gxp", "--target", "cg")
+    assert "VDUAL F32 VMAD" in listing and "unresolved" not in bindings
+    # A change of sign must bypass the specialized cofactor path.
+    _, other = compile_shader(source.replace("eye - q.xyz", "eye + q.xyz"),
+                              "vertex", directory, "other_eye")
+    assert "VDUAL F32 VMAD" not in other
+
+
 def main(directory):
+    check_inverse_lighting(directory)
     check_dual(directory)
     check_matrix_chain(directory)
     check_vita_triangle(directory)

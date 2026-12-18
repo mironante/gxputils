@@ -13,14 +13,14 @@ The vertex shader expands a float2 position and passes two colors. The fragment 
 
 ## Build in WSL
 
-Install VitaSDK and follow the [compiler bootstrap](../../../docs/COMPILER.md#build) once in WSL. From the repository root, run
+Install VitaSDK and the [desktop build prerequisites](../../../docs/COMPILER.md#build) in WSL. From the repository root, run
 
 ```sh
 export VITASDK=/usr/local/vitasdk
 export PATH="$VITASDK/bin:$PATH"
-cmake --preset compiler
-cmake --build --preset compiler
-ctest --preset compiler -R compiler_math
+cmake --preset desktop
+cmake --build --preset desktop
+ctest --preset desktop -R compiler_math
 cmake --preset vita -DGXP_BUILD_VITA_TRIANGLE=ON
 cmake --build --preset vita
 ```

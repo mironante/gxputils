@@ -3,8 +3,13 @@ if(CMAKE_CROSSCOMPILING)
 endif()
 set(upstream "${CMAKE_CURRENT_LIST_DIR}/../build/upstream")
 set(prefix "${CMAKE_CURRENT_LIST_DIR}/../build/compiler-${CMAKE_HOST_SYSTEM_NAME}/install")
-if(NOT EXISTS "${prefix}/include/glslang")
-    message(FATAL_ERROR "Run cmake -P cmake/BuildShaderDeps.cmake before configuring the compiler")
+if(NOT EXISTS "${prefix}/include/glslang" OR NOT EXISTS "${prefix}/include/spirv_cross/spirv_cross.hpp"
+   OR NOT EXISTS "${upstream}/glslang/glslang/MachineIndependent/localintermediate.h"
+   OR NOT EXISTS "${upstream}/SPIRV-Headers/include/spirv/unified1/GLSL.std.450.h")
+    message(STATUS "Preparing pinned shader dependencies for the desktop CLI")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "CMAKE_GENERATOR=${CMAKE_GENERATOR}"
+                    "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/BuildShaderDeps.cmake"
+                    COMMAND_ERROR_IS_FATAL ANY)
 endif()
 list(PREPEND CMAKE_PREFIX_PATH "${prefix}")
 set(OPENSHACCG_ENABLE_GLSLANG ON CACHE BOOL "" FORCE)
@@ -18,4 +23,3 @@ target_include_directories(openshacccg_core PRIVATE "${upstream}/SPIRV-Headers/i
 target_sources(openshacccg_core PRIVATE src/compiler/lower.cpp)
 target_sources(gxputils PRIVATE src/compile.cpp)
 target_link_libraries(gxputils PRIVATE openshacccg_core)
-target_compile_definitions(gxputils PRIVATE GXP_ENABLE_OPENSHACCCG=1)

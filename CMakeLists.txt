@@ -6,7 +6,6 @@ if(CMAKE_CROSSCOMPILING)
     set(host_defaults OFF)
 endif()
 option(GXP_BUILD_CLI "Build gxputils" ${host_defaults})
-option(GXP_ENABLE_OPENSHACCCG "Build the experimental desktop Cg compiler" OFF)
 option(GXP_BUILD_TESTS "Build host tests" ${host_defaults})
 
 option(GXP_BUILD_VITA_SAMPLE "Build the C++ Vita inspector VPK" OFF)
@@ -48,11 +47,7 @@ if(GXP_BUILD_CLI)
     add_executable(gxputils src/main.cpp ${listing_sources})
     target_link_libraries(gxputils PRIVATE gxp::core)
     target_compile_definitions(gxputils PRIVATE GXP_VERSION="${PROJECT_VERSION}")
-    if(GXP_ENABLE_OPENSHACCCG)
-        include(cmake/OpenShaccCg.cmake)
-    endif()
-elseif(GXP_ENABLE_OPENSHACCCG)
-    message(FATAL_ERROR "GXP_ENABLE_OPENSHACCCG needs GXP_BUILD_CLI")
+    include(cmake/OpenShaccCg.cmake)
 endif()
 
 if(GXP_BUILD_TESTS)
@@ -110,49 +105,43 @@ if(GXP_BUILD_TESTS)
         add_test(NAME cg_errors COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cg_errors.cmake")
         set_tests_properties(cg_vertex cg_fragment cg_errors PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
-        if(GXP_ENABLE_OPENSHACCCG)
-            find_package(Python3 REQUIRED COMPONENTS Interpreter)
-            set(GXP_PSP2CGC "" CACHE FILEPATH "Optional local reference compiler for SDK round trips")
-            set(GXP_VITA3K "" CACHE FILEPATH "Optional Vita3K executable for runtime Cg tests")
-            set(GXP_VITA3K_STORAGE "" CACHE PATH "Vita3K storage with GXPC00001 installed")
-            if(GXP_VITA3K AND GXP_VITA3K_STORAGE)
-                set(runtime_args --vita3k "${GXP_VITA3K}" --storage "${GXP_VITA3K_STORAGE}"
-                                 --require-layout --require-backend-streams --require-runtime-bytes)
-                if(GXP_PSP2CGC)
-                    list(APPEND runtime_args --psp2cgc "${GXP_PSP2CGC}")
-                endif()
-                add_test(NAME compare_shacccg COMMAND Python3::Interpreter
-                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_shacccg.py" $<TARGET_FILE:gxputils>
-                         ${runtime_args})
-                set_tests_properties(compare_shacccg PROPERTIES RUN_SERIAL TRUE)
-            endif()
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(GXP_PSP2CGC "" CACHE FILEPATH "Optional local reference compiler for SDK round trips")
+        set(GXP_VITA3K "" CACHE FILEPATH "Optional Vita3K executable for runtime Cg tests")
+        set(GXP_VITA3K_STORAGE "" CACHE PATH "Vita3K storage with GXPC00001 installed")
+        if(GXP_VITA3K AND GXP_VITA3K_STORAGE)
+            set(runtime_args --vita3k "${GXP_VITA3K}" --storage "${GXP_VITA3K_STORAGE}"
+                             --require-layout --require-backend-streams --require-runtime-bytes)
             if(GXP_PSP2CGC)
-                add_test(NAME compare_psp2cgc COMMAND Python3::Interpreter
-                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare_cg.py" $<TARGET_FILE:gxputils>
-                         --psp2cgc "${GXP_PSP2CGC}" --require-layout --require-backend-streams --require-sdk-streams)
-                foreach(shader IN ITEMS clear_v clear_f vertexShader fragmentShader)
-                    if(EXISTS "${samples_dir}/${shader}.gxp" AND EXISTS "${samples_dir}/${shader}.cg")
-                        set(backend_args)
-                        if(shader MATCHES "^(clear_v|clear_f|fragmentShader)$")
-                            list(APPEND backend_args --require-backend-streams)
-                        endif()
-                        add_test(NAME local_psp2cgc_${shader} COMMAND Python3::Interpreter
-                                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
-                                 --psp2cgc "${GXP_PSP2CGC}" --require-sdk-streams ${backend_args} "${samples_dir}/${shader}.gxp")
-                    endif()
-                endforeach()
+                list(APPEND runtime_args --psp2cgc "${GXP_PSP2CGC}")
             endif()
-            if(EXISTS "${samples_dir}/vertexShader.gxp" AND EXISTS "${samples_dir}/vertexShader.cg")
-                add_test(NAME local_vertex_pair COMMAND Python3::Interpreter
-                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
-                         --require-pair-bytes "${samples_dir}/vertexShader.gxp")
-            endif()
-            add_test(NAME compiler_math COMMAND Python3::Interpreter
-                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler_math.py" $<TARGET_FILE:gxputils>)
-            add_test(NAME compile_cg COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
-                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_cg.cmake")
-            set_tests_properties(compile_cg PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
+            add_test(NAME compare_shacccg COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_shacccg.py" $<TARGET_FILE:gxputils>
+                     ${runtime_args})
+            set_tests_properties(compare_shacccg PROPERTIES RUN_SERIAL TRUE)
         endif()
+        if(GXP_PSP2CGC)
+            add_test(NAME compare_psp2cgc COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare_cg.py" $<TARGET_FILE:gxputils>
+                     --psp2cgc "${GXP_PSP2CGC}" --require-layout --require-backend-streams --require-sdk-streams)
+            foreach(shader IN ITEMS clear_v clear_f vertexShader fragmentShader)
+                if(EXISTS "${samples_dir}/${shader}.gxp" AND EXISTS "${samples_dir}/${shader}.cg")
+                    add_test(NAME local_psp2cgc_${shader} COMMAND Python3::Interpreter
+                             "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
+                             --psp2cgc "${GXP_PSP2CGC}" --require-sdk-streams --require-backend-streams "${samples_dir}/${shader}.gxp")
+                endif()
+            endforeach()
+        endif()
+        if(EXISTS "${samples_dir}/vertexShader.gxp" AND EXISTS "${samples_dir}/vertexShader.cg")
+            add_test(NAME local_vertex_pair COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
+                     --require-pair-bytes --require-backend-streams "${samples_dir}/vertexShader.gxp")
+        endif()
+        add_test(NAME compiler_math COMMAND Python3::Interpreter
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler_math.py" $<TARGET_FILE:gxputils>)
+        add_test(NAME compile_cg COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_cg.cmake")
+        set_tests_properties(compile_cg PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
         set_tests_properties(cg_vertex PROPERTIES PASS_REGULAR_EXPRESSION
             "Output main[(]float4 testTint : POSITION[)].*OUT.POSITION = testTint.*return OUT")
         set_tests_properties(cg_fragment PROPERTIES PASS_REGULAR_EXPRESSION
