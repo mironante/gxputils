@@ -2,7 +2,7 @@
 
 Inspect PlayStation Vita GXP 1.4 and 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported linear and structured shaders to Cg](#decompile-to-cg) and [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. The CLI also [exports and imports GLSL and SPIR-V](#glsl-and-spir-v). The [Vita cube](examples/vita/cube/) renders packaged Cg and GLSL shaders and can compile Cg at runtime.
+**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported linear and structured shaders to Cg](#decompile-to-cg) and [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. The CLI also [exports and imports GLSL and SPIR-V](#glsl-and-spir-v). The [Vita cube](examples/vita/cube/) renders packaged shaders and can compile Cg or GLSL at runtime.
 
 ## Build and test
 
@@ -155,7 +155,7 @@ GLSL output uses Vulkan GLSL 450. Both export paths require complete linear or s
 
 ## Compile Cg to GXP
 
-The [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler) in `gxp::core` runs on Vita without heap allocation. `gxp_compile_cg` supports all 20 [public Cg fixtures](tests/shaders/), including arithmetic, branches, loops and matrix transforms. `gxp_compile_glsl` accepts the cube’s GLSL 450 layouts and expressions. Both APIs are available to C and C++ callers.
+The [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler) in `gxp::core` runs on Vita without heap allocation. `gxp_compile_cg` and `gxp_compile_glsl` produce identical GXP files for all 20 [public Cg and GLSL pairs](tests/shaders/), including arithmetic, branches, loops and matrix transforms. See the [desktop and embedded comparison](tests/shaders/README.md#binary-comparison) for differences between backends. Both APIs are available to C and C++ callers.
 
 Every desktop CLI includes the [editable open-shacccg core](third_party/open-shacccg/). The [compiler tests](docs/COMPILER.md#local-comparison-results) compare both instruction streams with psp2cgc and libshacccg. All six tested shaders match. Other shaders may use different schedules or unsupported features. The C99 library and Vita builds remain independent of the desktop compiler dependencies.
 

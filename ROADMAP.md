@@ -4,6 +4,14 @@ The portable library powers the desktop CLI and Vita examples. Version numbers g
 
 The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they can be checked against reference compilers and the textured cube. Full control-flow translation still needs the unresolved USSE and binding work below. Emulator results and physical hardware checks are tracked separately.
 
+## Remaining priorities
+
+1. **Comparison and distribution.** Turn the [shader pair checks](tests/shaders/README.md#binary-comparison) into a user-facing `compare` command, add batch conversion, then package the CLI and C99 headers. Test clean builds on Windows, Linux and macOS.
+2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, address dynamic indexing and computed texture coordinates, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
+3. **Evidence needed.** Track partial USSE encodings against independent traces or new fixtures. Verify runtime compilation, stage linkage and rendering on hardware separately from emulator tests. The old triangle renderer remains disabled pending investigation.
+
+These priorities describe the order of work. Each milestone below retains its own completion criteria.
+
 ## 0.1 — Foundation and inspection
 
 - [x] Initialize Git, C99 static library, CMake presets and C++20 desktop CLI.
@@ -100,8 +108,9 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [x] Compare seven embedded Cg variants byte for byte with desktop open-shacccg.
 - [x] Compile all 20 public shaders with the C99 library. Exercise arithmetic, scalar comparisons, nested selections, loops, swizzles, vector constructors and matrix products.
 - [x] Compile the GLSL 450 cube sources on Vita through `gxp_compile_glsl` and verify both stages against Cg in Vita3K.
-- [ ] Generalize embedded GLSL layouts and expressions, support more constant values and add dynamic indexing.
-- [ ] Verify the LIVE CG option and controls on a physical Vita.
+- [x] Compile [all 20 GLSL equivalents](tests/shaders/) and check complete GXP equality with embedded Cg. Compare both languages separately with desktop open-shacccg.
+- [ ] Support additional constants and dynamic indexing in the embedded compiler.
+- [ ] Verify the LIVE CG and LIVE GLSL options and controls on a physical Vita.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.
 - [x] Disable the 01.00 renderer after a reported physical Vita black screen requiring reboot. Build a CPU-only diagnostic with separate logging.

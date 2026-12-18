@@ -34,9 +34,16 @@ The embedded compiler accepts a subset of Cg with a single `main` function. Its 
 
 ### Embedded GLSL
 
-`gxp_compile_glsl` uses the same signature and buffer contract as `gxp_compile_cg`. Its GLSL 450 frontend checks the specific declarations, ordering and operations shown in [cube.vert](../examples/vita/cube/cube.vert) and [cube.frag](../examples/vita/cube/cube.frag). Identifiers can change. The vertex stage transforms position and forwards UV. The fragment stage samples a 2D texture and multiplies by tint. Both frontends share the optimized USSE emitter and GXP writer. The desktop CLI uses glslang and open-shacccg for broader language coverage.
+`gxp_compile_glsl` uses the same signature and buffer contract as `gxp_compile_cg`. The GLSL 450 frontend and Cg frontend share expression lowering, branches, loop updates, register allocation and GXP writing. The GLSL path checks that every output is assigned before a return and on every path reaching the end of `main`. The [public shaders](../tests/shaders/) show the supported syntax.
 
-[Embedded comparison tests](../tests/embedded.py) compare complete binaries for seven Cg variants and both GLSL cube stages. [Corpus tests](../tests/corpus.py) validate all 20 embedded Cg outputs and export Cg, GLSL and SPIR-V. The Vita3K capture checks both runtime languages against packaged shaders.
+- Supply a single `void main()` with explicit layouts. Location 0 carries the vec2 or vec4 position attribute, location 1 the optional UV attribute. Write `gl_Position` and optionally a vec4 color at location 0 or pass through UV at location 2.
+- Fragment shaders write a vec4 at location 0. Use `texture(sampler, uv)` with a sampler2D at binding 0 and UV at location 2. Coordinates must come directly from the input.
+- Declare vec4 uniforms in one anonymous-instance block at binding 16 for vertices or 17 for fragments. Use `row_major` for mat4. The parser accepts explicit set 0 and `std140`. Use `matrix * vector`, `vector * matrix` or nested products with parentheses.
+- The same expression and storage limits as embedded Cg apply. The compiler accepts a limited grammar and does not perform full GLSL validation.
+
+Both frontends share the optimized USSE emitter and GXP writer. The desktop CLI uses glslang and open-shacccg for broader language coverage.
+
+[Embedded comparison tests](../tests/embedded.py) compare complete binaries for seven Cg variants and both GLSL cube stages. [Corpus tests](../tests/corpus.py) validate all 20 embedded Cg outputs and export Cg, GLSL and SPIR-V. The [pair regression](../tests/shader_pairs.py) compares the entire GXP and both instruction streams for each Cg/GLSL pair. The Vita3K capture checks both runtime languages against packaged cube shaders.
 
 ## Build
 
@@ -141,7 +148,7 @@ The desktop preset builds the [editable desktop core](../third_party/open-shaccc
 
 The [Vita triangle](../examples/vita/triangle/) exercises a second color varying. The upstream location-based profile can encode fragment `COLOR1` as `TEXCOORD1`. The adapter sends that case to semantic-aware lowering. The host test checks both stage interfaces and evaluates the triangle and background colors.
 
-The bundled backend compiles all [20 public Cg fixtures](../tests/shaders/). The multi-block path handles ordered scalar F32 less-than and greater-than tests, structured selections and loops with a shared output block. Incoming edges copy scalar and vector phi values through scratch words before overwriting destinations. The path reserves distinct temporaries for computed lanes and rejects allocations beyond 120 words. Uniform-only fragments need no varying iterator. The corpus checks GXP structure and Cg, GLSL and SPIR-V export with both the bundled compiler and the optional SDK. Instruction equality and hardware rendering across the entire corpus remain unverified.
+The bundled backend compiles all [20 public Cg and GLSL pairs](../tests/shaders/). The multi-block path handles ordered scalar F32 less-than and greater-than tests, structured selections and loops with a shared output block. When each predecessor writes the output separately, the backend joins those writes at the final block. Incoming edges copy scalar and vector phi values through scratch words before overwriting destinations. The path reserves distinct temporaries for computed lanes and rejects allocations beyond 120 words. Uniform-only fragments need no varying iterator. The corpus checks GXP structure and Cg, GLSL and SPIR-V export with both the bundled compiler and the optional SDK. See [binary comparison results](../tests/shaders/README.md#binary-comparison) for compiler differences. Rendering across the entire corpus remains unverified.
 
 When the upstream SPIRV-Cross path cannot compile a shader, the extension handles a straight-line F32 subset. It tracks scalar lanes through composite construction, constant extraction, shuffles, transposes, matrix products, determinants, dot products, normalize, reflect and pow. It emits USSE through the upstream encoders and GXP 1.5 writer.
 
