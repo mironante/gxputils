@@ -1,4 +1,5 @@
 #include "lower.hpp"
+#include "dual.hpp"
 #include "gxp/gxp_writer.hpp"
 #include "usse/usse.hpp"
 #include <spirv_cross/spirv_cross.hpp>
@@ -328,6 +329,9 @@ struct Lowering : Graph {
         }
     }
 
+    struct Normalization { Lanes input, output; };
+    std::vector<Normalization> normalizations;
+
     Lanes math(Op op, const Id *w) {
         unsigned ext = 0;
         if (op == OpExtInst) {
@@ -345,6 +349,7 @@ struct Lowering : Graph {
         if (ext == GLSLstd450Normalize) {
             Id inverse = make(Math::Rsqrt, sum(a.lanes, a.lanes));
             for (Id x : a.lanes) result.push_back(mul(x, inverse));
+            if (optimizeVertex && a.lanes.size() == 3) normalizations.push_back({a.lanes, result});
             return result;
         }
         if (op == OpExtInst)
@@ -591,6 +596,8 @@ struct Lowering : Graph {
             i.dst = node.slot.pair();
             i.dest_mask = node.slot.mask();
             i.src = a.pair();
+            // VCOMP uses a seven-bit paired address for i0, unlike VMUL.
+            if (a.bank == Bank::Temp && a.word == 120) i.src.num = 124;
             i.src_component = a.lane();
             i.exp2_base_dest_type = true;
             switch (node.op) {
@@ -760,10 +767,12 @@ struct Lowering : Graph {
             return n.op != Math::Literal &&
                    (n.op != Math::Input || n.slot.bank == Bank::PrimaryAttribute);
         };
-        for (auto &node : nodes) {
+        for (Id consumer = 1; consumer < nodes.size(); ++consumer) {
+            auto &node = nodes[consumer];
             if (!node.uses || (node.op != Math::Add && node.op != Math::Sub)) continue;
             for (Id id : {node.b, node.a}) {
                 auto &product = nodes[id];
+                if (id < pairPlan.start && consumer >= pairPlan.start) continue;
                 if (product.op != Math::Mul || product.uses != 1) continue;
                 if (product.uniform != node.uniform) continue;
                 if (!node.uniform && !((eligible(product.a) && !nodes[product.a].uniform) ||
@@ -820,29 +829,35 @@ struct Lowering : Graph {
     std::vector<uint64_t> secondary;
     std::set<unsigned> copied;
 
-    void dotRows(Slot dst, Slot matrix, Slot vector, const Transform &t, unsigned rows) {
+    void dotRows(Slot dst, Slot matrix, Slot vector, const Transform &t, unsigned rows, uint8_t internal = 0) {
         VpckSemantic pack;
-        pack.dst = {Bank::Temp, 124}; // i0
+        pack.dst = {Bank::Temp, uint8_t(124 + internal)};
         pack.src1 = pack.src2 = vector.pair();
         ++pack.src2.num;
         pack.dest_mask = t.vector.size() == 3 ? 7 : 15;
-        pack.no_schedule = false;
+        pack.no_schedule = internal != 0;
         emit(pack);
+        dot(dst, matrix, t.width, t.appendOne, rows, internal);
+    }
 
+    void dot(Slot dst, Slot matrix, unsigned width, bool appendOne, unsigned rows, uint8_t internal) {
         // The dot form shares VMAD's encoding. Bits 6..17 form one
         // 12-bit source swizzle, and mode 0 advances the matrix by four.
         VmadFields dot{};
         dot.control_bit_53 = false;
         dot.skip_invalid = true;
-        dot.opcode2 = t.width == 4;
-        dot.write_mask = 1;
+        dot.opcode2 = width == 4;
+        dot.gpi0_num = internal;
+        dot.no_schedule = internal != 0;
+        dot.repeat_mode = rows == 1 ? 3 : 0;
+        dot.write_mask = dst.mask();
         dot.dest_bank = dst.bank == Bank::Output ? 1 : 0;
         dot.repeat_count = uint8_t(rows - 1);
         dot.dest_num = dst.pair().num;
         dot.src1_bank = matrix.bank == Bank::SecondaryAttribute ? 3 :
                         matrix.bank == Bank::PrimaryAttribute ? 2 : 0;
         dot.src1_num = matrix.pair().num;
-        dot.gpi0_swizzle = t.appendOne ? 15 : 4;
+        dot.gpi0_swizzle = appendOne ? 15 : 4;
         constexpr unsigned identity = (1 << 3) | (2 << 6) | (3 << 9);
         dot.src1_swizzle = identity & 15;
         dot.src1_swizzle_ext = (identity >> 4) & 1;
@@ -941,6 +956,313 @@ struct Lowering : Graph {
         return false;
     }
 
+    struct PairPlan {
+        Id start = 0;
+        unsigned normal = 0, point = 0;
+        Slot light{}, scratch{}, unitNormal{}, unitDirection{};
+        Lanes normalLanes, directionLanes;
+    } pairPlan;
+
+    // Match normalize(M * n) and normalize(L - T * p). The two transforms
+    // must be independently ready, and none of the intermediate results
+    // may escape the region. Keep all other expressions on the scalar path.
+    void planDual() {
+        const Normalization *normal = nullptr, *direction = nullptr;
+        for (const auto &norm : normalizations) {
+            const auto &v = norm.input;
+            if (std::any_of(norm.output.begin(), norm.output.end(),
+                            [&](Id id) { return !nodes[id].uses; })) continue;
+            if (nodes[v[0]].op == Math::Transform && contiguous(v, 3)) {
+                if (transforms[nodes[v[0]].a].width == 3) normal = &norm;
+            } else if (nodes[v[0]].op == Math::Sub) {
+                Slot light = nodes[nodes[v[0]].a].slot;
+                if (light.bank != Bank::SecondaryAttribute || light.lane()) continue;
+                Lanes position;
+                for (unsigned j = 0; j < 3; ++j) {
+                    const auto &n = nodes[v[j]];
+                    if (n.op != Math::Sub || !consecutive(n.a, light, j)) break;
+                    position.push_back(n.b);
+                }
+                if (position.size() == 3 && nodes[position[0]].op == Math::Transform &&
+                    contiguous(position, 3)) direction = &norm;
+            }
+        }
+        if (!normal || !direction) return;
+        unsigned a = nodes[normal->input[0]].a;
+        unsigned b = nodes[nodes[direction->input[0]].b].a;
+        if (a == b) return;
+        const auto &left = transforms[a], &right = transforms[b];
+        Id start = std::min(left.first, right.first);
+        for (auto t : {&left, &right}) {
+            if (t->vector.size() > 4 || nodes[t->first].uniform ||
+                nodes[t->matrix.front()].op != Math::Input ||
+                nodes[t->matrix.front()].slot.bank != Bank::SecondaryAttribute ||
+                t->vector.back() >= start || (t->matrix.size() == 16 && nodes[t->first + 3].uses))
+                return;
+        }
+        std::map<Id, unsigned> local;
+        Lanes work;
+        for (auto norm : {normal, direction})
+            work.insert(work.end(), norm->output.begin(), norm->output.end());
+        while (!work.empty()) {
+            Id id = work.back();
+            work.pop_back();
+            const auto &n = nodes[id];
+            if (n.op == Math::Transform) continue;
+            for (Id x : {n.a, n.b}) {
+                if (!x || nodes[x].op == Math::Input) continue;
+                if (!local[x]++) work.push_back(x);
+            }
+        }
+        for (auto [id, count] : local)
+            if (nodes[id].uses != count) return;
+
+        // A primary attribute becomes available once all its readers have
+        // issued. Copied varyings and the two packs below read before writes.
+        Pool pa;
+        std::fill(pa.busy.begin() + image.primary_register_count, pa.busy.end(), true);
+        auto protect = [&](Id id) {
+            auto &n = nodes[id];
+            if (n.op == Math::Input && n.slot.bank == Bank::PrimaryAttribute)
+                pa.busy[n.slot.word] = true;
+        };
+        for (unsigned j = 0; j < roots.size(); ++j)
+            if (!copied.count(j & ~1u)) protect(roots[j]);
+        for (Id id = start; id < nodes.size(); ++id) {
+            const auto &n = nodes[id];
+            if (!n.uses || n.op == Math::Input || n.op == Math::Literal) continue;
+            if (n.op == Math::Transform) {
+                if (n.a == a || n.a == b) continue;
+                const auto &t = transforms[n.a];
+                for (Id x : t.vector) protect(x);
+                for (Id x : t.matrix) protect(x);
+            } else {
+                protect(n.a);
+                protect(n.b);
+            }
+        }
+        auto claim = [&](unsigned size) -> Slot {
+            for (unsigned i = 0; i + size <= image.primary_register_count; i += 2) {
+                auto first = pa.busy.begin() + i;
+                if (std::any_of(first, first + size, [](bool used) { return used; })) continue;
+                std::fill_n(first, size, true);
+                return {Bank::PrimaryAttribute, i};
+            }
+            return {Bank::Invalid, 0};
+        };
+        Slot scratch = claim(1), unitNormal = claim(3), unitDirection = claim(3);
+        if (scratch.bank == Bank::Invalid || unitNormal.bank == Bank::Invalid ||
+            unitDirection.bank == Bank::Invalid) return;
+        pairPlan = {start, a, b, nodes[nodes[direction->input.front()].a].slot,
+                    scratch, unitNormal, unitDirection, normal->output, direction->output};
+        for (auto [id, count] : local) nodes[id].uses = 0;
+        transforms[a].live = transforms[b].live = false;
+        for (unsigned j = 0; j < 3; ++j) {
+            nodes[normal->output[j]].slot = {Bank::PrimaryAttribute, unitNormal.word + j};
+            nodes[direction->output[j]].slot = {Bank::PrimaryAttribute, unitDirection.word + j};
+            nodes[normal->output[j]].op = nodes[direction->output[j]].op = Math::Input;
+        }
+    }
+
+    // A terminal (A * B) * position has no need for a persistent 16-word
+    // matrix. Reserve three rows below the live position and keep the fourth
+    // in i2 through its final dot. This also opens two independent loads.
+    struct Projection {
+        Transform *product = nullptr;
+        Transform *result = nullptr;
+    } projection;
+
+    void planProjection() {
+        if (!pairPlan.start) return;
+        const auto &position = transforms[pairPlan.point].vector;
+        if (position.size() != 4 || nodes[position.front()].op != Math::Transform) return;
+        for (auto &t : transforms) {
+            if (!t.live || t.vector != position || t.matrix.size() != 16 ||
+                nodes[t.matrix.front()].op != Math::Transform) continue;
+            auto &product = transforms[nodes[t.matrix.front()].a];
+            if (product.vector.size() != 16 || product.first != t.matrix.front() ||
+                nodes[product.matrix.front()].op != Math::Input ||
+                nodes[product.matrix.front()].slot.bank != Bank::SecondaryAttribute ||
+                std::any_of(t.matrix.begin(), t.matrix.end(),
+                            [&](Id id) { return nodes[id].uses != 1; })) continue;
+            bool terminal = true;
+            for (unsigned j = 0; j < 4; ++j)
+                terminal &= roots[j] == t.first + j && nodes[t.first + j].uses == 1;
+            if (!terminal) continue;
+            projection = {&product, &t};
+            return;
+        }
+    }
+
+    void emitProjection() {
+        const auto &product = *projection.product;
+        const Slot axes{Bank::SecondaryAttribute, product.transposed};
+        const Slot rows = nodes[product.matrix.front()].slot;
+        const Slot position = nodes[projection.result->vector.front()].slot;
+        // The banked VMOVs overlap the inverse length and vector scaling.
+        // Each reads the internal source before replacing it with a row.
+        code.push_back(dual::rsqrtAndLoad(rows.word));
+        code.push_back(dual::multiplyAndLoad(rows.word + 4));
+        VmovSemantic save;
+        save.dst = pairPlan.unitDirection.pair();
+        save.src = {Bank::Temp, 62};
+        save.dest_mask = 3;
+        save.no_schedule = true;
+        emit(save);
+        ++save.dst.num;
+        save.swizzle = 2;
+        save.dest_mask = 1;
+        emit(save);
+
+        dot({Bank::Temp, 0}, axes, 4, false, 4, 0);
+        dot({Bank::Temp, 4}, axes, 4, false, 4, 1);
+        dotRows({Bank::Temp, 8}, axes, {rows.bank, rows.word + 8}, product, 4);
+        dotRows({Bank::Temp, 124}, axes, {rows.bank, rows.word + 12}, product, 4);
+        dotRows({Bank::Output, 0}, {Bank::Temp, 0}, position, *projection.result, 3);
+        dot({Bank::Output, 3}, position, 4, false, 1, 2);
+    }
+
+    void emitDual() {
+        const auto &p = pairPlan;
+        // i2 stages each packed input. The two dot products leave i1
+        // holding the normal and i0 holding the point.
+        for (unsigned index : {p.normal, p.point}) {
+            const auto &t = transforms[index];
+            dotRows({Bank::Temp, index == p.normal ? 122u : 120u},
+                    nodes[t.matrix.front()].slot, nodes[t.vector.front()].slot, t, 3, 2);
+        }
+        using namespace dual;
+        code.push_back(loadAndSquare(p.light.word, p.scratch.word));
+        VcompF32Semantic rsq;
+        rsq.op = ComplexOp::Rsqrt;
+        rsq.dst = rsq.src = p.scratch.pair();
+        rsq.no_schedule = true;
+        emit(rsq);
+        code.push_back(scaleAndSubtract(p.scratch.word, p.unitNormal.word));
+        auto scaleZ = [&](Slot dst, RegisterRef v, RegisterRef factor) {
+            V32NmadSemantic mul;
+            mul.dst = Slot{dst.bank, dst.word + 2}.pair();
+            mul.dest_mask = 1;
+            mul.src1 = v;
+            mul.src2 = factor;
+            mul.src1_swizzle = {{SwizzleChannel::Z, SwizzleChannel::W,
+                                 SwizzleChannel::X, SwizzleChannel::X}};
+            for (auto &c : mul.src2_swizzle.c) c = SwizzleChannel::X;
+            mul.no_schedule = true;
+            emit(mul);
+        };
+        scaleZ(p.unitNormal, {Bank::Temp, 61}, p.scratch.pair());
+
+        // i2 now contains L - T*p. i0 can be reused for its squared
+        // length and inverse length. No internal value crosses this block.
+        dot({Bank::Temp, 120}, {Bank::Temp, 124}, 3, false, 1, 2);
+        if (projection.product) {
+            emitProjection();
+            return;
+        }
+        rsq.dst = rsq.src = {Bank::Temp, 124};
+        emit(rsq);
+        V32NmadSemantic mul;
+        mul.dst = p.unitDirection.pair();
+        mul.dest_mask = 3;
+        mul.src1 = {Bank::Temp, 62};
+        mul.src2 = {Bank::Temp, 60};
+        for (auto &c : mul.src2_swizzle.c) c = SwizzleChannel::X;
+        emit(mul);
+        scaleZ(p.unitDirection, mul.src1, mul.src2);
+    }
+
+    Id dualExp = 0;
+
+    void planExpDot() {
+        if (!pairPlan.start) return;
+        // Look up the three products and two reductions without introducing
+        // new graph nodes. All private intermediates must be single-use.
+        auto lookup = [&](Math op, Id a, Id b) -> Id {
+            auto it = cache.find({op, a, b});
+            return it == cache.end() ? 0 : it->second;
+        };
+        Id terms[3]{};
+        for (unsigned j = 0; j < 3; ++j) {
+            Id x = pairPlan.normalLanes[j], y = pairPlan.directionLanes[j];
+            terms[j] = lookup(Math::Mul, x, y);
+            if (!terms[j]) terms[j] = lookup(Math::Mul, y, x);
+            if (!terms[j] || nodes[terms[j]].uses != 1) return;
+        }
+        Id partial = lookup(Math::Add, terms[0], terms[1]);
+        Id total = lookup(Math::Add, partial, terms[2]);
+        if (!partial || nodes[partial].uses != 1 || !total || !nodes[total].uses ||
+            nodes[total].slot.bank == Bank::Output) return;
+        // Only scalar operations may follow. No later transform can clobber
+        // the internal result before the power expression consumes it.
+        Id barrier = pairPlan.start;
+        for (const auto &t : transforms)
+            if (t.live && &t != projection.product && &t != projection.result)
+                barrier = std::max(barrier, t.first);
+        for (Id id = barrier + 2; id < std::min({terms[0], terms[1], terms[2]}); ++id) {
+            auto &n = nodes[id];
+            if (n.op != Math::Exp || !n.uses || n.uniform || n.slot.bank == Bank::Output ||
+                n.a != id - 1 || nodes[n.a].uses != 1 || nodes[n.a].op != Math::Mul) continue;
+            dualExp = id;
+            for (Id term : terms) nodes[term].uses = 0;
+            nodes[partial].uses = 0;
+            nodes[total].op = Math::Input;
+            nodes[total].slot = pairPlan.scratch;
+            return;
+        }
+    }
+
+    void emitExpDot() {
+        VpckSemantic pack;
+        pack.dst = {Bank::Temp, 126};
+        pack.src1 = pack.src2 = pairPlan.unitDirection.pair();
+        ++pack.src2.num;
+        pack.dest_mask = 7;
+        emit(pack);
+        code.push_back(dual::expAndDot(pairPlan.scratch.word, pairPlan.unitNormal.word));
+    }
+
+    // After the final matrix issue, order scalar work by its consumers,
+    // independent of declaration order. Finish the exponent path before
+    // consuming its paired dot, then drain higher color outputs first.
+    Lanes issueOrder(bool setup) const {
+        Lanes order;
+        for (Id i = 1; i < nodes.size(); ++i) order.push_back(i);
+        if (setup || !dualExp) return order;
+        for (const auto &t : transforms)
+            if (t.live && t.first >= pairPlan.start && &t != projection.product &&
+                &t != projection.result) return order;
+        order.resize(pairPlan.start); // includes the pair itself
+        std::vector<bool> issued(nodes.size());
+        auto visit = [&](Id root) {
+            Lanes pending{root};
+            while (!pending.empty()) {
+                Id id = pending.back();
+                pending.pop_back();
+                if (id <= pairPlan.start) continue;
+                const auto &n = nodes[id];
+                if (n.uniform || n.op == Math::Input || n.op == Math::Transform) continue;
+                if (issued[id]) continue;
+                auto ready = [&](Id x) {
+                    return x <= pairPlan.start || issued[x] || nodes[x].uniform ||
+                           nodes[x].op == Math::Input || nodes[x].op == Math::Transform;
+                };
+                if (!ready(n.a) || !ready(n.b)) {
+                    pending.push_back(id);
+                    if (!ready(n.b)) pending.push_back(n.b);
+                    if (!ready(n.a)) pending.push_back(n.a);
+                    continue;
+                }
+                issued[id] = true;
+                if (n.uses) order.push_back(id);
+            }
+        };
+        visit(dualExp);
+        for (auto it = outputs.rbegin(); it != outputs.rend(); ++it)
+            for (Id id : stored.at(it->second).lanes) visit(id);
+        return order;
+    }
+
     void schedule() {
         // Keep matrix products in the primary stream and prepare only
         // the transposed operand in secondary attributes.
@@ -978,6 +1300,9 @@ struct Lowering : Graph {
             emit(pair);
             copied.insert(j);
         }
+        planDual();
+        planProjection();
+        planExpDot();
         fuseProducts();
         for (bool setup : {true, false}) {
             Pool pool;
@@ -985,31 +1310,53 @@ struct Lowering : Graph {
                 if (image.secondary_register_count) pool.take(image.secondary_register_count);
                 code.swap(secondary);
             }
+            if (!setup && projection.product) pool.take(12);
             auto release = [&](Id id) {
-                if (id && !--nodes[id].uses && nodes[id].slot.bank == Bank::Temp)
+                if (id && !--nodes[id].uses && nodes[id].slot.bank == Bank::Temp &&
+                    nodes[id].slot.word < pool.busy.size())
                     pool.busy[nodes[id].slot.word] = false;
             };
             Slot last{};
-            for (Id id = 1; id < nodes.size(); ++id) {
+            auto order = issueOrder(setup);
+            for (size_t pos = 0; pos < order.size(); ++pos) {
+                Id id = order[pos];
                 auto &n = nodes[id];
+                if (!setup && id == pairPlan.start) {
+                    emitDual();
+                    if (projection.product) {
+                        std::fill_n(pool.busy.begin(), 12, false);
+                        for (Id x : projection.result->vector) release(x);
+                    }
+                    for (unsigned index : {pairPlan.normal, pairPlan.point}) {
+                        for (Id x : transforms[index].vector) release(x);
+                        for (Id x : transforms[index].matrix) release(x);
+                    }
+                }
                 if (n.uniform != setup || n.op == Math::Literal || n.op == Math::Input) continue;
                 if (n.op == Math::Transform) {
                     auto &t = transforms[n.a];
-                    if (id != t.first || !t.live) continue;
+                    if (id != t.first || !t.live || &t == projection.product ||
+                        &t == projection.result) continue;
                     emitTransform(t, pool);
                     for (Id x : t.vector) release(x);
                     for (Id x : t.matrix) release(x);
                 } else {
                     if (!n.uses) continue;
-                    if (!setup && outputProductPair(id)) {
+                    if (!setup && pos + 1 < order.size() && order[pos + 1] == id + 1 && outputProductPair(id)) {
                         release(n.a);
                         release(n.b);
-                        ++id;
+                        id = order[++pos];
                         release(nodes[id].a);
                         release(nodes[id].b);
                         continue;
                     }
-                    if (n.slot.bank != Bank::Output) n.slot = {Bank::Temp, pool.take()};
+                    if (id == dualExp || id + 1 == dualExp) n.slot = {Bank::Temp, 120}; // i0
+                    else if (n.slot.bank != Bank::Output) n.slot = {Bank::Temp, pool.take()};
+                    if (id == dualExp) {
+                        emitExpDot();
+                        release(n.a);
+                        continue;
+                    }
                     for (Id x : emitArithmetic(n)) release(x);
                 }
                 last = n.slot;

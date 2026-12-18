@@ -108,17 +108,19 @@ Both source forms were checked against psp2cgc 3.5 and libshacccg 3.0 in Vita3K.
 | Public triangle fragment | 6 / 0 | 6 / 0 | Identical |
 | Local clear vertex and fragment | 4 / 0 and 2 / 0 | 4 / 0 and 2 / 0 | Identical |
 | Local textured fragment | 6 / 0 | 6 / 0 | Identical |
-| Local lighting vertex | 74 / 43 for both sources | 74 / 53 | Different |
+| Local lighting vertex | 63 / 43 for both sources | 74 / 53 | Different |
 
-The five matching cases also produced identical complete files with the tested runtime compiler. SDK identifiers can vary. CTest enforces backend stream equality for the triangle when either reference is configured and for the three matching local pairs with psp2cgc. The lighting pair still checks the SDK round trip. A strict backend comparison for that pair fails. The first mismatch is primary index 3, where the first VDP4 writes r0 instead of r12. Secondary instructions differ starting at index 0. Both source forms have the same counts but differ in instruction order. The backend uses 12 primary attributes, 82 secondary attributes and 20 temporary words. The SDK uses 12, 75 and 16 respectively. Parameter slots match. The detailed bindings listing includes read and write counts, which can differ with scheduling.
+The five matching cases also produced identical complete files with the tested runtime compiler. SDK identifiers can vary. CTest enforces backend stream equality for the triangle when either reference is configured and for the three matching local pairs with psp2cgc. The lighting pair still checks the SDK round trip. A strict backend comparison for that pair fails. The first four primary instructions match. At index 4, the SDK begins camera calculations while gxputils loads the normal. Secondary instructions differ starting at index 0. The backend uses 12 primary attributes, 82 secondary attributes and 16 temporary words. The SDK uses 12, 75 and 16 respectively. Parameter slots match. The detailed bindings listing includes read and write counts, which can differ with scheduling.
 
 ### Vertex scheduling
 
 The extended vertex path retains groups of matrix results until allocation. A single VPCK loads the vector into i0. Repeated VDP3 or VDP4 instructions use a four-word matrix stride. Computed values occupy aligned contiguous lanes until their final use. Terminal expressions can write straight to the output bank. If allocation fails the compiler retries scalar lowering.
 
+For compatible vertex inputs, two independent normalizations share internal registers and reuse primary attributes after their last read. A terminal matrix projection can overlap two uniform loads with a reciprocal square root and a multiply. A separate power calculation can pair its exponent with a diffuse dot. The compiler checks the dependency graph and retains the existing scalar path when the required register lifetimes or input shapes do not fit. See the [dual-issue encoding notes](USSE.md#compiler-encoding-notes).
+
 Uniform-only arithmetic runs in the secondary stream. A shared transpose uses eight VPCK instructions to prepare one 4x4 operand for primary matrix products. Under fast math the compiler drops zero-weight columns and expands 4x4 determinants along the last column to share cofactors with inverse translations. This can change rounding, signed zeros and results involving non-finite inputs.
 
-Run `ctest --preset compiler -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produced different instruction streams. Hardware rendering remains unverified.
+Run `ctest --preset compiler -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produces identical gxputils files on each tested host. The optional `local_vertex_pair` test enforces this with `check_cg.py --require-pair-bytes`. This compares the two gxputils compilations. Use `--require-backend-streams` for the stricter comparison with the supplied reference. Hardware rendering remains unverified.
 
 ## Pinned source and licensing
 

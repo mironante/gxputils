@@ -250,3 +250,15 @@ The desktop compiler uses two address scales for the internal registers in the t
 For repeated VDP3 and VDP4, bit 53 is clear and bits 6-17 hold the matrix operand swizzle. Mode 0 advances the matrix source by four words per iteration and leaves the internal vector fixed. The write mask rotates by one component per result. A repeat field of 3 produces four results. The compiler uses the xyz1 internal swizzle for homogeneous points and a three-component dot for directions.
 
 The secondary program executes before primary code even though the CLI lists primary first. The compiler reserves the uniform and literal ranges before allocating scratch words. Secondary temporary addresses alias the secondary attributes read by primary code. The last secondary instruction carries the end bit.
+
+The [dual-issue encoder](../src/compiler/dual.hpp) supports five F32 pairs. Both operations read the pre-issue register values. The decoder-based arithmetic test evaluates both results before applying either write.
+
+| Primary operation | Paired operation | Register dependency |
+| --- | --- | --- |
+| VMOV | VSSQ | Load a uniform vector while reducing the normal in i1 |
+| VMUL | VADD | Scale the normal and replace i2 with the difference of two vectors |
+| FRSQ | VMOV | Read i0.x before loading a matrix row into i0 |
+| VMUL | VMOV | Read i1.x before loading another row into i1 |
+| FEXP | VDP | Replace the exponent input in i0 while writing a scalar dot to a reusable primary attribute |
+
+For the overlapping row loads, the vector destination aliases use paired addresses 124 and 125. Ordinary VMUL uses 60 and 61 for the same internal registers. A scalar VDUAL destination in the primary attribute bank uses word addressing.

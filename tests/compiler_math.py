@@ -48,12 +48,59 @@ def evaluate(program, attributes, uniforms):
         "VLOG": lambda x: math.log2(x) if x else -math.inf, "VEXP": lambda x: 2 ** x,
     }
     vectors = {}
+
+    def lanes(token, width):
+        sign = -1 if token.startswith("-") else 1
+        bank, base, swizzle = re.fullmatch(r"-?(pa|sa|i|r|o)(\d+)\.([xyzw]+)", token).groups()
+        def component(lane):
+            index = "xyzw".index(lane)
+            if bank == "i":
+                return vectors[bank + base][index]
+            return regs[bank, int(base) + index]
+        return [sign * component(c) for c in swizzle[:width]]
+
+    def write(dest, values):
+        bank, base, mask = re.fullmatch(r"(pa|sa|i|r|o)(\d+)\.([xyzw]+)", dest).groups()
+        assert len(values) == len(mask)
+        if bank == "i":
+            vectors.setdefault(bank + base, [])
+            vectors[bank + base] += [None] * (4 - len(vectors[bank + base]))
+        for c, value in zip(mask, values):
+            index = "xyzw".index(c)
+            if bank == "i":
+                vectors[bank + base][index] = value
+            else:
+                regs[bank, int(base) + index] = value
+
+    def vector_op(text):
+        opcode, args = text.split(" ", 1)
+        dst, *src = args.split(", ")
+        width = len(dst.split(".")[1])
+        if opcode == "VDP":
+            return dst, [sum(x * y for x, y in zip(lanes(src[0], 3), lanes(src[1], 3)))]
+        if opcode == "FEXP":
+            opcode = "VEXP"
+        if opcode == "VSSQ":
+            return dst, [sum(x * x for x in lanes(src[0], 3))]
+        if opcode == "FRSQ":
+            opcode = "VRSQ"
+        return dst, [ops[opcode](*v) for v in zip(*(lanes(x, width) for x in src))]
+
     primary, _, secondary = listing.partition("Secondary (")
     for line in secondary.splitlines() + primary.splitlines():
         if not re.match(r"^[0-9a-f]{8} ", line):
             continue
         _, _, op, args = line.split(maxsplit=3)
         if op in ("PHAS", "NOP", "EMIT"):
+            continue
+        if op == "VDUAL":
+            # Resolve both sources against the pre-issue state.
+            pending = [vector_op(half) for half in args[4:].split(" || ")]
+            for dest, values in pending:
+                write(dest, values)
+            continue
+        if op in ("VMOV", "VMUL", "VRSQ") and "c1.yyyy" not in args and re.search(r"\bi\d\.", args):
+            write(*vector_op(op + " " + args.replace("F32 ", "").split(" repeat=")[0]))
             continue
         if op == "VPCK" and args.startswith("F32 sa"):
             dst, first, second, x, y = re.fullmatch(
@@ -67,14 +114,19 @@ def evaluate(program, attributes, uniforms):
             vectors[dst] = [regs[bank, int(first if j < 2 else second) + j % 2] for j in range(len(mask))]
             continue
         if op in ("VDP3", "VDP4"):
-            db, dest, bank, base, internal, lanes, repeat = re.fullmatch(
-                r"(r|sa|o)(\d+)\.x, (sa|pa|r)(\d+)\.xyzw?, (i\d)\.(xyz[1w]?) repeat=(\d) mode=0", args).groups()
-            v = vectors[internal][:3] if op == "VDP3" else vectors[internal]
-            if lanes == "xyz1":
+            dst, mask, src, internal, swz, repeat, mode = re.fullmatch(
+                r"((?:r|sa|o|i)\d+)\.([xy]), ((?:sa|pa|r|i)\d+\.xyzw?), (i\d)\.(xyz[1w]?) repeat=(\d) mode=(0|3)", args).groups()
+            v = vectors[internal][:int(op[-1])]
+            if swz == "xyz1":
                 v = v[:3] + [1]
             assert len(v) == int(op[-1])
+            assert mode == "0" or repeat == "0"
+            results = []
             for j in range(int(repeat) + 1):
-                regs[db, int(dest) + j] = sum(x * regs[bank, int(base) + 4 * j + k] for k, x in enumerate(v))
+                row = re.sub(r"\d+", lambda m: str(int(m[0]) + 4*j), src)
+                results.append(sum(x * y for x, y in zip(v, lanes(row, len(v)))))
+            first = "xyzw".index(mask)
+            write(dst + "." + "xyzw"[first:first + len(results)], results)
             continue
         if op == "VMAD2.F16":
             operands = re.fullmatch(r"pa0\.xz, (i\d)\.xyzw, (i\d)\.xyzw, (i\d)\.xyzw", args).groups()
@@ -167,7 +219,71 @@ Varyings main(float3 p : POSITION, float3 n : NORMAL) {
         assert result == clip + normal + [1] + shade + [1], result
 
 
+def check_dual(directory):
+    source = """
+uniform float4x4 model;
+uniform float4x4 view;
+uniform float4x4 projection;
+uniform float3 target;
+struct Result {
+    float4 clip : POSITION;
+    float2 uv : TEXCOORD0;
+    float3 a : COLOR0;
+    float3 b : COLOR1;
+};
+Result main(float3 p : POSITION, float2 uv : TEXCOORD0, float3 n : NORMAL) {
+    Result r;
+    float4 world = mul(model, float4(p, 1));
+    r.clip = mul(mul(projection, view), world);
+    r.a = normalize(mul(model, float4(n, 0)).xyz);
+    r.b = normalize(target - mul(model, world).xyz);
+    r.uv = uv;
+    return r;
+}
+"""
+    # An extra late read of each attribute leaves too few dead PA lanes.
+    live = source.replace("r.uv = uv;", "r.uv = uv + n.xy + p.xy;")
+    program = compile_shader(source, "vertex", directory, "paired")
+    guarded = compile_shader(live, "vertex", directory, "live")
+    simple = compile_shader(source.replace("mul(mul(projection, view), world)", "world"),
+                            "vertex", directory, "without_projection")
+    assert simple[1].count("VDUAL ") == 2, simple[1]
+    assert program[1].count("VDUAL ") == 4, program[1]
+    assert "VDUAL " not in guarded[1]
+    identity = [int(i % 5 == 0) for i in range(16)]
+    view = [1, 2, 0, 3, 4, 0, 2, 1, 2, 4, 1, 3, 3, 1, 2, 2]
+    projection = [2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0, 0, 5]
+    uniforms = identity + view + projection + [1, 5, 7]
+    attributes = [1, 2, 3, 0, 0.25, 0.5, 0, 0, 3, 4, 0, 0]
+    plain = evaluate(simple, attributes, uniforms)
+    assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(
+        plain, [1, 2, 3, 1, 0.6, 0.8, 0, 1, 0, 0.6, 0.8, 1, 0.25, 0.5])), plain
+
+    # Independent diffuse and power paths allow a fifth dual issue.
+    powered = source.replace("r.a =", "float3 left =").replace("r.b =", "float3 right =")
+    powered = powered.replace("r.uv = uv;", """
+    float power = pow(max(left.x, 0.0), target.y);
+    float diffuse = dot(left, right);
+    r.a = left * power;
+    r.b = right * diffuse;
+    r.uv = uv;
+    """)
+    combined = compile_shader(powered, "vertex", directory, "exponent")
+    assert combined[1].count("VDUAL ") == 5 and "|| VDP " in combined[1], combined[1]
+    actual = evaluate(combined, attributes, uniforms)
+    expected = [16, 33, 64, 65, 0.6**6, 0.8 * 0.6**5, 0, 1, 0, 0.288, 0.384, 1, 0.25, 0.5]
+    assert len(actual) == len(expected) and all(
+        math.isclose(a, b, abs_tol=1e-6) for a, b in zip(actual, expected)), actual
+
+    for shader, uv in ((program, [0.25, 0.5]), (guarded, [4.25, 6.5])):
+        expected = [16, 33, 64, 65, 0.6, 0.8, 0, 1, 0, 0.6, 0.8, 1] + uv
+        actual = evaluate(shader, attributes, uniforms)
+        assert len(actual) == len(expected) and all(
+            math.isclose(a, b, abs_tol=1e-6) for a, b in zip(actual, expected)), actual
+
+
 def main(directory):
+    check_dual(directory)
     check_matrix_chain(directory)
     check_vita_triangle(directory)
     vertex = compile_shader("""

@@ -142,6 +142,11 @@ if(GXP_BUILD_TESTS)
                     endif()
                 endforeach()
             endif()
+            if(EXISTS "${samples_dir}/vertexShader.gxp" AND EXISTS "${samples_dir}/vertexShader.cg")
+                add_test(NAME local_vertex_pair COMMAND Python3::Interpreter
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
+                         --require-pair-bytes "${samples_dir}/vertexShader.gxp")
+            endif()
             add_test(NAME compiler_math COMMAND Python3::Interpreter
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler_math.py" $<TARGET_FILE:gxputils>)
             add_test(NAME compile_cg COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>

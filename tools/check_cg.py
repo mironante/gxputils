@@ -15,6 +15,8 @@ def main():
                         help="require both SDK compilations to match the supplied GXP instructions")
     parser.add_argument("--require-backend-streams", action="store_true",
                         help="require both gxputils compilations to match the supplied GXP instructions")
+    parser.add_argument("--require-pair-bytes", action="store_true",
+                        help="require identical gxputils files for original and reconstructed Cg")
     parser.add_argument("pairs", nargs="+", type=Path, help="GXP files with matching .cg files")
     args = parser.parse_args()
     if args.require_sdk_streams and not args.psp2cgc:
@@ -95,6 +97,8 @@ def main():
                 if result.stderr:
                     print(" ", result.stderr.decode(errors="replace").strip())
             if len(results) == 2:
+                if args.require_pair_bytes and results[0][0] != results[1][0]:
+                    failed += 1
                 print("  recompiled pair: bytes", "match" if results[0][0] == results[1][0] else "differ",
                       "and instructions", "match" if results[0][1][0] == results[1][1][0] else "differ")
     return int(failed != 0)
