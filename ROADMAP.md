@@ -54,7 +54,8 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [x] Use SSA for [structured branch and loop reconstruction](docs/USSE.md#structured-source-generation), including explicit shader output reads at exits, phi copies and guarded writes. Test Cg, GLSL and SPIR-V export.
 - [x] Optimize SSA with copy propagation, finite F32 constant folding, redundant phi and select elimination and output-driven liveness. Preserve side effects.
 - [x] Recover simple pre-test `while` loops and single induction variable `for` loops. Group vector lanes, swizzles and square matrix products inside structured regions.
-- [ ] Extend structured source generation to secondary setup, texture operations and loops with distinct exit destinations. Validate runtime behavior against reference shaders.
+- [x] Link primary SSA reads to straight-line secondary exits and reconstruct scalar VTSTMSK decisions consumed by VMOVCU8.
+- [ ] Extend structured source generation to texture operations and loops with distinct exit destinations. Validate runtime behavior against reference shaders.
 - [ ] Emit SPIR-V directly from the typed IR.
 - [x] Export the supported straight-line subset through reconstructed Cg, SPIRV-Cross and glslang with SPIRV-Tools validation. See [GLSL and SPIR-V](docs/COMPILER.md#glsl-and-spir-v).
 - [x] Compare reconstructed clear color, position expansion, texture lighting and matrix/specular expressions with the paired Cg sources.
@@ -80,6 +81,7 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [x] Build the editable open-shacccg core into every desktop CLI and bootstrap pinned dependencies during configuration.
 - [x] Match both lighting vertex instruction streams for original and reconstructed Cg against psp2cgc and libshacccg. See [comparison results](docs/COMPILER.md#local-comparison-results).
 - [x] Check public cube, sprite and texture compositing shader round trips and match the SDK and runtime instruction streams.
+- [x] Compile and export all 20 public Cg fixtures with the bundled backend and psp2cgc. Test conditional transforms, nested branches and loop updates numerically on bundled IR.
 - [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
 - [x] Compile a Vulkan GLSL 450 subset via glslang and accept validated SPIR-V 1.0 modules for vertex and fragment stages.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
@@ -91,7 +93,9 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 
 - [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
 - [x] Render the [textured cube](examples/vita/cube/) with reflected bindings and validate both display buffers in Vita3K OpenGL.
-- [ ] Verify cube rendering and controls on physical hardware after investigating the earlier lockup.
+- [x] Confirm packaged cube rendering on a physical Vita (user report).
+- [x] Compile cube Cg at runtime with libshacccg and compare both frames with packaged Cg and GLSL in Vita3K OpenGL.
+- [ ] Verify the LIVE CG option and controls on a physical Vita.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.
 - [x] Disable the 01.00 renderer after a reported physical Vita black screen requiring reboot. Build a CPU-only diagnostic with separate logging.
