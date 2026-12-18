@@ -1,4 +1,4 @@
-"""Exercise structured Cg and both export paths using synthetic primary words."""
+"""Exercise structured Cg and both export paths using synthetic primary and secondary words."""
 from pathlib import Path
 import re
 import struct
@@ -45,6 +45,21 @@ def exports():
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "control.gxp"
+    # Secondary VTSTMSK + VMOVCU8 overwrites just sa8.x before the primary pack.
+    write(pack)
+    data = bytearray(path.read_bytes())
+    mask = (15 << 59) | (1 << 47) | (1 << 42) | (2 << 40) | (1 << 20) | (2 << 32) | (6 << 21) | (4 << 7) | 5 | (14 << 14)
+    select = (7 << 59) | (5 << 40) | (2 << 46) | (1 << 39) | (1 << 24) | (4 << 18) | (6 << 12) | (5 << 6) | 4
+    start = len(data)
+    data.extend(struct.pack("<QQ", mask, select))
+    struct.pack_into("<III", data, 0x44, 2, start - 0x48, len(data) - 0x4c)
+    struct.pack_into("<I", data, 8, len(data))
+    path.write_bytes(data)
+    cg = run("decompile", "--target", "cg")
+    check("(testTint.x - testTint.z) < 0.0" in cg and "condition ? testTint.z : testTint.x" in cg, cg)
+    check(", testTint.y, testTint.z, testTint.w)" in cg, cg)
+    exports()
+
     # Each arm defines all four outputs. No subsequent USSE word reads them.
     write(test, branch | p0 | 4, pack, branch | 5, swap, nop)
     cfg = run("cfg")

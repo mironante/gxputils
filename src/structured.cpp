@@ -64,7 +64,10 @@ struct Shader {
         }
     }
 
-    explicit Shader(const GxpProgram& p) : program(p) {}
+    GxpStream stream;
+    GxpBytes code;
+    explicit Shader(const GxpProgram& p, GxpStream stage = GXP_PRIMARY)
+        : program(p), stream(stage), code(stage == GXP_PRIMARY ? p.primary : p.secondary) {}
     void line(const string& s) { out << string(depth * 4, ' ') << s << '\n'; }
     const GxpSsaNode& node(uint32_t id) const { return nodes.at(id-1); }
     const GxpSsaEdge& edge(const GxpSsaNode& n, unsigned j) const {
@@ -72,7 +75,7 @@ struct Shader {
         return edges.at(n.first+j);
     }
     string type(const GxpSsaNode& n) const {
-        if (n.bank == GXP_BANK_PREDICATE) return "bool";
+        if (n.bank == GXP_BANK_PREDICATE || n.operation == GXP_IR_TEST_MASK) return "bool";
         require(n.format == GXP_FMT_F16 || n.format == GXP_FMT_F32, "unsupported SSA scalar type");
         return n.format == GXP_FMT_F16 ? "half" : "float";
     }
@@ -83,17 +86,21 @@ struct Shader {
         return (n.condition >= GXP_PRED_NOT_P0 ? "!" : "") + arg(n,0);
     }
 
-    void analyze(const std::vector<GxpValue>& values, const std::vector<GxpBinding>& bindings) {
-        const auto code = program.primary;
+    void control() {
         size_t words = code.size / 8, count = 0;
-        require(words && words <= 65536 && !program.secondary.size, "unsupported structured stream layout");
+        require(words && words <= 65536, "unsupported structured stream layout");
         blocks.resize(words);
-        require(gxp_control_flow(code,GXP_PRIMARY,blocks.data(),words,&count) == GXP_SUCCESS, "invalid CFG");
+        require(gxp_control_flow(code,stream,blocks.data(),words,&count) == GXP_SUCCESS, "invalid CFG");
         blocks.resize(count);
         body.resize(count);
         regions.resize(count);
         std::vector<GxpRegionScratch> work(count);
         require(gxp_regions(blocks.data(),count,regions.data(),work.data(),count) == GXP_SUCCESS, "invalid regions");
+        scratch.resize(words);
+    }
+
+    void analyze(const std::vector<GxpValue>& values, const std::vector<GxpBinding>& bindings) {
+        control();
         std::vector<GxpValue> fields;
         for (auto v : values) {
             if (v.kind == GXP_VALUE_INPUT || v.kind == GXP_VALUE_OUTPUT) {
@@ -101,7 +108,7 @@ struct Shader {
                 fields.push_back(v);
             }
         }
-        for (uint32_t i = 0; i < count; ++i) {
+        for (uint32_t i = 0; i < blocks.size(); ++i) {
             const auto& b = blocks[i];
             if (!b.reachable) continue;
             const auto& r = regions[i];
@@ -141,18 +148,23 @@ struct Shader {
             require(inputs.emplace(key,name).second, "ambiguous input register");
         }
 
-        scratch.resize(words);
+        build_graph(bindings);
+    }
+
+    void build_graph(const std::vector<GxpBinding>& bindings) {
+        size_t words = scratch.size();
         constexpr size_t limit = 1u << 19;
         for (size_t size = words * 4 + 16; ; size = std::min(size * 2,limit)) {
             nodes.resize(size);
             edges.resize(3*size);
             GxpSsaGraph graph{nodes.data(),edges.data(),size,edges.size(),0,0};
-            auto status = gxp_ssa_reads(code,GXP_PRIMARY,blocks.data(),count,scratch.data(),words,
+            auto status = gxp_ssa_reads(code,stream,blocks.data(),blocks.size(),scratch.data(),words,
                                         &graph,roots.data(),roots.size());
             if (status == GXP_INSUFFICIENT_STORAGE && size < limit) continue;
             require(status == GXP_SUCCESS,gxp_result_string(status));
             // Literal bits are available only when the program is in scope.
             for (const auto& binding : bindings) {
+                if (stream == GXP_PRIMARY && program.secondary.size) break;
                 if (binding.kind != GXP_BIND_LITERAL || binding.bank == GXP_BANK_NONE) continue;
                 float value = std::bit_cast<float>(binding.literal_bits);
                 if (!std::isfinite(value)) continue;
@@ -174,6 +186,7 @@ struct Shader {
             if (b.kind == GXP_BIND_PARAMETER) identifiers.insert(b.parameter.name);
             else if (b.kind == GXP_BIND_INPUT) identifiers.insert(varying_name(b));
         }
+        if (stream == GXP_PRIMARY && program.secondary.size) link_setup(bindings);
         uses.resize(nodes.size()+1);
         names.resize(nodes.size()+1);
         for (auto& n : nodes) {
@@ -204,7 +217,7 @@ struct Shader {
             } else if (n.kind != GXP_SSA_EFFECT) {
                 require(n.kind != GXP_SSA_UNKNOWN,"unknown SSA value");
                 auto role = n.kind == GXP_SSA_PHI ? (regions[n.block].latch_count ? "loopValue" : "merged") :
-                            n.kind == GXP_SSA_SELECT ? "selected" : n.operation == GXP_IR_TEST ? "condition" :
+                            n.kind == GXP_SSA_SELECT ? "selected" : (n.operation == GXP_IR_TEST || n.operation == GXP_IR_TEST_MASK) ? "condition" :
                             n.operation == GXP_IR_DOT ? "product" : n.operation == GXP_IR_CONVERT ? "converted" :
                             n.operation == GXP_IR_ADD ? "sumValue" : "value";
                 names[id] = local(role);
@@ -212,6 +225,37 @@ struct Shader {
                 else defs.push_back(id);
             } else if (n.operation == GXP_IR_BRANCH && n.condition)
                 guards[n.block] = id;
+        }
+    }
+
+    void link_setup(const std::vector<GxpBinding>& bindings) {
+        // Query the secondary exit only for SA lanes consumed by the primary
+        // graph. Neither temporary registers nor predicates cross the boundary.
+        Shader setup(program,GXP_SECONDARY);
+        setup.control();
+        require(setup.blocks.size() == 1 && !setup.blocks[0].incomplete &&
+                (setup.blocks[0].exit_kind == GXP_FLOW_NEXT || setup.blocks[0].exit_kind == GXP_FLOW_END),
+                "unsupported secondary control flow");
+        setup.inputs = inputs;
+        setup.identifiers = identifiers;
+        for (const auto& n : nodes) {
+            if (!n.live || n.kind != GXP_SSA_INPUT || n.bank != GXP_BANK_SECONDARY) continue;
+            GxpSsaRead r{};
+            r.reg.bank = n.bank;
+            r.reg.value = n.number;
+            r.reg.format = n.format == GXP_FMT_U32 ? GXP_FMT_F32 : n.format;
+            require(r.reg.format == GXP_FMT_F32 || r.reg.format == GXP_FMT_F16, "unsupported secondary storage");
+            r.lane = n.component ? n.component-1 : 0;
+            setup.roots.push_back(r);
+        }
+        setup.build_graph(bindings);
+        setup.prepare_body();
+        out << setup.out.str();
+        for (const auto& statement : setup.body[0].statements) line(statement);
+        identifiers = std::move(setup.identifiers);
+        for (const auto& r : setup.roots) {
+            unsigned part = r.reg.format == GXP_FMT_F16 ? r.lane+1 : 0;
+            inputs[{r.reg.bank,r.reg.value,part}] = setup.names.at(r.value);
         }
     }
 
@@ -247,8 +291,18 @@ struct Shader {
             }
             return "dot(" + factors[0] + ", " + factors[1] + ")";
         }
+        if (op.kind == GXP_IR_SELECT && op.opcode == GXP_OP_VMOVCU8) {
+            require(n.count == 3 && node(edge(n,0).value).operation == GXP_IR_TEST_MASK &&
+                    (op.comparison == GXP_COMPARE_NE || op.comparison == GXP_COMPARE_EQ),
+                    "unsupported packed condition");
+            string condition = (op.comparison == GXP_COMPARE_EQ ? "!" : "") + arg(n,0);
+            ++used;
+            string yes = src(1,n.lane);
+            string no = src(2,n.lane);
+            return condition + " ? " + yes + " : " + no;
+        }
         unsigned lane = op.kind == GXP_IR_TEST ? op.details.test.channel : n.lane;
-        bool subtract = op.kind == GXP_IR_TEST && op.details.test.alu == 2 &&
+        bool subtract = (op.kind == GXP_IR_TEST || op.kind == GXP_IR_TEST_MASK) && op.details.test.alu == 2 &&
                         op.sources[0].negate && !op.sources[1].negate;
         string a = src(0,lane,!subtract);
         if (op.kind == GXP_IR_MOVE || op.kind == GXP_IR_CONVERT) return type(n) + "(" + a + ")";
@@ -261,9 +315,16 @@ struct Shader {
         case GXP_IR_MAD: return a + " * " + b + " + " + src(2,lane);
         case GXP_IR_MIN: return "min(" + a + ", " + b + ")";
         case GXP_IR_MAX: return "max(" + a + ", " + b + ")";
+        case GXP_IR_SELECT: {
+            require(op.opcode == GXP_OP_VMOVC && op.comparison >= GXP_COMPARE_EQ &&
+                    op.comparison <= GXP_COMPARE_LE, "unsupported conditional move");
+            static constexpr const char* cmp[] = {"", "==", "!=", "<", "<="};
+            return "(" + a + " " + cmp[op.comparison] + " 0.0) ? " + b + " : " + src(2,lane);
+        }
+        case GXP_IR_TEST_MASK:
         case GXP_IR_TEST: {
             const auto& t = op.details.test;
-            require(!t.group && !t.write_back && (t.alu == 2 || t.alu == 13 || t.alu == 14) &&
+            require(!t.group && (op.kind == GXP_IR_TEST_MASK ? !t.mask_type : !t.write_back) && (t.alu == 2 || t.alu == 13 || t.alu == 14) &&
                     t.sign < 3 && t.zero < 3 && (t.sign || t.zero), "unsupported predicate test");
             static constexpr const char* compare[3][3] = {{"","==","!="},{"<","<=","<"},{">",">=",">"}};
             string sum = a + (t.alu == 2 ? " + " : t.alu == 13 ? " * " : " - ") + b;
@@ -306,7 +367,7 @@ struct Shader {
                 } else s.ops.emplace(uint32_t(id),ir->operations[n.slot]);
             }
         } catch (const std::exception& e) {
-            s.diagnostic = "primary[" + to_string(pc) + "] " + e.what();
+            s.diagnostic = (s.stream == GXP_PRIMARY ? "primary[" : "secondary[") + to_string(pc) + "] " + e.what();
         }
     }
 
@@ -469,6 +530,7 @@ struct Shader {
             i += std::max(1u,width);
         }
         loops();
+        std::map<std::pair<unsigned,unsigned>, std::pair<string,string>> masks;
         for (size_t i = 0; i < defs.size();) {
             auto id = defs[i];
             const auto& n = node(id);
@@ -480,6 +542,16 @@ struct Shader {
             }
             if (increments.contains(id)) { ++i; continue; }
             string rhs = expression(n,ops.at(id));
+            // Only reconstruct packed tests that represent one scalar decision.
+            if (n.operation == GXP_IR_TEST_MASK && n.kind == GXP_SSA_DEF) {
+                auto [it, fresh] = masks.emplace(std::make_pair(n.pc,n.iteration), std::make_pair(rhs,names[id]));
+                if (!fresh) {
+                    require(it->second.first == rhs, "divergent packed test lanes");
+                    names[id] = it->second.second;
+                    ++i;
+                    continue;
+                }
+            }
             if (n.operation == GXP_IR_TEST && n.kind == GXP_SSA_DEF && uses[id] == 1 &&
                 guards.contains(n.block) && edge(node(guards.at(n.block)),0).value == id) {
                 tests[n.block] = rhs;
@@ -678,11 +750,15 @@ struct Shader {
         }
     }
 
-    string render() {
-        require(gxp_visit_ir(program.primary,GXP_PRIMARY,blocks.data(),blocks.size(),scratch.data(),
+    void prepare_body() {
+        require(gxp_visit_ir(code,stream,blocks.data(),blocks.size(),scratch.data(),
                             scratch.size(),packet,this) == GXP_SUCCESS, "cannot read typed IR");
         require(diagnostic.empty(),diagnostic);
         plan();
+    }
+
+    string render() {
+        prepare_body();
         copies(none,0);
         path(0,none,none);
         for (size_t i = 0; i < body.size(); ++i)
@@ -696,18 +772,20 @@ bool structured_cg(const GxpProgram& program, const std::vector<GxpValue>& nodes
                    const std::vector<GxpBinding>& resources, string& source, string& error) {
     // Keep the vector and matrix formatter for complete linear expressions.
     auto gap = std::find_if(nodes.begin(),nodes.end(),[](const auto& v) { return v.kind == GXP_VALUE_GAP; });
-    if (gap == nodes.end() || gap->stream != GXP_PRIMARY) return false;
+    if (gap == nodes.end()) return false;
     GxpInstruction inst{};
-    if (gxp_disasm(program.primary,GXP_PRIMARY,gap->instruction,&inst) != GXP_SUCCESS) return false;
+    auto code = gap->stream == GXP_PRIMARY ? program.primary : program.secondary;
+    if (gxp_disasm(code,gap->stream,gap->instruction,&inst) != GXP_SUCCESS) return false;
     auto op = inst.operations[0].opcode;
-    if (!inst.condition && op != GXP_OP_VTST && op != GXP_OP_BR && op != GXP_OP_BA) return false;
+    if (!inst.condition && op != GXP_OP_VTST && op != GXP_OP_VTSTMSK &&
+        op != GXP_OP_VMOVC && op != GXP_OP_VMOVCU8 && op != GXP_OP_BR && op != GXP_OP_BA) return false;
     try {
         Shader shader(program);
         shader.analyze(nodes,resources);
         source = shader.render();
         return true;
     } catch (const std::exception& e) {
-        error = "unresolved instruction at primary[" + to_string(gap->instruction) + "] or its region: " + e.what();
+        error = string("unresolved instruction at ") + (gap->stream == GXP_PRIMARY ? "primary[" : "secondary[") + to_string(gap->instruction) + "] or its region: " + e.what();
         return false;
     }
 }

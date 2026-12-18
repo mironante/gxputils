@@ -78,7 +78,13 @@ static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned majo
             dst->source_count = 2;
         }
     }
-    if (major <= 2 && dst->destination.bank != GXP_BANK_INTERNAL &&
+    // The packed mask feeds four byte tests in a conditional move.
+    if (op->opcode == GXP_OP_VTSTMSK && !op->details.test.group && !op->details.test.mask_type) {
+        dst->destination.format = GXP_FMT_U8;
+        dst->write_mask = 15;
+    }
+    if (op->opcode == GXP_OP_VMOVCU8) dst->sources[0].format = GXP_FMT_U8;
+    if ((major <= 2 || major == 7) && dst->destination.bank != GXP_BANK_INTERNAL &&
         dst->destination.format == GXP_FMT_F16) {
         unsigned mask = dst->write_mask;
         dst->write_mask = (uint8_t)((mask & 1 ? 3 : 0) | (mask & 4 ? 12 : 0));

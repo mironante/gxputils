@@ -188,7 +188,7 @@ static void packet(uint32_t block, uint32_t pc, const GxpIrPacket *ir, void *con
             continue;
         }
         unsigned mask = op->write_mask;
-        if (op->kind == GXP_IR_TEST || op->kind == GXP_IR_TEST_MASK)
+        if (op->kind == GXP_IR_TEST || (op->kind == GXP_IR_TEST_MASK && !mask))
             mask = op->destination.bank ? 1 : 0;
         for (unsigned lane = 0; lane <= 4; ++lane) {
             if (lane == 4 ? !op->predicate_destination.bank : !(mask & (1u << lane))) continue;
