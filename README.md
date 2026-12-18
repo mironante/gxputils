@@ -2,7 +2,7 @@
 
 Inspect PlayStation Vita GXP 1.4 and 1.5 shaders with a C++20 desktop CLI or embed `libgxp` in a C or C++ application. The static library uses C99 and exposes one header, [gxp.h](include/gxp.h).
 
-**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported straight-line shaders to Cg](#decompile-to-cg) and [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. The CLI also [exports and imports GLSL and SPIR-V](#glsl-and-spir-v). The [Vita cube](examples/vita/cube/) renders shaders compiled from either Cg or GLSL.
+**Current scope** — read shader metadata, check selected binary structures, disassemble USSE instructions, [decompile supported linear and structured shaders to Cg](#decompile-to-cg) and [compile a Cg subset to GXP](#compile-cg-to-gxp). The [opcode map](docs/USSE.md#opcode-map) lists supported formats, partially understood instructions and reserved groups. The CLI also [exports and imports GLSL and SPIR-V](#glsl-and-spir-v). The [Vita cube](examples/vita/cube/) renders shaders compiled from either Cg or GLSL.
 
 ## Build and test
 
@@ -54,13 +54,13 @@ The `primary(r=...,w=...)` and `secondary(...)` counts describe encoded register
 
 Use `info --json` for [machine-readable reflection](docs/GXP_FORMAT.md#json-reflection). The `ir` command prints [typed register operations](docs/USSE.md#native-register-ir) grouped by basic block. Unsupported operations remain opaque.
 
-Use `gxputils ssa shader.gxp` to [trace register versions](docs/USSE.md#register-ssa) through branches and loops. A `phi` lists the reaching values by predecessor block. A predicated write produces a `select` with the predicate, proposed value and previous value. This analysis runs separately from source generation.
+Use `gxputils ssa shader.gxp` to [trace register versions](docs/USSE.md#register-ssa) through branches and loops. A `phi` lists the reaching values by predecessor block. A predicated write produces a `select` with the predicate, proposed value and previous value. For supported branches and loops the source generator requests additional SSA reads at shader exits, so it can recover output values even when no instruction reads them.
 
 Use `--expand-repeats` to see estimated registers and destination masks for each iteration of supported vector, VCOMP, move, pack and bitwise instructions. A `?` marks an unresolved register.
 
 `gxp_disasm` returns [structured operations](docs/USSE.md#structured-operations) alongside each listing. C and C++ callers can inspect opcodes, register banks, immediates, swizzles, predicates and branch offsets directly. Rebuild existing callers with the current `gxp.h` because `GxpInstruction` has grown.
 
-`cfg` prints a [control-flow graph](docs/USSE.md#control-flow-analysis) for each stream. Block ranges use zero-based instruction indices. Add `--deps` to trace [possible register dependencies](docs/USSE.md#register-dependencies) across branches and loops. Unresolved targets are reported in the listing.
+`cfg` prints a [control-flow graph](docs/USSE.md#control-flow-analysis) for each stream. Block ranges use zero-based instruction indices. The listing includes immediate dominators (`idom`), immediate post-dominators (`ipdom`), branch merges, natural loop headers, latches and exits. Add `--deps` to trace [possible register dependencies](docs/USSE.md#register-dependencies) across branches and loops. Unresolved targets are reported in the listing.
 
 After running the desktop tests on Windows, try `build/Windows/Release/gxputils.exe cfg build/Windows/dependencies.gxp --deps`. The generated shader jumps over block B1. The line `0 -> 3 op0.src0 (B0 -> B2) lanes=x` shows that instruction 3 reads the x component written by instruction 0. Supported repeats also show the iteration indices when either index is nonzero.
 
@@ -125,6 +125,8 @@ half4 main() : COLOR
 
 The CLI writes source to stdout and diagnostics to stderr. To save a shader from a POSIX shell, run `gxputils decompile shader.gxp --target cg > shader.cg`. In Windows PowerShell, use `gxputils decompile shader.gxp --target cg | Set-Content -Encoding ascii shader.cg`. Choose a new filename because shell redirection can truncate existing files even on failure.
 
+For [structured control flow](docs/USSE.md#structured-source-generation), the decompiler can emit `if/else`, conditional assignments and single-exit `while` loops. This path supports a primary stream with floating-point arithmetic and resolved predicate tests. Calls, secondary setup, texture operations and irreducible regions are outside this subset. Run `gxputils cfg shader.gxp` to inspect branch destinations, then `gxputils pseudocode shader.gxp` to see the reconstruction. A partial listing can still be useful when decompilation fails.
+
 The experimental Cg backend supports straight-line vertex and fragment expressions, float and half values, uniform arrays, inferred matrices and ordinary non-dependent 2D texture samples. It generates stage interfaces and a `main` entry point. Review inferred widths, matrix layouts, sampler units and fallback attribute semantics before integrating the result. Native Vita compilation and rendering equivalence remain unverified.
 
 An unresolved instruction, missing output or unsupported binding produces exit code 1 and no source. Use `pseudocode` to inspect partial results. See [Cg reconstruction](docs/USSE.md#cg-reconstruction) for supported interfaces and assumptions.
@@ -144,7 +146,7 @@ gxputils compile examples/vita/cube/cube.frag --stage fragment -o color.gxp
 gxputils decompile color.gxp --target glsl -o rebuilt.frag
 ```
 
-GLSL output uses Vulkan GLSL 450. Both export paths require complete straight-line Cg reconstruction and validate the resulting SPIR-V with SPIRV-Tools. Binary output requires `-o`. The compiler recognizes `.vert`, `.frag`, `.glsl` and `.spv` by extension. Other filenames follow the Cg path. See [interface conventions and limits](docs/COMPILER.md#glsl-and-spir-v).
+GLSL output uses Vulkan GLSL 450. Both export paths require complete linear or structured Cg reconstruction and validate the resulting SPIR-V with SPIRV-Tools. Binary output requires `-o`. The compiler recognizes `.vert`, `.frag`, `.glsl` and `.spv` by extension. Other filenames follow the Cg path. See [interface conventions and limits](docs/COMPILER.md#glsl-and-spir-v).
 
 ## Compile Cg to GXP
 

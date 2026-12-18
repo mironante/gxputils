@@ -141,7 +141,9 @@ Use `gxp_ssa` with unmodified `gxp_control_flow` blocks and one scratch record p
 
 - The pass tracks external word addresses, packed halves and bytes, internal lanes and predicate registers. Repeats advance in order. Dual operations read before either write becomes visible.
 - Predicate tests define values. A guarded write emits a candidate and a select with guard, candidate and old value. The condition carries inversion. Branch effects also reference their guard. PN is unknown.
-- Opaque instructions, calls, texture and memory operations, indexed operands and C10 invalidate the tracked state. Conflicting packing can produce unknowns. The graph does not model predicate correlations, implicit output reads at exits, memory SSA or transfers between streams. Source generation still supports straight-line shaders only.
+- Opaque instructions, calls, texture and memory operations, indexed operands and C10 invalidate the tracked state. Conflicting packing can produce unknowns. The graph does not model predicate correlations, memory SSA or transfers between streams.
+
+Use `gxp_ssa_reads` to request outgoing values even when no later instruction reads them. Each `GxpSsaRead` identifies a reachable block, base register, format and logical lane. Read the returned one-based `value` only on success. The generator requests all reflected output components at every reachable stream exit. This can introduce phis absent from the ordinary `ssa` listing.
 
 ## Shader value reconstruction
 
@@ -216,7 +218,7 @@ Run `gxputils cfg shader.gxp` or call `gxp_control_flow` separately for each str
 Block numbers start at zero in each stream. The inclusive range is in instruction units. For example, the synthetic CLI fixture prints the following line.
 
 ```text
-  B0 [0..2] loop-header BR -> B0
+  B0 [0..2] loop-header no-exit loop=B0 size=1 latches=1 BR -> B0
 ```
 
 The branch at instruction 2 has displacement −2. The analyzer adds signed BR offsets to the current instruction index, following [Vita3K's branch analysis](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/usse_program_analyzer.cpp#L314). It treats BA as an absolute index within the stream. A destination outside that range prints `invalid-target` and sets `incomplete`. The graph omits that edge. The CLI still succeeds when it can display an incomplete graph.
@@ -224,6 +226,22 @@ The branch at instruction 2 has displacement −2. The analyzer adds signed BR o
 - `target` is a block index or `UINT32_MAX`. A `next` edge goes to the following block. Predicated exits allow fallthrough. Calls with a link save include a possible continuation after return. RET has no statically resolved return target.
 - KILL and decoded instruction end markers terminate the taken path. PHAS describes phase setup and falls through in this model. Unknown words split blocks and conservatively allow the following instruction. Partial words mark their block incomplete.
 - Reachability starts at B0. A depth-first edge to an active ancestor marks that ancestor as a cycle header, including self-loops. The traversal does not infer loop bounds, simulate predicates, or distinguish recursion from other cycles.
+
+### Dominators and natural loops
+
+Pass the unmodified block list to `gxp_regions` with one `GxpRegion` and one `GxpRegionScratch` per block. The analysis iterates over the reachable graph until parent links stabilize. The reverse pass joins terminating paths at a virtual exit. `idom` names the closest strict dominator on every entry path. `ipdom` names the closest strict post-dominator on paths to an exit. `UINT32_MAX` represents an absent parent or the virtual root. A reachable block with `can_exit == 0` has no path to an exit.
+
+A branch with distinct successors uses its concrete immediate post-dominator as its merge. When neither successor is the merge, the listing shows `if/else`. Branches ending in separate returns can have only the virtual exit in common.
+
+For a natural loop, the header dominates its back-edge sources (latches). The analysis walks predecessors from all latches, stopping at the header, and records membership in the innermost loop. Follow `loop_parent` from the header for outer loops. The header records the block count, latch count and unique exit destination if present. Multiple destinations set `multiple_exits`. A DFS back edge to a non-dominating ancestor signals an irreducible cycle. Calls and predicated exits still use the static CFG approximations above.
+
+### Structured source generation
+
+The [desktop formatter](../src/structured.cpp) uses the typed IR and SSA for supported control-flow gaps in the linear pass. It follows the taken branch on a true predicate and the fallthrough otherwise. Phi inputs become parallel assignments on the incoming edges. All right-hand sides are saved before any phi variable changes. Guarded writes use conditional expressions. Single-exit natural loops become `while (true)` with explicit `break` and `continue`. The generator emits the merge once and rejects overlapping regions.
+
+This path accepts primary-only float and half shaders with resolved inputs, supported arithmetic, conversions and simple floating-point VTST predicates. It rejects unknown live values, unsupported side effects, unbounded regions with no static exit, irreducible cycles and distinct loop exit destinations. The formatter bounds instruction count, SSA storage and nesting depth. `values` still shows the linear analysis. `pseudocode` displays structured Cg on success and falls back to the partial listing on failure.
+
+Run `ctest --preset desktop -R "regions|structured" --output-on-failure` after building. The [region tests](../tests/regions.c) independently check dominance by removing each block and recomputing reachability. The [source tests](../tests/structured.py) exercise branch arms, separate exits, predication and loops. With `GXP_PSP2CGC` configured they also compile an original Cg loop, reconstruct it, export GLSL and SPIR-V and recompile the Cg. This checks compiler acceptance and GXP structure. Execution and binary identity require separate checks.
 
 ### Register dependencies
 

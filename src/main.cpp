@@ -155,6 +155,20 @@ bool values(const GxpProgram& program, std::string_view command,
     if (gxp_visit_bindings(&program, [](const GxpBinding* row, void* context) {
         static_cast<std::vector<GxpBinding>*>(context)->push_back(*row);
     }, &resources) != GXP_SUCCESS) return false;
+    if (command == "pseudocode" || command == "decompile") {
+        std::string source, error;
+        if (structured_cg(program, nodes, resources, source, error)) {
+            if (command == "pseudocode") {
+                std::cout << source;
+                return std::cout.good();
+            }
+            return export_shader(source, program.stage, target, output);
+        }
+        if (!error.empty() && command == "decompile") {
+            std::cerr << "Cannot decompile to " << target << ": " << error << '\n';
+            return false;
+        }
+    }
     if (command == "pseudocode") return print_pseudocode(program, nodes, resources);
     if (command == "decompile") {
         std::string source, error;
@@ -299,6 +313,9 @@ bool cfg(GxpBytes code, GxpStream stream, bool deps) {
         std::cerr << gxp_result_string(result) << '\n';
         return false;
     }
+    std::vector<GxpRegion> regions(count);
+    std::vector<GxpRegionScratch> work(count);
+    if (gxp_regions(blocks.data(), count, regions.data(), work.data(), count) != GXP_SUCCESS) return false;
     std::cout << (stream == GXP_PRIMARY ? "Primary" : "Secondary") << " (" << count
               << (count == 1 ? " block)\n" : " blocks)\n");
     for (std::size_t i = 0; i < count; ++i) {
@@ -307,7 +324,18 @@ bool cfg(GxpBytes code, GxpStream stream, bool deps) {
         if (gxp_disasm(code, stream, b.last, &inst) != GXP_SUCCESS) return false;
         std::cout << "  B" << i << " [" << b.first << ".." << b.last << "]";
         if (!b.reachable) std::cout << " unreachable";
+        const auto& r = regions[i];
         if (b.loop_header) std::cout << " loop-header";
+        if (r.idom != UINT32_MAX) std::cout << " idom=B" << r.idom;
+        if (r.ipdom != UINT32_MAX) std::cout << " ipdom=B" << r.ipdom;
+        if (b.reachable && !r.can_exit) std::cout << " no-exit";
+        if (r.loop != UINT32_MAX) std::cout << " loop=B" << r.loop;
+        if (r.latch_count) std::cout << " size=" << r.loop_size << " latches=" << r.latch_count;
+        if (r.loop_exit != UINT32_MAX) std::cout << " exit=B" << r.loop_exit;
+        if (r.multiple_exits) std::cout << " multiple-exits";
+        if (r.irreducible) std::cout << " irreducible";
+        if (r.conditional && r.merge != UINT32_MAX)
+            std::cout << (r.has_else ? " if/else" : " if") << " merge=B" << r.merge;
         if (b.incomplete) std::cout << " incomplete";
         if (b.exit_kind != GXP_FLOW_NEXT) {
             if (*inst.predicate) std::cout << " (" << inst.predicate << ")";

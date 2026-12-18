@@ -38,7 +38,7 @@ std::string safe_name(const char* raw, bool attribute, std::set<std::string>& us
         stem += valid ? *p : '_';
     }
     if (stem.empty() || (stem.front() >= '0' && stem.front() <= '9') ||
-        stem.starts_with("__") || stem.starts_with("float") || stem.starts_with("half") ||
+        stem.starts_with("gxpSSA") || stem.starts_with("__") || stem.starts_with("float") || stem.starts_with("half") ||
         stem.starts_with("int") || stem.starts_with("bool") || stem.starts_with("sampler") ||
         stem.starts_with("fixed") || stem.starts_with("uint") || stem.starts_with("double"))
         stem = "param_" + stem;

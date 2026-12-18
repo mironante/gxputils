@@ -2,7 +2,7 @@
 
 The portable library powers the desktop CLI and Vita examples. Version numbers group related goals. Work on independent goals can overlap. Unchecked items remain open.
 
-The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they can be checked against reference compilers and the textured cube. Full control-flow translation still needs the unresolved USSE and binding work below. Emulator results and physical hardware checks are tracked separately.
+The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they can be checked against reference compilers and the textured cube. Full control-flow translation still needs the unresolved USSE and binding work below. Emulator results and physical hardware checks are tracked separately.
 
 ## 0.1 — Foundation and inspection
 
@@ -50,7 +50,9 @@ The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they 
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
 - [x] Lift operations to native typed register IR with CFG traversal, repeat state, predicates and dual issue. Show Vita bindings alongside `gxputils ir` and use lifted operations for value reconstruction.
 - [x] Build register SSA with live-in phi nodes, entry and loop edges, predicate definitions, guarded writes and a `gxputils ssa` listing.
-- [ ] Use SSA for structured branch and loop reconstruction, including shader outputs at exits.
+- [x] Compute dominators, post-dominators, branch merges, natural loop membership, nesting, latches and exits through `gxp_regions` and `cfg`.
+- [x] Use SSA for [structured branch and loop reconstruction](docs/USSE.md#structured-source-generation), including explicit shader output reads at exits, phi copies and guarded writes. Test Cg, GLSL and SPIR-V export.
+- [ ] Extend structured source generation to secondary setup, texture operations and loops with distinct exit destinations. Validate runtime behavior against reference shaders.
 - [ ] Emit SPIR-V directly from the typed IR.
 - [x] Export the supported straight-line subset through reconstructed Cg, SPIRV-Cross and glslang with SPIRV-Tools validation. See [GLSL and SPIR-V](docs/COMPILER.md#glsl-and-spir-v).
 - [x] Compare reconstructed clear color, position expansion, texture lighting and matrix/specular expressions with the paired Cg sources.

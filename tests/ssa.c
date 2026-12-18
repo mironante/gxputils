@@ -36,6 +36,26 @@ static uint32_t arg(uint32_t id, unsigned i) {
 }
 
 int main(void) {
+    /* Explicit exit reads create phis even without an instruction use. */
+    uint64_t words[] = {P0 | BA | 3, MOV(1,3,1), BA | 4, MOV(1,4,1)};
+    uint8_t program[40] = {0};
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 8; ++j) program[8*i+j] = (uint8_t)(words[i] >> (8*j));
+    GxpBytes code = {program,sizeof program};
+    GxpBasicBlock blocks[5];
+    GxpDependencyScratch work[5];
+    size_t count;
+    CHECK(gxp_control_flow(code,GXP_PRIMARY,blocks,5,&count) == GXP_SUCCESS && count == 4);
+    GxpSsaRead read = {0};
+    read.block = 3;
+    read.reg.bank = GXP_BANK_TEMP;
+    read.reg.format = GXP_FMT_F32;
+    read.reg.value = 2;
+    CHECK(gxp_ssa_reads(code,GXP_PRIMARY,blocks,count,work,5,&g,&read,1) == GXP_SUCCESS);
+    CHECK(read.value && nodes[read.value-1].kind == GXP_SSA_PHI && nodes[read.value-1].count == 2);
+    read.lane = 4;
+    CHECK(gxp_ssa_reads(code,GXP_PRIMARY,blocks,count,work,5,&g,&read,1) == GXP_INVALID_ARGUMENT);
+    CHECK(!g.node_count && !g.edge_count);
     const uint64_t diamond[] = {MOV(1,6,3), P0 | BA | 4, MOV(1,7,1), BA | 5,
                                 MOV(1,8,2), MOV(2,1,3)};
     CHECK(build(diamond, 6) == GXP_SUCCESS);

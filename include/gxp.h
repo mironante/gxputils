@@ -232,6 +232,24 @@ typedef struct {
     uint8_t reachable, incomplete, loop_header;
 } GxpBasicBlock;
 
+/* Indices refer to the original CFG. UINT32_MAX means absent, including
+ * roots and the virtual common exit. can_exit distinguishes infinite regions.
+ * loop is the innermost natural header (itself for a header). loop_parent,
+ * loop_size, latch_count and loop_exit describe headers only. */
+typedef struct {
+    uint32_t idom, ipdom, merge, loop, loop_parent, loop_size, latch_count, loop_exit;
+    uint8_t can_exit, multiple_exits, conditional, has_else, irreducible;
+} GxpRegion;
+
+typedef struct {
+    uint32_t incoming, link, mark, stack;
+} GxpRegionScratch;
+
+/* Pass unmodified gxp_control_flow blocks and two disjoint arrays of count
+ * entries. An unreachable block has no dominance or loop information. */
+GxpResult gxp_regions(const GxpBasicBlock *blocks, size_t count,
+                      GxpRegion *regions, GxpRegionScratch *scratch, size_t capacity);
+
 /* Provide one block slot per eight-byte instruction, disjoint from code.
  * Only the first *count blocks are results, in program order. Empty streams
  * accept NULL storage. A fallthrough goes to the next block in this array.
@@ -393,6 +411,21 @@ typedef struct {
     GxpSsaEdge *edges;
     size_t node_capacity, edge_capacity, node_count, edge_count;
 } GxpSsaGraph;
+
+/* Request the outgoing SSA value of a physical register at a block boundary.
+ * For example, F16 lane 3 of pa0 is the upper half of pa1. */
+typedef struct {
+    uint32_t block;
+    GxpOperand reg;
+    uint8_t lane;
+    uint32_t value;
+} GxpSsaRead;
+
+/* Same storage requirements as gxp_ssa. Reads must name reachable blocks.
+ * Values are valid on success only, and resolve trivial phi aliases. */
+GxpResult gxp_ssa_reads(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
+                        GxpDependencyScratch *scratch, size_t capacity, GxpSsaGraph *graph,
+                        GxpSsaRead *reads, size_t read_count);
 
 /* Use the same blocks and scratch requirements as gxp_visit_ir. Provide
  * disjoint caller-owned arrays. On insufficient storage grow both and retry.

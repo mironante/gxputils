@@ -256,20 +256,43 @@ static void simplify(Builder *b) {
         g->edges[i].value = resolve(b, g->edges[i].value);
 }
 
-GxpResult gxp_ssa(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
-                  GxpDependencyScratch *scratch, size_t capacity, GxpSsaGraph *graph) {
+GxpResult gxp_ssa_reads(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
+                        GxpDependencyScratch *scratch, size_t capacity, GxpSsaGraph *graph,
+                        GxpSsaRead *reads, size_t read_count) {
     if (!graph) return GXP_INVALID_ARGUMENT;
     graph->node_count = graph->edge_count = 0;
+    if ((read_count && !reads) || read_count > SIZE_MAX / sizeof *reads) return GXP_INVALID_ARGUMENT;
     if ((graph->node_capacity && !graph->nodes) || (graph->edge_capacity && !graph->edges) ||
         graph->node_capacity > SIZE_MAX / sizeof *graph->nodes ||
         graph->edge_capacity > SIZE_MAX / sizeof *graph->edges) return GXP_INVALID_ARGUMENT;
     Builder b = {graph, scratch, blocks, GXP_SUCCESS};
     GxpResult status = gxp_visit_ir(code, stream, blocks, count, scratch, capacity, packet, &b);
     if (status) b.status = status;
+    for (size_t i = 0; i < read_count && !b.status; ++i) {
+        GxpSsaRead *r = &reads[i];
+        if (r->block >= count || !blocks[r->block].reachable || r->lane >= 4 ||
+            r->reg.value > 255 || r->reg.bank <= GXP_BANK_NONE || r->reg.bank > GXP_BANK_PREDICATE ||
+            r->reg.bank == GXP_BANK_IMMEDIATE || r->reg.bank == GXP_BANK_INDEXED1 ||
+            r->reg.bank == GXP_BANK_INDEXED2 || (unsigned)r->reg.format > GXP_FMT_S32) {
+            b.status = GXP_INVALID_ARGUMENT;
+            break;
+        }
+        GxpSsaNode key = location(r->block, r->reg, r->lane);
+        if (key.number > 255) { b.status = GXP_OUT_OF_RANGE; break; }
+        r->value = read_reg(&b, r->block, &key);
+    }
     /* Connecting one placeholder can discover more live-in values. */
     for (uint32_t id = 1; id <= graph->node_count && !b.status; ++id)
         if (node(&b, id)->kind == GXP_SSA_PHI) connect(&b, id);
     if (b.status) graph->node_count = graph->edge_count = 0;
-    else simplify(&b);
+    else {
+        simplify(&b);
+        for (size_t i = 0; i < read_count; ++i) reads[i].value = resolve(&b, reads[i].value);
+    }
     return b.status;
+}
+
+GxpResult gxp_ssa(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
+                  GxpDependencyScratch *scratch, size_t capacity, GxpSsaGraph *graph) {
+    return gxp_ssa_reads(code, stream, blocks, count, scratch, capacity, graph, NULL, 0);
 }
