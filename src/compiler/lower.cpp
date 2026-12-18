@@ -8,6 +8,7 @@
 #include <array>
 #include <deque>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -47,13 +48,14 @@ struct Slot {
     uint8_t mask() const { return 1u << lane(); }
 };
 
-enum class Math { Input, Literal, Add, Sub, Mul, Min, Max, Rcp, Rsqrt, Log, Exp };
+enum class Math { Input, Literal, Transform, Add, Sub, Mul, Min, Max, Rcp, Rsqrt, Log, Exp };
 struct Node {
     Math op;
     Id a, b;
     Slot slot{};
     unsigned uses = 0;
     Id fused = 0;
+    bool uniform = false;
 };
 
 struct Graph {
@@ -81,28 +83,112 @@ struct Graph {
         require(a.size() == b.size(), "dot dimensions");
         Id result = 0;
         for (unsigned i = 0; i < a.size(); ++i) {
-            Id term = mul(a[i], b[i]);
+            Id term;
+            // Fast math permits dropping zero-weight columns, including
+            // unused cofactors of an inverse times a basis vector.
+            if (optimizeVertex && (nodes[a[i]].op == Math::Literal || nodes[b[i]].op == Math::Literal)) {
+                Id weight = nodes[a[i]].op == Math::Literal ? a[i] : b[i];
+                if (nodes[weight].a == 0) continue;
+                term = nodes[weight].a == 0x3f800000 ? (weight == a[i] ? b[i] : a[i]) : mul(a[i], b[i]);
+            } else term = mul(a[i], b[i]);
             result = result ? make(Math::Add, result, term) : term;
         }
-        return result;
+        return result ? result : make(Math::Literal, 0);
     }
 
     Id determinant(const Value &m) {
         require(m.rows == m.columns(), "non-square determinant");
         if (m.rows == 1) return m.at(0, 0);
         Id result = 0;
+        // Expanding a 4x4 down its last column shares the minors used
+        // by the translation column of an inverse. Start at the positive
+        // diagonal term, then alternate signs in reverse row order.
+        unsigned column = optimizeVertex && m.rows == 4 ? 3 : 0;
         for (unsigned i = 0; i < m.rows; ++i) {
+            unsigned row = column ? column - i : i;
             Value minor{m.rows - 1, {}};
-            for (unsigned c = 1; c < m.rows; ++c)
+            for (unsigned c = 0; c < m.rows; ++c) {
+                if (c == column) continue;
                 for (unsigned r = 0; r < m.rows; ++r)
-                    if (r != i) minor.lanes.push_back(m.at(c, r));
-            Id term = mul(m.at(0, i), determinant(minor));
+                    if (r != row) minor.lanes.push_back(m.at(c, r));
+            }
+            Id term = mul(m.at(column, row), determinant(minor));
             result = i ? make(i % 2 ? Math::Sub : Math::Add, result, term) : term;
         }
         return result;
     }
 
+    // Retain column-major group boundaries for USSE repeat addressing.
+    struct Transform {
+        Lanes vector, matrix;
+        Id first;
+        unsigned width;
+        bool appendOne;
+        bool live = false;
+        unsigned transposed = 0;
+    };
+    std::vector<Transform> transforms;
+    bool optimizeVertex = false;
+
+    bool contiguous(const Lanes &v, unsigned count) const {
+        const Node &first = nodes[v.front()];
+        if (first.op == Math::Transform) {
+            if (transforms[first.a].first != v.front()) return false;
+            for (unsigned j = 0; j < count; ++j)
+                if (v[j] != v.front() + j || nodes[v[j]].op != Math::Transform ||
+                    nodes[v[j]].a != first.a) return false;
+            return true;
+        }
+        if (first.op != Math::Input || first.slot.lane()) return false;
+        for (unsigned j = 0; j < count; ++j) {
+            const Node &n = nodes[v[j]];
+            if (n.op != Math::Input || first.slot.bank != n.slot.bank ||
+                n.slot.word != first.slot.word + j) return false;
+        }
+        return true;
+    }
+
+    Lanes transform(Op op, const Value &a, const Value &b) {
+        // A float3x3 extracted from a float4x4 retains the four-word stride.
+        if (op == OpVectorTimesMatrix && a.rows == 3 && b.rows == 3 && b.columns() == 3 &&
+            contiguous(a.lanes, 3)) {
+            Slot first = nodes[b.lanes.front()].slot;
+            if (first.bank != Bank::SecondaryAttribute || first.lane()) return {};
+            for (unsigned j = 0; j < 9; ++j) {
+                const Node &n = nodes[b.lanes[j]];
+                if (n.op != Math::Input || n.slot.bank != first.bank ||
+                    n.slot.word != first.word + j + j / 3) return {};
+            }
+            Id index = Id(transforms.size());
+            transforms.push_back({a.lanes, b.lanes, Id(nodes.size()), 3, false});
+            return {make(Math::Transform, index, 0), make(Math::Transform, index, 1),
+                    make(Math::Transform, index, 2)};
+        }
+        if (b.rows != 4 || b.columns() != 4 || !contiguous(b.lanes, 16)) return {};
+        bool matrix = op == OpMatrixTimesMatrix;
+        if (!matrix && op != OpVectorTimesMatrix) return {};
+        if (a.rows != 4 || a.columns() != (matrix ? 4u : 1u)) return {};
+        if (matrix && (nodes[a.lanes[0]].op != Math::Input ||
+                       nodes[a.lanes[0]].slot.bank != Bank::SecondaryAttribute)) return {};
+        const Node &w = nodes[a.lanes[3]];
+        bool expand = !matrix && w.op == Math::Literal && (w.a == 0 || w.a == 0x3f800000);
+        unsigned count = matrix ? 16 : 4;
+        if (!contiguous(a.lanes, expand ? 3 : count)) return {};
+        Id index = Id(transforms.size());
+        Transform t{a.lanes, b.lanes, Id(nodes.size()), expand && !w.a ? 3u : 4u, expand && w.a != 0};
+        if (expand) t.vector.pop_back();
+        transforms.push_back(std::move(t));
+        Lanes result;
+        for (unsigned j = 0; j < count; ++j)
+            result.push_back(make(Math::Transform, index, j));
+        return result;
+    }
+
     Lanes product(Op op, const Value &a, const Value &b) {
+        if (optimizeVertex) {
+            auto result = transform(op, a, b);
+            if (!result.empty()) return result;
+        }
         Lanes result;
         bool row = op == OpVectorTimesMatrix;
         unsigned inner = row ? a.rows : a.columns();
@@ -417,6 +503,15 @@ struct Lowering : Graph {
         for (size_t i = nodes.size() - 1; i; --i) {
             auto &node = nodes[i];
             if (!node.uses || node.op == Math::Input || node.op == Math::Literal) continue;
+            if (node.op == Math::Transform) {
+                auto &t = transforms[node.a];
+                if (!t.live) {
+                    t.live = true;
+                    for (Id x : t.vector) ++nodes[x].uses;
+                    for (Id x : t.matrix) ++nodes[x].uses;
+                }
+                continue;
+            }
             ++nodes[node.a].uses;
             if (node.b) ++nodes[node.b].uses;
         }
@@ -646,7 +741,10 @@ struct Lowering : Graph {
     void generate() {
         emit(PhaseSemantic{});
         vectorPath = fragment ? fragmentMad() : vertexCopies();
-        if (!vectorPath) scalarCode();
+        if (!vectorPath && optimizeVertex) {
+            schedule();
+            outputMoves();
+        } else if (!vectorPath) scalarCode();
         if (!fragment) {
             uint64_t word;
             require(encode({Opcode::Emit}, &word), "cannot encode EMIT");
@@ -667,7 +765,9 @@ struct Lowering : Graph {
             for (Id id : {node.b, node.a}) {
                 auto &product = nodes[id];
                 if (product.op != Math::Mul || product.uses != 1) continue;
-                if (!eligible(product.a) && !eligible(product.b)) continue;
+                if (product.uniform != node.uniform) continue;
+                if (!node.uniform && !((eligible(product.a) && !nodes[product.a].uniform) ||
+                                       (eligible(product.b) && !nodes[product.b].uniform))) continue;
                 node.fused = id;
                 product.uses = 0;
                 break;
@@ -684,6 +784,7 @@ struct Lowering : Graph {
         Id bias = node.fused == node.a ? node.b : node.a;
         Slot a = nodes[product.a].slot, b = nodes[product.b].slot, c = nodes[bias].slot;
         if (a.bank == Bank::SecondaryAttribute) std::swap(a, b);
+        if (node.uniform) a.bank = Bank::Temp; // secondary register alias
         Vmad2F32Semantic mad;
         mad.dst = node.slot.pair();
         mad.dest_mask = node.slot.mask();
@@ -697,6 +798,237 @@ struct Lowering : Graph {
         mad.src2_negative = node.op == Math::Sub && node.fused == node.a;
         emit(mad);
         return {product.a, product.b, bias};
+    }
+
+    // The secondary stream aliases temporary addresses to secondary
+    // attributes. Keep uniform and literal slots reserved throughout.
+    struct Pool {
+        std::array<bool, 120> busy{};
+        unsigned high = 0;
+        unsigned take(unsigned count = 1, unsigned align = 1) {
+            for (unsigned at = 0; at + count <= busy.size(); at += align) {
+                auto start = busy.begin() + at;
+                if (std::any_of(start, start + count, [](bool b) { return b; })) continue;
+                std::fill_n(start, count, true);
+                high = std::max(high, at + count);
+                return at;
+            }
+            throw std::runtime_error("register bank exhausted");
+        }
+    };
+
+    std::vector<uint64_t> secondary;
+    std::set<unsigned> copied;
+
+    void dotRows(Slot dst, Slot matrix, Slot vector, const Transform &t, unsigned rows) {
+        VpckSemantic pack;
+        pack.dst = {Bank::Temp, 124}; // i0
+        pack.src1 = pack.src2 = vector.pair();
+        ++pack.src2.num;
+        pack.dest_mask = t.vector.size() == 3 ? 7 : 15;
+        pack.no_schedule = false;
+        emit(pack);
+
+        // The dot form shares VMAD's encoding. Bits 6..17 form one
+        // 12-bit source swizzle, and mode 0 advances the matrix by four.
+        VmadFields dot{};
+        dot.control_bit_53 = false;
+        dot.skip_invalid = true;
+        dot.opcode2 = t.width == 4;
+        dot.write_mask = 1;
+        dot.dest_bank = dst.bank == Bank::Output ? 1 : 0;
+        dot.repeat_count = uint8_t(rows - 1);
+        dot.dest_num = dst.pair().num;
+        dot.src1_bank = matrix.bank == Bank::SecondaryAttribute ? 3 :
+                        matrix.bank == Bank::PrimaryAttribute ? 2 : 0;
+        dot.src1_num = matrix.pair().num;
+        dot.gpi0_swizzle = t.appendOne ? 15 : 4;
+        constexpr unsigned identity = (1 << 3) | (2 << 6) | (3 << 9);
+        dot.src1_swizzle = identity & 15;
+        dot.src1_swizzle_ext = (identity >> 4) & 1;
+        dot.gpi0_neg = (identity >> 5) & 1;
+        dot.gpi1_num = (identity >> 6) & 3;
+        dot.gpi1_swizzle = identity >> 8;
+        uint64_t word;
+        require(encode_vmad(dot, &word), "cannot encode repeated dot");
+        code.push_back(word);
+    }
+
+    void emitTransform(const Transform &t, Pool &pool) {
+        Slot vector = nodes[t.vector.front()].slot, matrix = nodes[t.matrix.front()].slot;
+        bool product = t.vector.size() == 16;
+        unsigned count = product ? 16 : t.matrix.size() == 9 ? 3 : 4;
+        if (!product)
+            while (count > 1 && !nodes[t.first + count - 1].uses) --count;
+        // Only terminal, ordered runs can be written straight to output.
+        bool direct = !product && nodes[t.first].slot.bank == Bank::Output &&
+                      !nodes[t.first].slot.lane();
+        for (unsigned j = 1; direct && j < count; ++j) {
+            Slot dst = nodes[t.first + j].slot;
+            direct = dst.bank == Bank::Output && dst.word == nodes[t.first].slot.word + j;
+        }
+        if (direct) {
+            dotRows(nodes[t.first].slot, matrix, vector, t, count);
+            return;
+        }
+        unsigned base = pool.take(count, 2);
+        if (product) {
+            for (unsigned j = 0; j < 16; j += 4)
+                dotRows({Bank::Temp, base + j}, {Bank::SecondaryAttribute, t.transposed},
+                        {matrix.bank, matrix.word + j}, t, 4);
+        } else {
+            dotRows({Bank::Temp, base}, matrix, vector, t, count);
+        }
+        for (unsigned j = 0; j < count; ++j) {
+            auto &n = nodes[t.first + j];
+            n.slot = {Bank::Temp, base + j};
+            if (!n.uses) pool.busy[base + j] = false;
+        }
+    }
+
+    bool transposeMatrices(Pool &pool) {
+        // Share a transposed uniform across all products using it. Each
+        // VPCK gathers a pair from rows four words apart.
+        std::map<unsigned, unsigned> layouts;
+        VpckSemantic pack;
+        pack.dest_mask = 3;
+        pack.no_schedule = false;
+        for (auto &t : transforms) {
+            if (!t.live || t.vector.size() != 16) continue;
+            unsigned src = nodes[t.vector.front()].slot.word;
+            auto [it, fresh] = layouts.emplace(src, 0);
+            if (fresh) it->second = pool.take(16, 2);
+            t.transposed = it->second;
+            if (!fresh) continue;
+            for (unsigned j = 0; j < 16; j += 2) {
+                unsigned column = j / 4;
+                unsigned word = src + column + (j % 4) * 4;
+                pack.dst = {Bank::Temp, uint8_t(t.transposed + j)};
+                pack.src1 = {Bank::SecondaryAttribute, uint8_t(word / 2)};
+                pack.src2 = {Bank::SecondaryAttribute, uint8_t(word / 2 + 2)};
+                pack.components[0] = column % 2;
+                pack.components[1] = 2 + column % 2;
+                emit(pack);
+            }
+        }
+        if (layouts.empty()) return false;
+        pack.end = true;
+        require(encode_semantic(pack, &code.back()), "cannot end transpose program");
+        return true;
+    }
+
+    bool outputProductPair(Id id) {
+        const auto &x = nodes[id];
+        if (x.op != Math::Mul || x.slot.bank != Bank::Output || x.slot.lane() ||
+            id + 1 >= nodes.size()) return false;
+        const auto &y = nodes[id + 1];
+        if (y.op != Math::Mul || y.slot.bank != Bank::Output || y.slot.word != x.slot.word + 1)
+            return false;
+        for (bool swap : {false, true}) {
+            Slot first = nodes[swap ? x.b : x.a].slot;
+            Id second = swap ? y.b : y.a, scale = swap ? x.a : x.b;
+            if ((swap ? y.a : y.b) != scale || first.lane() ||
+                !consecutive(second, first, 1)) continue;
+            V32NmadSemantic op;
+            op.dst = x.slot.pair();
+            op.dest_mask = 3;
+            op.src1 = first.pair();
+            op.src2 = nodes[scale].slot.pair();
+            for (auto &c : op.src2_swizzle.c) c = SwizzleChannel(nodes[scale].slot.lane());
+            emit(op);
+            return true;
+        }
+        return false;
+    }
+
+    void schedule() {
+        // Keep matrix products in the primary stream and prepare only
+        // the transposed operand in secondary attributes.
+        for (Id id = 1; id < nodes.size(); ++id) {
+            auto &n = nodes[id];
+            if (n.op == Math::Input) n.uniform = n.slot.bank == Bank::SecondaryAttribute;
+            else if (n.op == Math::Literal) n.uniform = true;
+            else if (n.op == Math::Transform) {
+                const auto &t = transforms[n.a];
+                n.uniform = t.vector.size() != 16 && nodes[t.vector.front()].uniform &&
+                            nodes[t.matrix.front()].uniform;
+            } else n.uniform = nodes[n.a].uniform && (!n.b || nodes[n.b].uniform);
+        }
+        for (auto &n : nodes) {
+            if (!n.uses || n.op != Math::Literal) continue;
+            require(image.secondary_register_count < 120, "literal bank exhausted");
+            n.slot = {Bank::SecondaryAttribute, image.secondary_register_count++};
+            literals.push_back({unsigned(literals.size()), n.a});
+        }
+        for (unsigned j = 0; j < roots.size(); ++j) {
+            auto &n = nodes[roots[j]];
+            if (!n.uniform && n.op != Math::Input && n.uses == 1)
+                n.slot = {Bank::Output, j};
+        }
+        // Issue aligned varying copies before the first matrix load.
+        for (unsigned j = 0; j + 1 < roots.size(); j += 2) {
+            Slot src = nodes[roots[j]].slot;
+            if (src.bank != Bank::PrimaryAttribute || src.lane() ||
+                !consecutive(roots[j + 1], src, 1)) continue;
+            VmovSemantic pair;
+            pair.dst = Slot{Bank::Output, j}.pair();
+            pair.src = src.pair();
+            pair.dest_mask = 3;
+            pair.no_schedule = true;
+            emit(pair);
+            copied.insert(j);
+        }
+        fuseProducts();
+        for (bool setup : {true, false}) {
+            Pool pool;
+            if (setup) {
+                if (image.secondary_register_count) pool.take(image.secondary_register_count);
+                code.swap(secondary);
+            }
+            auto release = [&](Id id) {
+                if (id && !--nodes[id].uses && nodes[id].slot.bank == Bank::Temp)
+                    pool.busy[nodes[id].slot.word] = false;
+            };
+            Slot last{};
+            for (Id id = 1; id < nodes.size(); ++id) {
+                auto &n = nodes[id];
+                if (n.uniform != setup || n.op == Math::Literal || n.op == Math::Input) continue;
+                if (n.op == Math::Transform) {
+                    auto &t = transforms[n.a];
+                    if (id != t.first || !t.live) continue;
+                    emitTransform(t, pool);
+                    for (Id x : t.vector) release(x);
+                    for (Id x : t.matrix) release(x);
+                } else {
+                    if (!n.uses) continue;
+                    if (!setup && outputProductPair(id)) {
+                        release(n.a);
+                        release(n.b);
+                        ++id;
+                        release(nodes[id].a);
+                        release(nodes[id].b);
+                        continue;
+                    }
+                    if (n.slot.bank != Bank::Output) n.slot = {Bank::Temp, pool.take()};
+                    for (Id x : emitArithmetic(n)) release(x);
+                }
+                last = n.slot;
+            }
+            if (setup) {
+                if (!transposeMatrices(pool) && !code.empty()) {
+                    VmovSemantic end;
+                    end.src = end.dst = last.pair();
+                    end.swizzle = last.lane();
+                    end.dest_mask = last.mask();
+                    end.end = true;
+                    emit(end);
+                }
+                code.swap(secondary);
+                image.secondary_register_count = uint16_t(pool.high);
+                for (auto &n : nodes)
+                    if (n.uniform && n.slot.bank == Bank::Temp) n.slot.bank = Bank::SecondaryAttribute;
+            } else image.temp_register_count = pool.high;
+        }
     }
 
     void scalarCode() {
@@ -728,9 +1060,15 @@ struct Lowering : Graph {
                     free.push_back(nodes[id].slot.word);
             }
         }
+        outputMoves();
+    }
+
+    void outputMoves() {
         for (unsigned j = 0; j < roots.size(); ++j) {
             Slot dst{fragment ? Bank::Temp : Bank::Output, j};
             Slot src = nodes.at(roots[j]).slot;
+            if (src.bank == Bank::Output && src.word == j) continue;
+            if (copied.count(j & ~1u)) continue;
             VmovSemantic move;
             move.dst = dst.pair();
             move.dest_mask = dst.mask();
@@ -766,6 +1104,9 @@ struct Lowering : Graph {
         image.container_count = containers.size();
         image.literals = literals.data();
         image.literal_count = literals.size();
+        image.secondary_instructions = secondary.data();
+        image.secondary_instruction_count = secondary.size();
+        image.vertex_primary_padding_word = !secondary.empty();
         image.primary_instructions = code.data();
         image.primary_instruction_count = code.size();
         std::vector<uint8_t> binary(gxp::required_size(image));
@@ -778,8 +1119,10 @@ struct Lowering : Graph {
 
 bool lower(bool fragment, const std::vector<uint32_t> &words,
            std::vector<uint8_t> &binary, std::string &reason) {
-    try {
+    for (bool optimize : {true, false}) try {
+        if (fragment && optimize) continue;
         Lowering shader(fragment, words);
+        shader.optimizeVertex = optimize;
         shader.parse(words);
         shader.outputLayout();
         if (fragment) shader.fragmentLayout();
@@ -787,8 +1130,10 @@ bool lower(bool fragment, const std::vector<uint32_t> &words,
         binary = shader.serialize();
         return true;
     } catch (const std::exception &e) {
+        if (optimize) continue; // Retry scalar lowering if vector allocation fails.
         reason += std::string("; extended lowering: ") + e.what();
         return false;
     }
+    return false;
 }
 } // namespace gxpu

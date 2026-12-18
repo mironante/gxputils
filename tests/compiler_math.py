@@ -1,5 +1,6 @@
 """Exercise the compiler's scalar and vector paths through the independent GXP decoder."""
 import math
+import random
 import re
 import struct
 import subprocess
@@ -47,18 +48,33 @@ def evaluate(program, attributes, uniforms):
         "VLOG": lambda x: math.log2(x) if x else -math.inf, "VEXP": lambda x: 2 ** x,
     }
     vectors = {}
-    for line in listing.splitlines():
-        if line.startswith("Secondary ("):
-            break
+    primary, _, secondary = listing.partition("Secondary (")
+    for line in secondary.splitlines() + primary.splitlines():
         if not re.match(r"^[0-9a-f]{8} ", line):
             continue
         _, _, op, args = line.split(maxsplit=3)
         if op in ("PHAS", "NOP", "EMIT"):
             continue
+        if op == "VPCK" and args.startswith("F32 sa"):
+            dst, first, second, x, y = re.fullmatch(
+                r"F32 sa(\d+)\.xy, F32 sa(\d+)\+sa(\d+)\.([xy])([zw])xx repeat=0(?: end)?", args).groups()
+            regs["sa", int(dst)] = regs["sa", int(first) + (x == "y")]
+            regs["sa", int(dst) + 1] = regs["sa", int(second) + (y == "w")]
+            continue
         if op == "VPCK" and args.startswith("F32 i"):
-            dst, bank, first, second = re.fullmatch(
-                r"F32 (i\d)\.xyzw, F32 (pa|sa)(\d+)\+\2(\d+)\.xyzw repeat=0", args).groups()
-            vectors[dst] = [regs[bank, int(i) + j] for i in (first, second) for j in range(2)]
+            dst, mask, bank, first, second = re.fullmatch(
+                r"F32 (i\d)\.(xyzw?), F32 (pa|sa|r)(\d+)\+\3(\d+)\.xyz[wx] repeat=0", args).groups()
+            vectors[dst] = [regs[bank, int(first if j < 2 else second) + j % 2] for j in range(len(mask))]
+            continue
+        if op in ("VDP3", "VDP4"):
+            db, dest, bank, base, internal, lanes, repeat = re.fullmatch(
+                r"(r|sa|o)(\d+)\.x, (sa|pa|r)(\d+)\.xyzw?, (i\d)\.(xyz[1w]?) repeat=(\d) mode=0", args).groups()
+            v = vectors[internal][:3] if op == "VDP3" else vectors[internal]
+            if lanes == "xyz1":
+                v = v[:3] + [1]
+            assert len(v) == int(op[-1])
+            for j in range(int(repeat) + 1):
+                regs[db, int(dest) + j] = sum(x * regs[bank, int(base) + 4 * j + k] for k, x in enumerate(v))
             continue
         if op == "VMAD2.F16":
             operands = re.fullmatch(r"pa0\.xz, (i\d)\.xyzw, (i\d)\.xyzw, (i\d)\.xyzw", args).groups()
@@ -74,6 +90,12 @@ def evaluate(program, attributes, uniforms):
                 for j, lane in enumerate(swizzle[:2]):
                     regs["o", base + j] = ({"h": 0.5, "0": 0, "1": 1}[lane] if reg == "#0"
                                            else regs["pa", int(reg[2:]) + "xy".index(lane)])
+            continue
+        if op == "VMUL" and ".xy," in args:
+            dst, bank, base, scale = re.fullmatch(
+                r"F32 o(\d+)\.xy, (pa|sa)(\d+)\.xyzw, (.+)", args).groups()
+            for j in range(2):
+                regs["o", int(dst) + j] = regs[bank, int(base) + j] * read(scale)
             continue
         if op == "VMOV" and ".xy," in args:
             dst, src, repeat = map(int, re.fullmatch(
@@ -113,7 +135,40 @@ def check_vita_triangle(directory):
         assert evaluate(fragment, result[4:], [1, 0.5, 1, 1]) == expected
 
 
+def check_matrix_chain(directory):
+    program = compile_shader("""
+uniform float4x4 outerMatrix;
+uniform float4x4 innerMatrix;
+struct Varyings { float4 clip : POSITION; float3 normal : COLOR0; float3 shade : COLOR1; };
+Varyings main(float3 p : POSITION, float3 n : NORMAL) {
+    Varyings result;
+    float4x4 combined = mul(outerMatrix, innerMatrix);
+    result.clip = mul(combined, float4(p, 1));
+    result.normal = mul(innerMatrix, float4(n, 0)).xyz;
+    result.shade = outerMatrix[1].xyz * p.x;
+    return result;
+}
+""", "vertex", directory, "chain")
+    primary, secondary = program[1].split("Secondary (")
+    assert "VDP3" in primary and "xyz1 repeat=3 mode=0" in primary
+    assert secondary.count("VPCK") == 8 and secondary.count(" end") == 1
+
+    def transform(matrix, vector):
+        return [sum(a * b for a, b in zip(matrix[i:i+4], vector)) for i in range(0, 16, 4)]
+
+    rng = random.Random(42)
+    for _ in range(32):
+        outer, inner = ([rng.randrange(-5, 6) for _ in range(16)] for _ in range(2))
+        p, n = ([rng.randrange(-5, 6) for _ in range(3)] for _ in range(2))
+        result = evaluate(program, p + [0] + n + [0], outer + inner)
+        clip = transform(outer, transform(inner, p + [1]))
+        normal = transform(inner, n + [0])[:3]
+        shade = [x * p[0] for x in outer[4:7]]
+        assert result == clip + normal + [1] + shade + [1], result
+
+
 def main(directory):
+    check_matrix_chain(directory)
     check_vita_triangle(directory)
     vertex = compile_shader("""
 uniform float4x4 basis;
@@ -126,7 +181,7 @@ Result main(float4 posIn : POSITION, float2 uv : TEXCOORD0) {
     return r;
 }
 """, "vertex", directory)
-    assert "VMAD2.F32" in vertex[1]
+    assert "VDP4" in vertex[1] and "repeat=3 mode=0" in vertex[1]
     assert "output COLOR0 -> o4..o7" in vertex[0]
     assert "output TEXCOORD1 -> o8..o9" in vertex[0]
     # Distinct entries reveal transposition and wrong row or lane selections.
@@ -146,6 +201,8 @@ Outputs main(float4 v : POSITION) {
     return r;
 }
 """, "vertex", directory, "lighting")
+    assert "Secondary (" in lighting[1] and "VMAD2.F32" in lighting[1]
+    assert lighting[1].split("Secondary (")[1].count(" end") == 1
     matrix = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 4, 6, 8, 1]
     actual = evaluate(lighting, [0, 2, 0, 3], matrix)
     expected = [0, 2, 0, 15, 2, 3, 4, 1, 0, -9, 0, 1]

@@ -245,4 +245,8 @@ Register estimates use `?` for invalidated slot controls, out-of-range indices a
 
 ## Compiler encoding notes
 
-The desktop compiler uses two address scales for the internal registers in the tested color multiply-add sequence. VPCK F32 destinations 124–126 and VMUL F32 destinations 60–62 address i0–i2. VMAD2.F16 reads these internal vectors with identity swizzles and writes packed pa0 with mask 0x5. A combined color iterator and non-dependent texture query consumes eight primary words, with the color first and the query result second. See the [compiler comparisons](COMPILER.md#local-comparison-results).
+The desktop compiler uses two address scales for the internal registers in the tested color multiply-add sequence. VPCK F32 destinations 124-126 and VMUL F32 destinations 60-62 address i0-i2. VMAD2.F16 reads these internal vectors with identity swizzles and writes packed pa0 with mask 0x5. A combined color iterator and non-dependent texture query consumes eight primary words, with the color first and the query result second. See the [compiler comparisons](COMPILER.md#local-comparison-results).
+
+For repeated VDP3 and VDP4, bit 53 is clear and bits 6-17 hold the matrix operand swizzle. Mode 0 advances the matrix source by four words per iteration and leaves the internal vector fixed. The write mask rotates by one component per result. A repeat field of 3 produces four results. The compiler uses the xyz1 internal swizzle for homogeneous points and a three-component dot for directions.
+
+The secondary program executes before primary code even though the CLI lists primary first. The compiler reserves the uniform and literal ranges before allocating scratch words. Secondary temporary addresses alias the secondary attributes read by primary code. The last secondary instruction carries the end bit.

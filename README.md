@@ -126,7 +126,7 @@ With a local `psp2cgc` installation, [enable SDK round-trip tests](docs/COMPILER
 
 ## Compile Cg to GXP
 
-The optional `compiler` preset builds the [included open-shacccg core](third_party/open-shacccg/) into the desktop CLI. Both public triangle stages match the instruction streams from psp2cgc and libshacccg in local tests. More complex programs can still differ. The regular `desktop` and `vita` presets stay independent of the compiler. See [compiler setup and dependency licenses](docs/COMPILER.md) for prerequisites and troubleshooting.
+The optional `compiler` preset builds the [included open-shacccg core](third_party/open-shacccg/) into the desktop CLI. Both public triangle stages match the instruction streams from psp2cgc and libshacccg in local tests. The extended vertex backend supports secondary uniform calculations and repeated matrix dot products. More complex programs can still differ from the reference instruction streams. The regular `desktop` and `vita` presets stay independent of the compiler. See [compiler setup and dependency licenses](docs/COMPILER.md) for prerequisites and troubleshooting.
 
 From the repository root, use an x64 Visual Studio developer shell on Windows or a Linux shell with Ninja. The first command downloads pinned sources into `build/upstream` and builds the dependencies locally.
 

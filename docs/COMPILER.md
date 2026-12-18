@@ -108,9 +108,15 @@ Both source forms were checked against psp2cgc 3.5 and libshacccg 3.0 in Vita3K.
 | Public triangle fragment | 6 / 0 | 6 / 0 | Identical |
 | Local clear vertex and fragment | 4 / 0 and 2 / 0 | 4 / 0 and 2 / 0 | Identical |
 | Local textured fragment | 6 / 0 | 6 / 0 | Identical |
-| Local lighting vertex | 375 / 0 original, 369 / 0 reconstructed | 74 / 53 | Different |
+| Local lighting vertex | 74 / 43 for both sources | 74 / 53 | Different |
 
-The five matching cases also produced identical complete files with the tested runtime compiler. SDK identifiers can vary. CTest enforces backend stream equality for the triangle when either reference is configured and for the three matching local pairs with psp2cgc. The lighting pair still checks the SDK round trip. Its backend needs secondary code generation for uniform-only calculations.
+The five matching cases also produced identical complete files with the tested runtime compiler. SDK identifiers can vary. CTest enforces backend stream equality for the triangle when either reference is configured and for the three matching local pairs with psp2cgc. The lighting pair still checks the SDK round trip. A strict backend comparison for that pair fails. The first mismatch is primary index 3, where the first VDP4 writes r0 instead of r12. Secondary instructions differ starting at index 0. Both source forms have the same counts but differ in instruction order. The backend uses 12 primary attributes, 82 secondary attributes and 20 temporary words. The SDK uses 12, 75 and 16 respectively. Parameter slots match. The detailed bindings listing includes read and write counts, which can differ with scheduling.
+
+### Vertex scheduling
+
+The extended vertex path retains groups of matrix results until allocation. A single VPCK loads the vector into i0. Repeated VDP3 or VDP4 instructions use a four-word matrix stride. Computed values occupy aligned contiguous lanes until their final use. Terminal expressions can write straight to the output bank. If allocation fails the compiler retries scalar lowering.
+
+Uniform-only arithmetic runs in the secondary stream. A shared transpose uses eight VPCK instructions to prepare one 4x4 operand for primary matrix products. Under fast math the compiler drops zero-weight columns and expands 4x4 determinants along the last column to share cofactors with inverse translations. This can change rounding, signed zeros and results involving non-finite inputs.
 
 Run `ctest --preset compiler -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produced different instruction streams. Hardware rendering remains unverified.
 
@@ -126,4 +132,4 @@ The [included compiler core](../third_party/open-shacccg/) records its upstream 
 | Khronos SPIRV-Headers | [01e0577, permissive license with per-file terms](https://github.com/KhronosGroup/SPIRV-Headers/blob/01e0577914a75a2569c846778c2f93aa8e6feddd/LICENSE) |
 | Khronos SPIRV-Cross | [41c2648, Apache 2.0](https://github.com/KhronosGroup/SPIRV-Cross/blob/41c2648c7d1d45b9c97922af2f6ad75e26802c29/LICENSE) |
 
-The SPIRV-Tools and Headers pins match glslang's known-good revisions. The SPIRV-Cross pin provides `Compiler::get_ir()` required by the adapter. The build supplies the missing standard `<array>` include to the upstream core target without editing its checkout.
+The SPIRV-Tools and Headers pins match glslang's known-good revisions. The SPIRV-Cross pin provides `Compiler::get_ir()` required by the adapter. The included core supplies the missing standard `<array>` include directly in the shader profiles source.

@@ -63,7 +63,8 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [x] Extend compilation coverage for direct texture arithmetic, multiple varyings and matrix composite operations.
 - [x] Include the MIT-licensed open-shacccg desktop sources and remove build-time source rewriting.
 - [x] Check backend instruction bytes against psp2cgc and libshacccg for both public triangle stages. Combine adjacent vertex copies and lower four-lane color multiply-adds.
-- [ ] Match the complex lighting vertex program. Move uniform-only calculations to secondary USSE and investigate repeated dot products, vector register allocation and scheduling.
+- [x] Generate secondary USSE for uniform vertex calculations and matrix transposes. Allocate contiguous vector registers, recycle dead lanes and emit repeated VDP3 and VDP4 transforms.
+- [ ] Match the complex lighting vertex program byte for byte. Investigate instruction scheduling, dual issue, internal registers, attribute reuse and the SDK's choice of cofactor operations. Track [reference differences](docs/COMPILER.md#local-comparison-results).
 - [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
 - [ ] Add SPIR-V input and GLSL via glslang.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
