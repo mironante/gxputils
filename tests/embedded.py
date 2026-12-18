@@ -44,3 +44,19 @@ with tempfile.TemporaryDirectory() as tmp:
         edited.write_text(path.read_text().replace("binding =", "binding = 9"))
         if subprocess.run([embedded, edited, stage, "glsl"], capture_output=True).returncode == 0:
             raise RuntimeError("Unexpected binding accepted")
+
+    # Exercise general matrix expressions and an early return outside the corpus.
+    for cg, glsl in [
+        ("mul(p, m)", "p * m"),
+        ("mul(m, mul(m, p))", "m * (m * p)"),
+    ]:
+        vertex = folder / "matrix.vert"
+        vertex.write_text("#version 450\nlayout(binding=16, row_major) uniform U { mat4 m; };"
+                          "layout(location=0) in vec4 p; void main() {"
+                          "if (p.x > p.z) {gl_Position = " + glsl + "; return;} gl_Position = p;}")
+        source = folder / "matrix.cg"
+        source.write_text("uniform float4x4 m; float4 main(float4 p:POSITION):POSITION {"
+                          "if (p.x > p.z) return " + cg + "; return p;}")
+        if subprocess.check_output([embedded, vertex, "vertex", "glsl"]) != subprocess.check_output(
+                [embedded, source, "vertex"]):
+            raise RuntimeError(f"Matrix output differs for {glsl}")

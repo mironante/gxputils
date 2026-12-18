@@ -202,7 +202,9 @@ struct Graph {
                     left.push_back(row ? a.at(0, k) : a.at(k, r));
                     right.push_back(b.at(c, k));
                 }
-                result.push_back(sum(left, right));
+                // Keep the vector in source slot one for either orientation,
+                // matching the repeated VDP path after matrix layout conversion.
+                result.push_back(op == OpMatrixTimesVector ? sum(right, left) : sum(left, right));
             }
         }
         return result;
@@ -438,7 +440,34 @@ struct Lowering : Graph {
     std::vector<Flow> flow;
     std::map<Id, Condition> conditions;
     std::map<std::pair<Id,Id>, std::vector<Transfer>> transfers;
-    Id storeBlock = 0;
+    std::set<Id> positionPointers;
+    std::map<Id, std::map<Id, Id>> stores;
+
+    // GLSL can store the output separately on each arm of a selection.
+    // Reuse the phi edge-copy machinery when all paths into the final
+    // block supply a value. Never guess an output on a missing edge.
+    void resolveStores() {
+        require(!flow.empty(), "missing output block");
+        Id last = flow.back().label;
+        std::set<Id> incoming;
+        for (const auto& f : flow)
+            if (f.yes == last || f.no == last) incoming.insert(f.label);
+        for (auto& [dest, writes] : stores) {
+            if (writes.size() == 1 && writes.count(last)) {
+                stored.emplace(dest, values.at(writes.at(last)));
+                continue;
+            }
+            require(!incoming.empty() && incoming.size() == writes.size(),
+                    "output stores must cover all incoming edges");
+            auto width = values.at(writes.begin()->second).rows;
+            require(values.emplace(dest, input(width)).second, "output aliases a value");
+            for (auto from : incoming) {
+                require(writes.count(from), "missing branch output");
+                transfers[{from,last}].push_back({dest,writes.at(from)});
+            }
+            stored.emplace(dest, values.at(dest));
+        }
+    }
 
     void moveWord(Slot dst, Slot src) {
         VmovSemantic move;
@@ -451,8 +480,7 @@ struct Lowering : Graph {
 
     void flowCode() {
         require(inputs.empty() || !fragment, "fragment iterators in control flow");
-        require(samples.empty() && !flow.empty() && flow.back().returns &&
-                storeBlock == flow.back().label, "expected a single final output block");
+        require(samples.empty() && !flow.empty() && flow.back().returns, "expected a final return block");
         // r0..3 hold the final color, r4 and r6 stage independent comparison
         // lanes. All other definitions retain their own word across edges.
         unsigned next = 8;
@@ -580,8 +608,10 @@ struct Lowering : Graph {
                 unsigned member = integers.at(w[4]);
                 require(member < cross.get_type(positionType).member_types.size() &&
                         cross.has_member_decoration(positionType, member, DecorationBuiltIn) &&
-                        cross.get_member_decoration(positionType, member, DecorationBuiltIn) == BuiltInPosition &&
-                        outputs.emplace(Semantic{11, 0}, w[2]).second, "unsupported built-in output");
+                        cross.get_member_decoration(positionType, member, DecorationBuiltIn) == BuiltInPosition,
+                        "unsupported built-in output");
+                outputs.emplace(Semantic{11, 0}, positionBlock);
+                positionPointers.insert(w[2]);
                 return;
             }
             unsigned i = 4;
@@ -677,11 +707,12 @@ struct Lowering : Graph {
             flow.back().limit = Id(nodes.size());
             flow.back().returns = true;
             return;
-        case OpStore:
-            require(!storeBlock || storeBlock == flow.back().label, "multiple output blocks");
-            storeBlock = flow.back().label;
-            require(stored.emplace(w[1], values.at(w[2])).second, "repeated output store");
+        case OpStore: {
+            Id dest = positionPointers.count(w[1]) ? positionBlock : w[1];
+            require(!flow.empty() && stores[dest].emplace(flow.back().label,w[2]).second,
+                    "repeated output store");
             return;
+        }
         case OpExtInst: case OpFNegate: case OpFAdd: case OpFSub: case OpFMul: case OpFDiv:
         case OpMatrixTimesVector: case OpVectorTimesMatrix: case OpMatrixTimesMatrix:
         case OpDot: case OpMatrixTimesScalar: case OpVectorTimesScalar:
@@ -713,6 +744,7 @@ struct Lowering : Graph {
             }
             i += n;
         }
+        resolveStores();
     }
 
     void put(unsigned offset, unsigned x) {

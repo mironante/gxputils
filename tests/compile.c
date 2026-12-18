@@ -57,5 +57,31 @@ int main(int argc, char **argv) {
         CHECK(gxp_compile_cg(GXP_STAGE_FRAGMENT,invalid[i],len,output,sizeof output,&n,&pos) == GXP_UNSUPPORTED_SOURCE);
         CHECK(!n && pos <= len);
     }
+    const char *invalid_glsl[] = {
+        "#version 450\nlayout(location=0) out vec4 c; void main(){}",
+        "#version 450\nlayout(location=0) out vec4 c; void main(){if(1.0>0.0)c=vec4(1.0);}",
+        "#version 450\nlayout(location=0) out vec4 c; void main(){return;}",
+        "#version 450\nlayout(location=0) out vec4 c; void main(){c=vec2(1.0);}",
+        "#version 450\nlayout(location=0) out vec4 c; void main(){c=float4(1.0);}",
+        "#version 450\nlayout(location=0) out vec4 c; layout(location=0) out vec4 b;"
+        "void main(){c=vec4(1.0);}",
+        "#version 450\nlayout(binding=17) uniform U{mat4 m;}; layout(location=0) out vec4 c;"
+        "void main(){c=m*vec4(1.0);}",
+        "#version 450\nlayout(set=1,binding=17) uniform U{vec4 v;}; layout(location=0) out vec4 c;"
+        "void main(){c=v;}"
+    };
+    for (size_t i = 0; i < sizeof invalid_glsl/sizeof *invalid_glsl; ++i) {
+        size_t len = strlen(invalid_glsl[i]);
+        CHECK(gxp_compile_glsl(GXP_STAGE_FRAGMENT,invalid_glsl[i],len,output,sizeof output,&n,&pos)
+              == GXP_UNSUPPORTED_SOURCE);
+        CHECK(!n && pos <= len);
+    }
+    const char *glsl = "#version 450\nlayout(location=0) out vec4 c;"
+                       "layout(std140,set=0,binding=17) uniform Block{vec4 value;};"
+                       "void main(){c=value;}";
+    CHECK(gxp_compile_glsl(GXP_STAGE_FRAGMENT,glsl,strlen(glsl),NULL,0,&n,&pos) == GXP_INSUFFICIENT_STORAGE);
+    CHECK(n && n <= sizeof output);
+    CHECK(gxp_compile_glsl(GXP_STAGE_FRAGMENT,glsl,strlen(glsl),output,n,&n,&pos) == GXP_SUCCESS);
+    CHECK(gxp_parse(&program,output,n) == GXP_SUCCESS && program.stage == GXP_STAGE_FRAGMENT);
     return 0;
 }
