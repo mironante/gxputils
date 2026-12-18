@@ -22,7 +22,8 @@ typedef enum {
     GXP_INVALID_NAME,
     GXP_OUT_OF_RANGE,
     GXP_INVALID_BINDINGS,
-    GXP_INSUFFICIENT_STORAGE
+    GXP_INSUFFICIENT_STORAGE,
+    GXP_OVERLAPPING_SECTIONS
 } GxpResult;
 
 typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
@@ -183,6 +184,9 @@ typedef union {
     struct { uint16_t base[4]; } smbo;
     struct { uint8_t clip_enabled, clip_plane; } dot;
     struct { uint8_t mode, moe, range, decrement, drc; } memory;
+    struct { uint8_t immediate, temps, wait, mode, rate, no_schedule; } phase;
+    struct { uint16_t sideband; uint8_t target, task, increment, free_partition, no_schedule; } emit;
+    struct { uint8_t feedback, two_sided; } depth;
 } GxpOperationDetails;
 
 typedef struct {
@@ -306,6 +310,53 @@ unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruc
  * register selections have bank NONE. Returns zero for unsupported requests. */
 int gxp_repeat_operation(const GxpRepeatState *state, const GxpInstruction *instruction,
                          unsigned iteration, GxpOperation *out);
+
+/* Native register IR. Operations within a packet read the same snapshot.
+ * An opaque packet retains the wire word and opcode but has no inferred effects.
+ * Check kind before consuming operands. A zero reduction_width means lane-wise.
+ * Destinations use logical xyzw masks, including unpacked half pairs. */
+typedef enum {
+    GXP_IR_OPAQUE, GXP_IR_MOVE, GXP_IR_CONVERT, GXP_IR_ADD, GXP_IR_MUL,
+    GXP_IR_MAD, GXP_IR_DOT, GXP_IR_MIN, GXP_IR_MAX, GXP_IR_FRACT,
+    GXP_IR_RCP, GXP_IR_RSQ, GXP_IR_LOG, GXP_IR_EXP, GXP_IR_SELECT,
+    GXP_IR_AND, GXP_IR_OR, GXP_IR_XOR, GXP_IR_SHL, GXP_IR_SHR, GXP_IR_ASR,
+    GXP_IR_ROL, GXP_IR_BRANCH, GXP_IR_CALL, GXP_IR_RETURN, GXP_IR_KILL,
+    GXP_IR_PHASE, GXP_IR_EMIT, GXP_IR_REPEAT_CONTROL, GXP_IR_NOP,
+    GXP_IR_TEST, GXP_IR_TEST_MASK, GXP_IR_SAMPLE, GXP_IR_LOAD, GXP_IR_STORE
+} GxpIrKind;
+
+typedef struct {
+    GxpIrKind kind;
+    GxpOpcode opcode; /* Original opcode for diagnostics and packing rules. */
+    GxpOperand predicate_destination, destination, sources[3];
+    uint8_t source_count, write_mask, reduction_width, scale, saturate;
+    uint8_t transfer_count, transfer_bits;
+    GxpComparison comparison;
+    GxpOperationDetails details;
+    int32_t branch_target;
+} GxpIrOperation;
+
+typedef struct {
+    uint64_t word;
+    GxpDecodeStatus status; /* Decoder status, independent of IR support. */
+    GxpPredicate condition;
+    uint8_t iteration, operation_count, end;
+    GxpIrOperation operations[2];
+} GxpIrPacket;
+
+/* Lift one iteration of a decoded instruction using its incoming repeat state.
+ * Return GXP_OUT_OF_RANGE for an invalid iteration. Opaque operations are
+ * successful lifts and must be treated as barriers by consumers. */
+GxpResult gxp_lift(const GxpInstruction *instruction, const GxpRepeatState *state,
+                   unsigned iteration, GxpIrPacket *out);
+
+/* Visit packets in stream order, including unreachable blocks. Supply the
+ * unmodified CFG for the same code and one scratch entry per instruction.
+ * The packet is valid only during the callback. Register bindings are those
+ * returned by gxp_visit_bindings for the owning program. */
+typedef void (*GxpIrVisitor)(uint32_t block, uint32_t pc, const GxpIrPacket *packet, void *context);
+GxpResult gxp_visit_ir(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
+                       GxpDependencyScratch *scratch, size_t capacity, GxpIrVisitor visit, void *context);
 
 /* Register annotations for a repeated instruction after gxp_update_repeats.
  * Empty slots are unused or immediate. '?' means unresolved. Returns the

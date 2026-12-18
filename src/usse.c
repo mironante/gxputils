@@ -312,7 +312,7 @@ unsigned gxp_update_repeats(GxpRepeatState *state, const GxpInstruction *instruc
 /* Apply offsets after bank aliasing. Explicit GPI inputs advance only in
  * internal and combined modes. Special banks take unscaled SMLSI steps. */
 static void advance(GxpOperand *reg, const GxpRepeatState *state, unsigned slot,
-                    unsigned mode, unsigned i, int scale, int gpi) {
+                    unsigned mode, unsigned i, int scale, int gpi, unsigned limit) {
     if (reg->bank == GXP_BANK_IMMEDIATE || reg->bank == GXP_BANK_NONE) return;
     int internal = reg->bank == GXP_BANK_INTERNAL;
     int special = reg->bank == GXP_BANK_GLOBAL || reg->bank == GXP_BANK_CONSTANT;
@@ -329,7 +329,7 @@ static void advance(GxpOperand *reg, const GxpRepeatState *state, unsigned slot,
         if (mode == 1 || mode == 2) step = (int)i;
     } else if (mode == 0 || mode == 2) step = 4 * (int)i;
     int64_t number = (int64_t)reg->value + step;
-    if (number < 0 || number > (internal ? 3 : special ? 63 : 127)) reg->bank = GXP_BANK_NONE;
+    if (number < 0 || number > (internal ? 3 : special ? 63 : (int)limit)) reg->bank = GXP_BANK_NONE;
     else reg->value = (uint32_t)number;
 }
 
@@ -342,25 +342,26 @@ int gxp_repeat_operation(const GxpRepeatState *state, const GxpInstruction *inst
     const GxpOperation *op = instruction->operations;
     if (!op->repeat_count || i > op->repeat_count || i >= 16 || op->source_count > 3) return 0;
     unsigned major = bits(instruction->word, 59, 5);
-    if (major != 3 && major != 7 && major != 8 && (major < 10 || major > 13)) return 0;
+    if (major != 3 && major != 6 && major != 7 && major != 8 && (major < 10 || major > 13)) return 0;
     *out = *op;
     out->repeat_count = 0;
     unsigned mode = major == 3 ? op->repeat_mode : 3;
     int dot = major == 3 && op->source_count == 2;
     GxpFormat fmt = op->sources[0].format;
     int floating = fmt == GXP_FMT_F16 || fmt == GXP_FMT_F32;
-    int scale = major == 3 || ((major == 7 || major == 8) && floating) ? 2 : 1;
+    unsigned limit = major == 6 ? 255 : 127;
+    int scale = major == 3 || major == 6 || ((major == 7 || major == 8) && floating) ? 2 : 1;
     if (dot) {
         unsigned mask = op->write_mask;
         unsigned shift = i % 4;
         out->write_mask = (uint8_t)(((mask << shift) | (mask >> (4 - shift))) & 15);
     } else {
         int dst_scale = major == 3 ? 4 : major == 8 ? 1 : scale;
-        advance(&out->destination, state, 0, mode, i, dst_scale, 0);
+        advance(&out->destination, state, 0, mode, i, dst_scale, 0, limit);
     }
     for (unsigned j = 0; j < op->source_count; ++j) {
         unsigned slot = j + (op->source_count == 3 ? 1 : 2);
-        advance(&out->sources[j], state, slot, mode, i, scale, major == 3 && slot != 2);
+        advance(&out->sources[j], state, slot, mode, i, scale, major == 3 && slot != 2, limit);
     }
     return 1;
 }
@@ -647,8 +648,14 @@ static void special(GxpInstruction *out, GxpStream stream) {
     const char *end = FLAG(50) ? " end" : "";
     if (op == 2 && FIELD(52, 3) == 4) {
         ir->opcode = GXP_OP_PHAS;
-        ir->end = FLAG(50);
-        if (ir->end) {
+        ir->details.phase.immediate = FLAG(50);
+        ir->details.phase.temps = FIELD(32, 8);
+        ir->details.phase.wait = FIELD(40, 3);
+        ir->details.phase.mode = FLAG(45);
+        ir->details.phase.rate = FLAG(50) ? FIELD(43, 2) : FLAG(44);
+        ir->details.phase.no_schedule = !FLAG(50) && FLAG(43);
+        ir->end = FLAG(51);
+        if (ir->details.phase.immediate) {
             ir->source_count = 1;
             ir->sources[0] = operand(GXP_BANK_IMMEDIATE, FIELD(0, 20));
         } else use_slots(ir, &s, 0, 1, 2);
@@ -662,6 +669,12 @@ static void special(GxpInstruction *out, GxpStream stream) {
     } else if (op == 3 && category == 2) {
         unsigned sideband = FIELD(54, 2) << 12 | FIELD(35, 6) << 6 | FIELD(22, 6);
         ir->opcode = GXP_OP_EMIT;
+        ir->details.emit.sideband = (uint16_t)sideband;
+        ir->details.emit.target = FIELD(46, 2);
+        ir->details.emit.task = FIELD(44, 2);
+        ir->details.emit.increment = FIELD(32, 2);
+        ir->details.emit.free_partition = FLAG(21);
+        ir->details.emit.no_schedule = FLAG(43);
         use_slots(ir, &s, 0, 0, 3);
         ir->end = FLAG(50);
         ARGS("target=%u %s, %s, %s sideband=0x%x task/mte=%u incp=%u freep=%u%s%s",
@@ -690,6 +703,8 @@ static void special(GxpInstruction *out, GxpStream stream) {
         if (FIELD(43, 9) || FIELD(28, 13) != 0x06f) out->status = GXP_USSE_PARTIAL;
     } else if (op == 3 && category == 3) {
         ir->opcode = GXP_OP_DEPTHF;
+        ir->details.depth.feedback = FIELD(35, 2);
+        ir->details.depth.two_sided = FLAG(37);
         out->condition = short_pred[FIELD(41, 2)];
         s.sources[0] = reg(s.s0, stream, 0, 2 * FLAG(34) + FLAG(51), FIELD(14, 7), 7, 1);
         use_slots(ir, &s, 0, 0, 3);

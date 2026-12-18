@@ -122,7 +122,7 @@ static void binding(const GxpBinding *row, void *context) {
     }
 }
 
-static uint32_t source(Builder *b, const GxpOperation *op, unsigned j, unsigned lane) {
+static uint32_t source(Builder *b, const GxpIrOperation *op, unsigned j, unsigned lane) {
     const GxpOperand *src = &op->sources[j];
     const char *swz = src->swizzle;
     char c = !*swz ? "xyzw"[lane] : swz[1] ? swz[lane] : swz[0];
@@ -168,38 +168,36 @@ static uint32_t source(Builder *b, const GxpOperation *op, unsigned j, unsigned 
     return id;
 }
 
-static uint32_t calculate(Builder *b, const GxpOperation *op, unsigned lane, unsigned width) {
+static uint32_t calculate(Builder *b, const GxpIrOperation *op, unsigned lane) {
     GxpValue v = {0};
     v.kind = GXP_VALUE_OPERATION;
     v.opcode = op->opcode;
     v.format = op->destination.format;
     v.component = (uint8_t)lane;
-    if (op->opcode == GXP_OP_OR && op->sources[1].bank == GXP_BANK_IMMEDIATE &&
+    if (op->kind == GXP_IR_OR && op->sources[1].bank == GXP_BANK_IMMEDIATE &&
         !op->sources[1].value && v.format == GXP_FMT_U32)
         return read_lane(b, op->sources[0], 0);
     if (v.format != GXP_FMT_F32 && v.format != GXP_FMT_F16) return 0;
-    switch (op->opcode) {
-    case GXP_OP_VMOV: case GXP_OP_VPCK:
+    switch (op->kind) {
+    case GXP_IR_MOVE: case GXP_IR_CONVERT:
         if (op->scale || (op->sources[0].format != GXP_FMT_F32 && op->sources[0].format != GXP_FMT_F16))
             return 0;
         v.argument_count = 1;
         v.arguments[0] = source(b, op, 0, lane);
         if (v.format == op->sources[0].format) return v.arguments[0];
         break;
-    case GXP_OP_VDP3: case GXP_OP_VDP4: case GXP_OP_VDP: case GXP_OP_VSSQ:
-        if (op->opcode == GXP_OP_VDP3) width = 3;
+    case GXP_IR_DOT: {
+        unsigned width = op->reduction_width;
         for (unsigned i = 0; i < width; ++i) {
             v.arguments[i] = source(b, op, 0, i);
             v.arguments[i + width] = op->opcode == GXP_OP_VSSQ ? v.arguments[i] : source(b, op, 1, i);
         }
         v.argument_count = (uint8_t)(2 * width);
         break;
-    case GXP_OP_VMUL: case GXP_OP_VADD: case GXP_OP_VMIN: case GXP_OP_VMAX:
-    case GXP_OP_FMUL: case GXP_OP_FADD: case GXP_OP_VMAD: case GXP_OP_FMAD:
-    case GXP_OP_VMAD2: case GXP_OP_VMAD3: case GXP_OP_VMAD4:
-    case GXP_OP_VRCP: case GXP_OP_VRSQ: case GXP_OP_VLOG: case GXP_OP_VEXP:
-    case GXP_OP_FRCP: case GXP_OP_FRSQ: case GXP_OP_FLOG: case GXP_OP_FEXP:
-    case GXP_OP_VFRC:
+    }
+    case GXP_IR_MUL: case GXP_IR_ADD: case GXP_IR_MIN: case GXP_IR_MAX:
+    case GXP_IR_MAD: case GXP_IR_RCP: case GXP_IR_RSQ: case GXP_IR_LOG:
+    case GXP_IR_EXP: case GXP_IR_FRACT:
         v.argument_count = op->source_count;
         for (unsigned j = 0; j < op->source_count; ++j)
             v.arguments[j] = source(b, op, j, lane);
@@ -227,61 +225,52 @@ static int run(Builder *b, GxpBytes code) {
         GxpInstruction inst;
         if (gxp_disasm(code, b->stream, b->pc, &inst) != GXP_SUCCESS) return 0;
         GxpOpcode opcode = inst.operations[0].opcode;
-        if (inst.status != GXP_USSE_DECODED || inst.condition != GXP_PRED_ALWAYS) {
-            gap(b, opcode);
-            return 0;
-        }
-        if (opcode == GXP_OP_SMLSI) {
-            gxp_update_repeats(&state, &inst);
-            continue;
-        }
-        if (opcode == GXP_OP_PHAS) continue;
-        if (opcode == GXP_OP_NOP || opcode == GXP_OP_EMIT) {
-            if (inst.operations[0].end) break;
-            continue;
-        }
-        unsigned major = (unsigned)(inst.word >> 59);
-        if (major > 8 && opcode != GXP_OP_OR) {
-            gap(b, opcode);
-            return 0;
-        }
         int missing = 0;
         for (unsigned iter = 0; iter <= inst.operations[0].repeat_count; ++iter) {
-            GxpOperation expanded;
-            const GxpOperation *ops = inst.operations;
-            if (ops->repeat_count) {
-                if (!gxp_repeat_operation(&state, &inst, iter, &expanded)) {
-                    gap(b, opcode);
-                    return 0;
-                }
-                ops = &expanded;
+            GxpIrPacket packet;
+            if (gxp_lift(&inst, &state, iter, &packet) != GXP_SUCCESS ||
+                packet.condition != GXP_PRED_ALWAYS) {
+                gap(b, opcode);
+                return 0;
             }
+            const GxpIrOperation *ops = packet.operations;
+            if (ops->kind == GXP_IR_REPEAT_CONTROL) {
+                gxp_update_repeats(&state, &inst);
+                continue;
+            }
+            if (ops->kind == GXP_IR_PHASE || ops->kind == GXP_IR_NOP || ops->kind == GXP_IR_EMIT)
+                continue;
             uint32_t ids[2][4] = {{0}};
             unsigned masks[2] = {0};
-            for (unsigned k = 0; k < inst.operation_count; ++k) {
-                const GxpOperation *op = &ops[k];
+            for (unsigned k = 0; k < packet.operation_count; ++k) {
+                const GxpIrOperation *op = &ops[k];
+                /* Control, memory and predicate effects require more than a
+                 * straight-line scalar expression graph. Preserve a gap. */
+                if (op->kind == GXP_IR_OPAQUE || op->opcode == GXP_OP_LIMM ||
+                    (op->kind > GXP_IR_SELECT && op->kind != GXP_IR_OR)) {
+                    gap(b, op->opcode);
+                    return 0;
+                }
                 GxpBank bank = op->destination.bank;
                 if ((bank < GXP_BANK_TEMP || bank > GXP_BANK_SECONDARY) && bank != GXP_BANK_INTERNAL) {
                     gap(b, opcode);
                     return 0;
                 }
-                unsigned mask = opcode == GXP_OP_OR ? 1 : op->write_mask;
-                if (bank != GXP_BANK_INTERNAL && major <= 2 && op->destination.format == GXP_FMT_F16)
-                    mask = (mask & 1 ? 3u : 0u) | (mask & 4 ? 12u : 0u);
+                unsigned mask = op->write_mask;
                 masks[k] = mask;
                 for (unsigned lane = 0; lane < 4; ++lane) {
                     if (!(mask & (1u << lane))) continue;
-                    ids[k][lane] = calculate(b, op, lane, major == 4 ? 3 : 4);
+                    ids[k][lane] = calculate(b, op, lane);
                     if (!ids[k][lane]) missing = 1;
                 }
             }
             /* Every source of both VDUAL operations sees the old registers. */
-            for (unsigned k = 0; k < inst.operation_count; ++k)
+            for (unsigned k = 0; k < packet.operation_count; ++k)
                 for (unsigned lane = 0; lane < 4; ++lane)
                     if (masks[k] & (1u << lane)) write_lane(b, ops[k].destination, lane, ids[k][lane]);
         }
         if (missing) gap(b, opcode);
-        if (inst.operations[0].end) break;
+        if (inst.operations[0].end && opcode != GXP_OP_PHAS) break;
     }
     return 1;
 }

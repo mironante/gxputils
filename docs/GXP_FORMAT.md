@@ -14,8 +14,13 @@ All offsets below are hexadecimal byte positions. The reader checks a 0x98-byte 
 | 3c / 40 | Primary instruction count and relative start |
 | 44 / 48 / 4c | Secondary instruction count, relative start and relative end |
 | 70 / 74 | Literal count and relative table offset, eight bytes per record |
+| 78 / 7c | Uniform buffer information count and table offset, eight bytes per record |
 | 80 / 84 | Dependent sampler word count and table offset, four bytes per record |
+| 88 / 8c | Texture buffer dependent sampler count and table offset, four bytes per record |
 | 90 / 94 | Parameter container count and table offset, eight bytes per record |
+| 98 | GXP 1.5 only, optional sampler query offset, 16 two-byte entries when present |
+
+The auxiliary table sizes follow [Vita3K's GXM structures](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/include/gxm/types.h#L1245-L1314) and the [1.5 writer](../third_party/open-shacccg/src/gxp/gxp_writer.cpp). The reader rejects overlaps between instruction streams, known tables, varying fields and fragment descriptors with `GXP_OVERLAPPING_SECTIONS`. Names may share storage with each other. Their bytes, including the terminator, must stay outside those sections. Only the used varying header prefix is reserved (20 bytes for fragment and 28 for vertex).
 
 Each USSE instruction occupies eight bytes. The reader exposes raw byte spans, including unaligned data. Parameter records occupy 16 bytes each.
 
@@ -30,6 +35,10 @@ Each USSE instruction occupies eight bytes. The reader exposes raw byte spans, i
 For example, clear_f.gxp stores 0xa4 at 0x28. The first record begins at 0xcc, and its name begins 0x10 bytes later at 0xdc. The name terminator falls inside the declared 234 bytes. The file has two extra padding bytes.
 
 These notes describe the sample layout and the checks implemented in [program.c](../src/program.c). See [Vita3K GXM types](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/include/gxm/types.h) and [VitaSDK GXM enums](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h) for field definitions.
+
+## JSON reflection
+
+`gxputils info shader.gxp --json` writes one object with `version`, `stage`, `bytes`, `primary_instructions`, `secondary_instructions`, `parameter_count` and `bindings`. Bindings follow `gxp_visit_bindings` order. Each has a string kind and numeric fields for register and type codes. Literal bits are preserved. Names map individual bytes to Unicode code points U+0000 through U+00FF. Encode the decoded string as Latin-1 to recover the original bytes.
 
 ## Resource bindings
 

@@ -99,9 +99,21 @@ int internal_inputs(GxpBytes code, GxpStream stream, size_t index) {
 - `condition` applies to the whole word. `predicate_destination` records a predicate written by VTST. A separate data destination is present when write-back is enabled.
 - Sources follow operand order. For memory transfers the order is base, offset, then the extra load operand or stored value. For VPCK the first source holds the combined lane selection. Bitwise immediate values include rotation and inversion. Register operands retain these modifiers.
 - `GXP_BANK_NONE` marks absent or unresolved operands. `GXP_FMT_NONE` means no explicit format was assigned. A mask of zero can mean an absent mask or no enabled lanes. Repeat counts exclude the first iteration. Use the repeat helpers for register estimates.
-- Use `opcode` to select the corresponding `details` member. For example, BR has a signed `branch_target` and `details.branch.save_link`. SMLSI values are raw bytes, interpreted as two-bit selectors or signed steps. The raw word retains additional fields such as packed color selectors, scheduling hints and EMIT sidebands.
+- Use `opcode` to select the corresponding `details` member. For example, BR has a signed `branch_target` and `details.branch.save_link`. SMLSI values are raw bytes, interpreted as two-bit selectors or signed steps. Use `details.phase` for PHAS, `details.emit` for EMIT sidebands and partition controls and `details.depth` for DEPTHF. [PHAS](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/special.cpp#L25-L39) uses bit 50 for immediate addressing and bit 51 for end. Rebuild clients when updating the public structures.
 
 This representation describes instruction operands. A later translation pass must resolve control flow, register dependencies, shader bindings and execution semantics.
+
+## Native register IR
+
+`gxputils ir shader.gxp` lists bindings and the control flow of each stream. Each line identifies the instruction and repeat iteration. For example, the fourth iteration below writes the W lane of output register 0 with a four-component dot product.
+
+```text
+3.3  o0.w:f32 = dot4 sa12.xyzw:f32, i0.xyzw:f32
+```
+
+In C, call `gxp_lift` with a decoded instruction, incoming repeat state and iteration. For a stream, supply the basic blocks and dependency scratch space to `gxp_visit_ir`. It propagates repeat state across edges and visits packets in stream order, including unreachable blocks. Copy the packet during the callback to retain it. Use the block index to look up successors and `gxp_visit_bindings` to relate registers to resources.
+
+A `GxpIrPacket` retains the word, decode status, predicate, iteration and end flag. Operations carry typed operands, lane masks and reduction widths. Both sides of a dual issue (`||`) read the incoming registers before either writes. Unsupported operations and ambiguous repeated addresses stay `GXP_IR_OPAQUE`. Value reconstruction consumes this register IR. Merging values across branches and loops and emitting SPIR-V directly from the IR remain open.
 
 ## Shader value reconstruction
 
@@ -193,7 +205,7 @@ The analyzer applies source swizzles to the active output mask. A move to x with
 
 The backward search stops separately for each component written unconditionally. If a shader writes xy and later overwrites x, the first instruction can still supply y. Predicated writes leave previous writers possible. At a join, the search visits each predecessor once per requested component. The same instruction pair can appear with disjoint lane masks. Both VDUAL operations read before either writes.
 
-For VDP3/4, VMAD3/4, VMOV variants, VPCK and bitwise repeats, `gxp_repeat_operation` estimates one iteration using the decoded register banks and repeat controls. The analyzer propagates the last SMLSI instruction across branches and loops. Conflicting incoming controls, unsupported address changes and call continuations invalidate that state until a new SMLSI. An unresolved repeated destination or unsupported repeated instruction stops the search. The listing uses `iterations=0->1` when iteration zero supplies iteration one. A same-block dependency through a previous loop pass is marked `loop-carried`.
+For VDP3/4, VMAD3/4, VCOMP, VMOV variants, VPCK and bitwise repeats, `gxp_repeat_operation` estimates one iteration using the decoded register banks and repeat controls. The analyzer propagates the last SMLSI instruction across branches and loops. Conflicting incoming controls, unsupported address changes and call continuations invalidate that state until a new SMLSI. An unresolved repeated destination or unsupported repeated instruction stops the search. The listing uses `iterations=0->1` when iteration zero supplies iteration one. A same-block dependency through a previous loop pass is marked `loop-carried`.
 
 Pass the results of `gxp_control_flow` to `gxp_dependencies` with one `GxpDependencyScratch` entry per instruction. The visitor receives one `GxpDependency` at a time in reader order. Copy it to retain it. Bits 0 through 3 of `lanes` correspond to xyzw. The `writer_iteration` and `reader_iteration` indices start at zero. Rebuild callers when updating the header because the scratch and edge layouts changed.
 
@@ -231,7 +243,7 @@ For the optional repeat annotations, zero-initialize a separate `GxpRepeatState`
 
 Call `gxp_repeat_registers` after each update with a buffer of 16 `GxpRepeatRow` entries, even when the update returned zero. This function has its own row count and supports the default unit stride before SMLSI. The CLI exposes these rows with `disasm FILE.gxp --expand-repeats`. Unused slots and immediates are omitted. The original word still supplies the predicate, modifiers and source swizzles.
 
-The estimates follow Vita3K's [repeat rules](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/include/shader/usse_translator.h#L126), [vector arithmetic](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/alu.cpp#L336) and [move and pack multipliers](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/data.cpp#L430). VDP rotates the write mask on a fixed destination. VMAD3/4 and VDP modes 0, 1 and 2 advance external registers, internal registers or both. Mode 3 uses slot controls. Floating-point moves and floating-point pack sources scale external steps by two. Bitwise steps use single words.
+The estimates follow Vita3K's [repeat rules](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/include/shader/usse_translator.h#L126), [vector arithmetic](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/alu.cpp#L336) and [move and pack multipliers](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/data.cpp#L430). VDP rotates the write mask on a fixed destination. VMAD3/4 and VDP modes 0, 1 and 2 advance external registers, internal registers or both. Mode 3 uses slot controls. Floating-point moves and floating-point pack sources scale external steps by two. Bitwise steps use single words. [VCOMP](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/alu.cpp#L596-L685) advances external destination and source 1 by pairs of words using eight-bit register addresses.
 
 Register estimates use `?` for invalidated slot controls, out-of-range indices and swizzled iterations beyond the four encoded selectors. Indexed operands still need runtime index values. The listing follows file order and does not resolve control-flow joins or simulate execution. Hardware verification remains open.
 

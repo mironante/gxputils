@@ -21,9 +21,17 @@ if(GXP_BUILD_CLI OR GXP_BUILD_TESTS OR vita_apps)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
-add_library(gxp STATIC src/program.c src/usse.c src/flow.c src/dependencies.c src/values.c)
+add_library(gxp STATIC src/program.c src/usse.c src/flow.c src/dependencies.c src/ir.c src/values.c)
 add_library(gxp::core ALIAS gxp)
-target_include_directories(gxp PUBLIC include)
+include(GNUInstallDirs)
+target_include_directories(gxp PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+set_target_properties(gxp PROPERTIES EXPORT_NAME core)
+install(TARGETS gxp EXPORT gxpTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+install(FILES include/gxp.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(EXPORT gxpTargets NAMESPACE gxp:: FILE gxpConfig.cmake
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/gxp")
 target_compile_features(gxp PUBLIC c_std_99)
 set_target_properties(gxp PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
 
@@ -48,7 +56,8 @@ endif()
 
 set(listing_sources src/pseudocode.cpp src/math_patterns.cpp src/vector_patterns.cpp src/cg.cpp)
 if(GXP_BUILD_CLI)
-    add_executable(gxputils src/main.cpp ${listing_sources})
+    add_executable(gxputils src/main.cpp src/inspect.cpp ${listing_sources})
+    install(TARGETS gxputils RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     target_link_libraries(gxputils PRIVATE gxp::core)
     target_compile_definitions(gxputils PRIVATE GXP_VERSION="${PROJECT_VERSION}")
     include(cmake/OpenShaccCg.cmake)
@@ -56,6 +65,8 @@ endif()
 
 if(GXP_BUILD_TESTS)
     enable_testing()
+    add_test(NAME installed_core COMMAND "${CMAKE_COMMAND}" "-Dconfig=$<CONFIG>"
+        "-Dgenerator=${CMAKE_GENERATOR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/install.cmake")
     add_executable(gxp_c_tests tests/api.c)
     target_link_libraries(gxp_c_tests PRIVATE gxp::core)
     add_test(NAME c_api COMMAND gxp_c_tests)
@@ -144,6 +155,9 @@ if(GXP_BUILD_TESTS)
                      "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cg.py" $<TARGET_FILE:gxputils>
                      --require-pair-bytes --require-backend-streams "${samples_dir}/vertexShader.gxp")
         endif()
+        add_test(NAME inspect COMMAND Python3::Interpreter -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/inspection_cli.py" $<TARGET_FILE:gxputils>)
+        set_tests_properties(inspect PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
         add_test(NAME shader_roundtrip COMMAND Python3::Interpreter -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/shader_roundtrip.py" $<TARGET_FILE:gxputils>)
         add_test(NAME compiler_math COMMAND Python3::Interpreter

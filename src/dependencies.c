@@ -204,12 +204,11 @@ static void update_control(GxpRepeatState *state, const GxpInstruction *inst) {
     }
 }
 
-GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
-                           const GxpBasicBlock *blocks, size_t count,
-                           GxpDependencyScratch *scratch, size_t capacity,
-                           GxpDependencyVisitor visit, void *context) {
+static GxpResult prepare(GxpBytes code, GxpStream stream,
+                         const GxpBasicBlock *blocks, size_t count,
+                         GxpDependencyScratch *scratch, size_t capacity) {
     size_t words = code.size / 8;
-    if (!visit || (stream != GXP_PRIMARY && stream != GXP_SECONDARY) ||
+    if ((stream != GXP_PRIMARY && stream != GXP_SECONDARY) ||
         (words && (!blocks || !scratch || !code.data))) return GXP_INVALID_ARGUMENT;
     if (code.size % 8 || words >= UINT32_MAX - 1 || words > SIZE_MAX / sizeof *scratch ||
         capacity < words || count > words || (words && !count)) return GXP_INVALID_SIZE;
@@ -217,8 +216,6 @@ GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
     Search s = {0};
     s.blocks = blocks;
     s.work = scratch;
-    s.visit = visit;
-    s.context = context;
     s.count = (uint32_t)count;
     for (uint32_t pc = 0; pc < words; ++pc) {
         scratch[pc] = (GxpDependencyScratch){0};
@@ -266,6 +263,46 @@ GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
     if (start != words) return GXP_INVALID_ARGUMENT;
     propagate_controls(&s);
 
+    return GXP_SUCCESS;
+}
+
+GxpResult gxp_visit_ir(GxpBytes code, GxpStream stream, const GxpBasicBlock *blocks, size_t count,
+                       GxpDependencyScratch *scratch, size_t capacity, GxpIrVisitor visit, void *context) {
+    if (!visit) return GXP_INVALID_ARGUMENT;
+    GxpResult result = prepare(code, stream, blocks, count, scratch, capacity);
+    if (result != GXP_SUCCESS) return result;
+    for (uint32_t i = 0; i < count; ++i) {
+        GxpRepeatState state = entry_state(code, scratch[i].control);
+        for (uint32_t pc = blocks[i].first; pc <= blocks[i].last; ++pc) {
+            GxpInstruction inst;
+            result = gxp_disasm(code, stream, pc, &inst);
+            if (result != GXP_SUCCESS) return result;
+            unsigned repeats = inst.status == GXP_USSE_DECODED ? inst.operations[0].repeat_count : 0;
+            for (unsigned j = 0; j <= repeats; ++j) {
+                GxpIrPacket packet;
+                result = gxp_lift(&inst, &state, j, &packet);
+                if (result != GXP_SUCCESS) return result;
+                visit(i, pc, &packet, context);
+            }
+            update_control(&state, &inst);
+        }
+    }
+    return GXP_SUCCESS;
+}
+
+GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
+                           const GxpBasicBlock *blocks, size_t count,
+                           GxpDependencyScratch *scratch, size_t capacity,
+                           GxpDependencyVisitor visit, void *context) {
+    if (!visit) return GXP_INVALID_ARGUMENT;
+    GxpResult status = prepare(code, stream, blocks, count, scratch, capacity);
+    if (status != GXP_SUCCESS) return status;
+    Search s = {0};
+    s.blocks = blocks;
+    s.work = scratch;
+    s.visit = visit;
+    s.context = context;
+    s.count = (uint32_t)count;
     /* Repeated definitions must be available before searching back edges. */
     for (uint32_t i = 0; i < count; ++i) {
         const GxpBasicBlock *b = &blocks[i];

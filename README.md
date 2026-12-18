@@ -30,6 +30,8 @@ Put the executable directory on your PATH and replace `shader.gxp` with your own
 
 ```sh
 gxputils info shader.gxp
+gxputils info shader.gxp --json
+gxputils ir shader.gxp
 gxputils bindings shader.gxp
 gxputils values shader.gxp
 gxputils pseudocode shader.gxp
@@ -49,7 +51,9 @@ The `primary(r=...,w=...)` and `secondary(...)` counts describe encoded register
 
 `disasm` prints file offsets, raw 64-bit words and assembly for each nonempty instruction stream. It counts partial and unknown words separately. Redirect stdout to save a listing with `gxputils disasm shader.gxp > shader.asm`. See [USSE coverage](docs/USSE.md) for limitations.
 
-Use `--expand-repeats` to see estimated registers and destination masks for each iteration of supported vector, move, pack and bitwise instructions. A `?` marks an unresolved register.
+Use `info --json` for [machine-readable reflection](docs/GXP_FORMAT.md#json-reflection). The `ir` command prints [typed register operations](docs/USSE.md#native-register-ir) grouped by basic block. Unsupported operations remain opaque.
+
+Use `--expand-repeats` to see estimated registers and destination masks for each iteration of supported vector, VCOMP, move, pack and bitwise instructions. A `?` marks an unresolved register.
 
 `gxp_disasm` returns [structured operations](docs/USSE.md#structured-operations) alongside each listing. C and C++ callers can inspect opcodes, register banks, immediates, swizzles, predicates and branch offsets directly. Rebuild existing callers with the current `gxp.h` because `GxpInstruction` has grown.
 
@@ -154,6 +158,21 @@ gxputils validate color.gxp
 The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Public tests cover simple shaders, direct `tex2D` sampling with color arithmetic, multiple vertex outputs and matrix expressions. See [supported operations and limits](docs/COMPILER.md#extended-lowering). Rendering on Vita remains unverified.
 
 ## Embed libgxp
+
+After building the desktop preset, install the library, public header, CMake package and CLI into a local prefix. Replace `Windows` with `Linux` or `Darwin` on those hosts.
+
+```sh
+cmake --install build/Windows --config Release --prefix build/installed
+```
+
+Configure your project with `-DCMAKE_PREFIX_PATH=/absolute/path/to/build/installed` and use the installed target as in the [C-only consumer](tests/consumer/).
+
+```cmake
+find_package(gxp CONFIG REQUIRED)
+target_link_libraries(mygame PRIVATE gxp::core)
+```
+
+To build the library from a checkout inside your project, use the same target name.
 
 ```cmake
 add_subdirectory(external/gxputils)

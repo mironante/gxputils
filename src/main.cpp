@@ -1,5 +1,6 @@
 #include "listing.hpp"
 #include "compile.hpp"
+#include "inspect.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
@@ -10,7 +11,8 @@
 #include <vector>
 
 namespace {
-constexpr auto usage = "Usage: gxputils info|validate|bindings|values|pseudocode|disasm|cfg FILE.gxp\n"
+constexpr auto usage = "Usage: gxputils info FILE.gxp [--json]\n"
+                       "       gxputils validate|bindings|ir|values|pseudocode|disasm|cfg FILE.gxp\n"
                        "       gxputils decompile FILE.gxp --target cg|glsl [-o NEW]\n"
                        "       gxputils decompile FILE.gxp --target spirv -o NEW.spv\n"
                        "       gxputils compile FILE.cg|.vert|.frag|.glsl|.spv --stage vertex|fragment -o NEW.gxp\n"
@@ -346,6 +348,7 @@ int main(int argc, char** argv) {
         std::cout << "gxputils " GXP_VERSION "\n";
         return 0;
     }
+    const bool json = argc == 4 && command == "info" && std::string_view(argv[3]) == "--json";
     const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
     const std::string_view target = argc >= 5 ? argv[4] : "";
@@ -356,9 +359,9 @@ int main(int argc, char** argv) {
     const bool compile = command == "compile" && argc == 7 && std::string_view(argv[3]) == "--stage" &&
         (std::string_view(argv[4]) == "vertex" || std::string_view(argv[4]) == "fragment") &&
         std::string_view(argv[5]) == "-o";
-    if ((argc != 3 && !expand && !deps && !decompile && !compile) ||
+    if ((argc != 3 && !json && !expand && !deps && !decompile && !compile) ||
         (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
-         command != "bindings" && command != "values" && command != "pseudocode" && !decompile && !compile)) {
+         command != "bindings" && command != "ir" && command != "values" && command != "pseudocode" && !decompile && !compile)) {
         std::cerr << usage;
         return 2;
     }
@@ -383,7 +386,11 @@ int main(int argc, char** argv) {
         std::cerr << argv[2] << ": " << gxp_result_string(error) << '\n';
         return 1;
     }
+    if (json) return print_json(program) ? 0 : 1;
     if (command == "info") info(program);
+    else if (command == "ir")
+        return bindings(program) && print_ir(program.secondary, GXP_SECONDARY) &&
+               print_ir(program.primary, GXP_PRIMARY) ? 0 : 1;
     else if (command == "bindings") return bindings(program) ? 0 : 1;
     else if (command == "values" || command == "pseudocode" || decompile)
         return values(program, command, target, argc == 7 ? argv[6] : nullptr) ? 0 : 1;

@@ -113,6 +113,11 @@ static int check_formats(void) {
                     GxpInstruction inst;
                     CHECK(gxp_disasm((GxpBytes){bytes, 8}, (GxpStream)stream, 0, &inst) == GXP_SUCCESS);
                     CHECK(inst.word == word && inst.mnemonic && inst.predicate);
+                    GxpRepeatState state = {0};
+                    GxpIrPacket packet;
+                    CHECK(gxp_lift(&inst, &state, 0, &packet) == GXP_SUCCESS);
+                    CHECK(packet.word == word && packet.operation_count >= 1 && packet.operation_count <= 2);
+                    if (inst.status != GXP_USSE_DECODED) CHECK(packet.operations[0].kind == GXP_IR_OPAQUE);
                     CHECK(inst.operation_count <= 2 && inst.condition <= GXP_PRED_NOT_P2);
                     if (inst.status == GXP_USSE_UNKNOWN) CHECK(!inst.operation_count);
                     if (inst.status == GXP_USSE_DECODED)
@@ -364,10 +369,20 @@ int main(void) {
     CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 2);
     CHECK(!strcmp(rows[1].dst, "r4") && !strcmp(rows[1].src0, "i0"));
 
+    /* VCOMP has paired eight-bit addresses and uses SMLSI dst and src1. */
+    encode(bytes + 1, MAJOR(6) | F(2,44) | F(65,21) | F(68,7) | 1);
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 3);
+    CHECK(!strcmp(rows[2].dst, "r134") && !strcmp(rows[2].src1, "r140"));
+    state.control = (0xfa1ULL << 52) | 0xfe000300;
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 3);
+    CHECK(!strcmp(rows[2].dst, "r122") && !strcmp(rows[2].src1, "r148"));
+
     /* Canonical EMIT control word published by open-shacccg. */
     encode(bytes + 1, UINT64_C(0xfb275000a0200000));
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(inst.status == GXP_USSE_DECODED && !strcmp(inst.mnemonic, "EMIT"));
+    CHECK(inst.operations[0].details.emit.free_partition && inst.operations[0].details.emit.target == 1);
     bytes[1] ^= 1;
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(inst.status == GXP_USSE_DECODED && strstr(inst.operands, "#1"));

@@ -127,6 +127,15 @@ static int check_bindings(void) {
     CHECK(rows[2].varying == GXP_VARYING_COLOR && rows[2].first == 4);
     CHECK(rows[3].varying == GXP_VARYING_TEXCOORD && rows[3].first == 8 && rows[3].words == 3);
 
+    /* Sixteen 16-bit query records end exactly at the declared boundary. */
+    b[0x98] = 0x120 - 0x98;
+    CHECK(gxp_parse(&p, b, 320) == GXP_SUCCESS);
+    ++b[0x98];
+    CHECK(gxp_parse(&p, b, 320) == GXP_INVALID_BINDINGS);
+    b[0x98] = 0xa0 - 0x98;
+    CHECK(gxp_parse(&p, b, 320) == GXP_OVERLAPPING_SECTIONS);
+    b[0x98] = 0;
+
     b[0xd6] = 5;
     result.count = 0;
     CHECK(gxp_parse(&p, b, 320) == GXP_SUCCESS);
@@ -353,6 +362,27 @@ int main(void) {
     CHECK(param.category == GXP_CATEGORY_UNIFORM && param.components == 4);
     CHECK(strcmp(param.name, "u") == 0);
     CHECK(gxp_get_parameter(&p, 1, &param) == GXP_OUT_OF_RANGE && !param.name);
+    for (unsigned field = 0x7c; field <= 0x8c; field += 16) {
+        bytes[field - 4] = 1;
+        bytes[field] = 0xa8 - field;
+        CHECK(gxp_parse(&p, bytes, 194) == GXP_SUCCESS);
+        bytes[field] = 0xa7 - field;
+        CHECK(gxp_parse(&p, bytes, 194) == GXP_OVERLAPPING_SECTIONS && !p.bytes.data);
+        bytes[field] = 0xbf - field;
+        CHECK(gxp_parse(&p, bytes, 194) == GXP_INVALID_BINDINGS);
+        bytes[field - 4] = 0;
+    }
+    bytes[0x40] = 0xb0 - 0x40;
+    CHECK(gxp_parse(&p, bytes, 194) == GXP_OVERLAPPING_SECTIONS);
+    bytes[0x40] = 0xa0 - 0x40;
+    bytes[0x80] = 1;
+    bytes[0x84] = 0xc0 - 0x84;
+    bytes[8] = 196;
+    uint8_t alias[196] = {0};
+    memcpy(alias, bytes, 194);
+    CHECK(gxp_parse(&p, alias, sizeof alias) == GXP_OVERLAPPING_SECTIONS);
+    bytes[8] = 194;
+    bytes[0x80] = 0;
     CHECK(gxp_parse(&p, bytes, 193) == GXP_INVALID_SIZE);
     CHECK(!p.bytes.data && !p.parameter_count);
     return 0;

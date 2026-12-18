@@ -59,7 +59,7 @@ static uint16_t halfword(const uint8_t *p) {
 }
 
 typedef struct {
-    GxpBytes containers, samplers, literals;
+    GxpBytes containers, samplers, literals, buffers, texture_samplers, queries;
     const uint8_t *varyings, *descriptors;
     uint16_t count;
 } BindingTables;
@@ -67,8 +67,18 @@ typedef struct {
 static int binding_tables(const GxpProgram *program, BindingTables *tables) {
     GxpBytes bytes = program->bytes;
     if (!section(bytes, 0x74, 8, &tables->literals) ||
+        !section(bytes, 0x7c, 8, &tables->buffers) ||
+        !section(bytes, 0x8c, 4, &tables->texture_samplers) ||
         !section(bytes, 0x94, 8, &tables->containers) ||
         !section(bytes, 0x84, 4, &tables->samplers)) return 0;
+    if (bytes.data[5] == 5) {
+        uint32_t offset = word(bytes.data + 0x98);
+        if (offset) {
+            if (offset < 4 || offset > bytes.size - 0x98 || bytes.size - 0x98 - offset < 32)
+                return 0;
+            tables->queries = (GxpBytes){bytes.data + 0x98 + offset, 32};
+        }
+    }
     uint32_t delta = word(bytes.data + 0x2c);
     if (!delta) return 1;
     if (delta > bytes.size - 0x2c) return 0;
@@ -85,6 +95,11 @@ static int binding_tables(const GxpProgram *program, BindingTables *tables) {
     if (tables->count > (bytes.size - field - delta) / 16) return 0;
     tables->descriptors = bytes.data + field + delta;
     return 1;
+}
+
+/* All nonempty views are bounded slices of the same program. */
+static int overlaps(GxpBytes a, GxpBytes b) {
+    return a.size && b.size && a.data < b.data + b.size && b.data < a.data + a.size;
 }
 
 GxpResult gxp_parse(GxpProgram *out, const void *data, size_t size) {
@@ -115,10 +130,25 @@ GxpResult gxp_parse(GxpProgram *out, const void *data, size_t size) {
         0x4cULL + word(input + 0x4c) != 0x48ULL + word(input + 0x48) + next.secondary.size)
         return GXP_INVALID_SECONDARY_END;
 
+    const GxpBytes ranges[] = {
+        table, next.primary, next.secondary, tables.literals, tables.buffers,
+        tables.samplers, tables.texture_samplers, tables.containers, tables.queries,
+        {tables.varyings, !tables.varyings ? 0u : next.stage == GXP_STAGE_FRAGMENT ? 20u : 28u},
+        {tables.descriptors, (size_t)tables.count * 16}
+    };
+    const size_t n = sizeof ranges / sizeof ranges[0];
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < i; ++j)
+            if (overlaps(ranges[i], ranges[j])) return GXP_OVERLAPPING_SECTIONS;
+
     for (size_t i = 0; i < next.parameter_count; ++i) {
         GxpParameter param;
         GxpResult result = gxp_get_parameter(&next, i, &param);
         if (result != GXP_SUCCESS) return result;
+        /* Names may share strings, but must not point into code or tables. */
+        GxpBytes name = {(const uint8_t *)param.name, strlen(param.name) + 1};
+        for (size_t j = 0; j < n; ++j)
+            if (overlaps(name, ranges[j])) return GXP_OVERLAPPING_SECTIONS;
     }
     *out = next;
     return GXP_SUCCESS;
@@ -338,6 +368,7 @@ const char *gxp_result_string(GxpResult result) {
     case GXP_INVALID_NAME: return "invalid parameter name";
     case GXP_OUT_OF_RANGE: return "parameter index out of range";
     case GXP_INVALID_BINDINGS: return "invalid binding table or varying range";
+    case GXP_OVERLAPPING_SECTIONS: return "overlapping GXP sections";
     case GXP_INSUFFICIENT_STORAGE: return "insufficient storage for reconstructed values";
     default: return "unknown GXP error";
     }

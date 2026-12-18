@@ -12,8 +12,9 @@ The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they 
 - [x] Read GXP 1.5 stage, names, parameter records and primary/secondary streams.
 - [x] Implement `info`, structural `validate`, help and version. Test synthetic and malformed inputs in CI and four private shader binaries locally.
 - [x] Cross-compile the core using VitaSDK in WSL.
-- [ ] Check remaining sections, overlapping ranges and additional GXP versions against more fixtures.
-- [ ] Add JSON reflection and installation/export targets.
+- [x] Validate uniform buffer information, texture buffer dependent samplers, 1.5 sampler queries and overlaps between known sections and names.
+- [ ] Check undocumented sections and additional GXP versions against more fixtures.
+- [x] Add JSON reflection and installation/export targets.
 
 ## 0.2 — USSE disassembly
 
@@ -24,6 +25,7 @@ The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they 
 - [x] Decode the sample VDUAL, SMLSI, bitwise and vertex EMIT instructions. Track linear SMLSI offsets per stream.
 - [x] Show per-iteration register estimates for VDP, VMAD3/4, VMOV, VPCK and bitwise operations with `disasm --expand-repeats`. Test the C API and CLI with synthetic inputs.
 - [x] Expose both VDUAL operations through the C API and test opcode pairs, slot routing, masks and register aliases with synthetic words.
+- [x] Expand VCOMP repeats and decode structured PHAS, EMIT and DEPTHF fields.
 - [ ] Verify effective register addresses, repeat swizzles and dual execution against hardware or independent traces.
 - [x] Inventory all 32 major opcode values, including reserved groups, and exercise each in C tests.
 - [x] Add conditional moves, packing, tests, packed and integer arithmetic, texture, memory and control listings. Preserve unknown words.
@@ -45,7 +47,8 @@ The initial GLSL and SPIR-V paths reuse straight-line Cg reconstruction so they 
 - [x] Combine split vector arithmetic, simplify neutral F32 multiply-add operands and distinguish written vertex color components from reserved register space.
 - [ ] Resolve memory-only uniforms, packed varyings and texture-buffer layouts before assigning backend bindings.
 - [ ] Resolve return edges, phase transitions, packed register aliases, remaining repeat encodings and correlations between predicate values.
-- [ ] Lift decoded operations to a typed intermediate representation with Vita bindings and control flow.
+- [x] Lift operations to native typed register IR with CFG traversal, repeat state, predicates and dual issue. Show Vita bindings alongside `gxputils ir` and use lifted operations for value reconstruction.
+- [ ] Merge register values across branches and loops and emit SPIR-V directly from the typed IR.
 - [x] Export the supported straight-line subset through reconstructed Cg, SPIRV-Cross and glslang with SPIRV-Tools validation. See [GLSL and SPIR-V](docs/COMPILER.md#glsl-and-spir-v).
 - [x] Compare reconstructed clear color, position expansion, texture lighting and matrix/specular expressions with the paired Cg sources.
 - [ ] Verify numerical equivalence of generated shaders against reference outputs, including precision and exceptional inputs.

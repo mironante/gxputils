@@ -175,7 +175,71 @@ static int dependencies(void) {
     return 0;
 }
 
+typedef struct {
+    unsigned count;
+    GxpIrPacket packets[8];
+    uint32_t blocks[8], pcs[8];
+} IrLog;
+
+static void collect_ir(uint32_t block, uint32_t pc, const GxpIrPacket *packet, void *context) {
+    IrLog *log = context;
+    unsigned i = log->count++;
+    if (i >= 8) return;
+    log->packets[i] = *packet;
+    log->blocks[i] = block;
+    log->pcs[i] = pc;
+}
+
+static int check_ir(void) {
+    uint8_t bytes[40] = {0};
+    GxpBytes code = {bytes, sizeof bytes};
+    GxpBasicBlock blocks[5];
+    GxpDependencyScratch scratch[5];
+    size_t count;
+    IrLog log = {0};
+    put(bytes, 0, UINT64_C(0xfa10000002010101));
+    put(bytes, 1, BA | 2);
+    put(bytes, 2, VECTOR(1, 8, 1, 4) | BIT(44));
+    put(bytes, 3, (UINT64_C(4) << 59) | (UINT64_C(5) << 44) | BIT(50) |
+                  BIT(40) | BIT(19) | (7u << 7) | 3);
+    put(bytes, 4, UINT64_C(14) << 59);
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, blocks, 5, &count) == GXP_SUCCESS);
+    CHECK(gxp_visit_ir(code, GXP_PRIMARY, blocks, count, scratch, 4, collect_ir, &log) == GXP_INVALID_SIZE);
+    CHECK(gxp_visit_ir(code, GXP_PRIMARY, blocks, count, scratch, 5, collect_ir, &log) == GXP_SUCCESS);
+    CHECK(log.count == 6 && log.blocks[3] == 1 && log.pcs[3] == 2);
+    CHECK(log.packets[1].operations[0].kind == GXP_IR_BRANCH && blocks[0].target == 1);
+    const GxpIrOperation *move = log.packets[3].operations;
+    CHECK(move->kind == GXP_IR_MOVE && move->destination.value == 6 && move->sources[0].value == 18);
+    CHECK(move->destination.format == GXP_FMT_F32 && move->write_mask == 1 && log.packets[3].iteration == 1);
+    const GxpIrOperation *dual = log.packets[4].operations;
+    CHECK(log.packets[4].operation_count == 2 && dual[0].kind == GXP_IR_MOVE);
+    CHECK(dual[1].kind == GXP_IR_DOT && dual[1].reduction_width == 3 && dual[1].source_count == 2);
+    CHECK(dual[1].sources[0].bank == GXP_BANK_INTERNAL && dual[1].sources[1].bank == GXP_BANK_INTERNAL);
+    CHECK(log.packets[5].operations[0].kind == GXP_IR_OPAQUE && log.packets[5].status == GXP_USSE_PARTIAL);
+    CHECK(log.packets[5].operations[0].opcode == GXP_OP_RLP);
+
+    /* Merging different SMLSI states must not resolve a repeated register. */
+    put(bytes, 0, P0 | BA | 2);
+    put(bytes, 1, UINT64_C(0xfa10000002010101));
+    log.count = 0;
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, blocks, 5, &count) == GXP_SUCCESS);
+    CHECK(gxp_visit_ir(code, GXP_PRIMARY, blocks, count, scratch, 5, collect_ir, &log) == GXP_SUCCESS);
+    CHECK(log.packets[0].condition == GXP_PRED_P0 && log.packets[3].operations[0].kind == GXP_IR_OPAQUE);
+
+    GxpRepeatState state = {0};
+    GxpInstruction inst;
+    GxpIrPacket packet;
+    put(bytes, 0, (UINT64_C(2) << 59) | BIT(39) | BIT(41));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_lift(&inst, &state, 0, &packet) == GXP_SUCCESS);
+    CHECK(packet.operations[0].write_mask == 15 && packet.operations[0].destination.format == GXP_FMT_F16);
+    CHECK(gxp_lift(&inst, &state, 1, &packet) == GXP_OUT_OF_RANGE && !packet.operation_count);
+    CHECK(gxp_lift(NULL, &state, 0, &packet) == GXP_INVALID_ARGUMENT);
+    return 0;
+}
+
 int main(void) {
+    CHECK(check_ir() == 0);
     CHECK(!components());
     CHECK(!dependencies());
     uint8_t data[64] = {0};
