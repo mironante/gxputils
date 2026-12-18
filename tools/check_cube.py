@@ -24,9 +24,9 @@ def main():
     args = parser.parse_args()
     first = read_frame(args.folder, "cg-start")
     last = read_frame(args.folder, "cg-end")
-    for variant in ("glsl", "runtime"):
+    for variant in ("glsl", "runtime", "live-glsl"):
         compare(args.folder, variant, first, last)
-    print("Packaged Cg, runtime Cg and GLSL match at every pixel in both frames")
+    print("Packaged and runtime Cg and GLSL match at every pixel in both frames")
     check_motion(first, last)
 
 

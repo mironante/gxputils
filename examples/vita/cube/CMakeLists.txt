@@ -16,7 +16,9 @@ else()
     set(cube_name "GXP Cube")
 endif()
 vita_create_self(cube.self gxp_cube)
-vita_create_vpk(gxp-cube.vpk ${cube_id} cube.self NAME "${cube_name}" VERSION "01.03"
+vita_create_vpk(gxp-cube.vpk ${cube_id} cube.self NAME "${cube_name}" VERSION "01.04"
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/cube.vert" cube.vert
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/cube.frag" cube.frag
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/cube_v.cg" cube_v.cg
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/cube_f.cg" cube_f.cg
     FILE "${CMAKE_CURRENT_BINARY_DIR}/glsl_v.gxp" glsl_v.gxp

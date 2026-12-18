@@ -113,7 +113,7 @@ struct Shader {
         return validate(n, stage);
     }
 
-    bool compile(const char* path, GxpStage stage) {
+    bool compile(const char* path, GxpStage stage, bool glsl) {
         checkpoint(path);
         char source[16384];
         auto* file = std::fopen(path, "rb");
@@ -121,9 +121,10 @@ struct Shader {
         auto length = std::fread(source, 1, sizeof source, file);
         bool ok = std::fgetc(file) == EOF && !std::ferror(file);
         std::fclose(file);
-        if (!ok) return check(-1, "Cg read or size");
+        if (!ok) return check(-1, "source read or size");
         size_t size, offset;
-        auto rc = gxp_compile_cg(stage, source, length, bytes, sizeof bytes, &size, &offset);
+        auto compileSource = glsl ? gxp_compile_glsl : gxp_compile_cg;
+        auto rc = compileSource(stage, source, length, bytes, sizeof bytes, &size, &offset);
         if (rc != GXP_SUCCESS) {
             char msg[160];
             std::snprintf(msg, sizeof msg, "%s at byte %u", gxp_result_string(rc), unsigned(offset));
@@ -171,11 +172,11 @@ struct Programs {
         return reflect();
     }
 
-    bool compile() {
-        checkpoint("Compiling Cg with libgxp");
-        bool ok = vertex.compile("app0:cube_v.cg", GXP_STAGE_VERTEX) &&
-                  fragment.compile("app0:cube_f.cg", GXP_STAGE_FRAGMENT) && reflect();
-        checkpoint(ok ? "Runtime Cg ready" : "Runtime Cg failed");
+    bool compile(bool glsl) {
+        checkpoint(glsl ? "Compiling GLSL with libgxp" : "Compiling Cg with libgxp");
+        bool ok = vertex.compile(glsl ? "app0:cube.vert" : "app0:cube_v.cg", GXP_STAGE_VERTEX, glsl) &&
+                  fragment.compile(glsl ? "app0:cube.frag" : "app0:cube_f.cg", GXP_STAGE_FRAGMENT, glsl) && reflect();
+        checkpoint(ok ? "Runtime shaders ready" : "Runtime compilation failed");
         return ok && logOk;
     }
 
@@ -193,7 +194,7 @@ struct Programs {
     }
 };
 
-Programs cgPair, glslPair, runtimePair;
+Programs cgPair, glslPair, runtimePair, liveGlslPair;
 std::atomic<int> displayError{};
 
 int display(void* base) {
@@ -376,7 +377,8 @@ struct Renderer {
                 sceGxmFinish(context);
                 char path[80];
                 std::snprintf(path, sizeof path, "ux0:data/gxputils/cube-%s-%s.rgba",
-                              &shaders == &cgPair ? "cg" : &shaders == &runtimePair ? "runtime" : "glsl", frame ? "end" : "start");
+                              &shaders == &cgPair ? "cg" : &shaders == &runtimePair ? "runtime" :
+                              &shaders == &liveGlslPair ? "live-glsl" : "glsl", frame ? "end" : "start");
                 const int fd = sceIoOpen(path, SCE_O_CREAT | SCE_O_TRUNC | SCE_O_WRONLY, 0666);
                 TRY(fd);
                 Pixel row[width];
@@ -429,10 +431,11 @@ bool render(void* menu, Programs* selected) {
     init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
     TRY(sceGxmInitialize(&init));
     bool result = true;
-    for (Programs* pair : {&cgPair, &glslPair, &runtimePair}) {
+    for (Programs* pair : {&cgPair, &glslPair, &runtimePair, &liveGlslPair}) {
         if (selected && selected != pair) continue;
         if (!result) break;
-        checkpoint(pair == &cgPair ? "Rendering Cg" : pair == &runtimePair ? "Rendering runtime Cg" : "Rendering GLSL");
+        checkpoint(pair == &cgPair ? "Rendering Cg" : pair == &runtimePair ? "Rendering runtime Cg" :
+                   pair == &liveGlslPair ? "Rendering runtime GLSL" : "Rendering GLSL");
         Renderer renderer(*pair);
         result = renderer.run();
         sceGxmDisplayQueueFinish();
@@ -450,10 +453,10 @@ bool render(void* menu, Programs* selected) {
 
 // Small CPU-drawn 3x5 font. The screen is independent of both cube shaders.
 void text(Pixel* pixels, unsigned y, const char* message, Pixel color) {
-    constexpr char alphabet[] = "01.ACEFGILOPSU VBXTRQM";
+    constexpr char alphabet[] = "01.ACEFGILOPSU VBXTRQMN";
     constexpr unsigned glyphs[] = {0x7b6f,0x2492,0x0002,0x2bed,0x7927,0x79e7,0x79e4,0x796f,
                                    0x7497,0x4927,0x7b6f,0x7be4,0x79cf,0x5b6f,0,0x5b6a,
-                                   0x6bae,0x5aad,0x7492,0x6bad,0x7b7b,0x5fed};
+                                   0x6bae,0x5aad,0x7492,0x6bad,0x7b7b,0x5fed,0x5bed};
     static_assert(sizeof glyphs / sizeof *glyphs == sizeof alphabet - 1);
     for (unsigned i = 0; message[i] && i < 22; ++i) {
         const auto* found = std::strchr(alphabet, message[i]);
@@ -475,44 +478,45 @@ int main() {
     auto* pixels = static_cast<Pixel*>(menu.base);
     const bool ok = cgPair.inspect(false) && glslPair.inspect(true) && logOk;
     std::fill_n(pixels, pitch*height, 0xff301710u);
-    text(pixels, 72, "GXP CUBE", 0xffcbe833);
-    text(pixels, 172, ok ? "CPU PASS" : "CPU FAIL", ok ? 0xffffffff : 0xff6060ff);
+    text(pixels, 28, "GXP CUBE", 0xffcbe833);
+    text(pixels, 108, ok ? "CPU PASS" : "CPU FAIL", ok ? 0xffffffff : 0xff6060ff);
     if (ok) {
-        text(pixels, 242, "X   CG", 0xffffffff);
-        text(pixels, 312, "O   GLSL", 0xffffffff);
-        text(pixels, 382, "SQUARE   LIVE CG", 0xffffffff);
+        text(pixels, 174, "X   CG", 0xffffffff);
+        text(pixels, 235, "O   GLSL", 0xffffffff);
+        text(pixels, 296, "SQUARE   LIVE CG", 0xffffffff);
+        text(pixels, 357, "TRIANGLE LIVE GLSL", 0xffffffff);
     }
     text(pixels, 462, "START   EXIT", 0xffffffff);
     if (!check(display(pixels), "menu")) return 1;
     menu.id = -1; // OS reclaims the active scanout buffer on process exit.
     Programs* selected = nullptr;
 #ifndef GXP_CUBE_CAPTURE
-    checkpoint(ok ? "CPU pass, waiting for X, O, Square or START" : "CPU fail, waiting for START");
-    bool released = false, liveAvailable = true;
+    checkpoint(ok ? "CPU pass, waiting for X, O, Square, Triangle or START" : "CPU fail, waiting for START");
+    bool released = false;
     for (;;) {
         sceDisplayWaitVblankStart();
         SceCtrlData pad{};
         if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) continue;
         if (pad.buttons & SCE_CTRL_START) return ok ? 0 : 1;
-        if (!(pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE))) released = true;
+        if (!(pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE))) released = true;
         else if (ok && logOk && released) {
-            if (pad.buttons & SCE_CTRL_SQUARE) {
-                if (!liveAvailable) continue;
-                if (!runtimePair.compile()) {
-                    liveAvailable = false;
-                    std::fill_n(pixels + 382*pitch, 50*pitch, 0xff301710u);
-                    text(pixels, 382, "LIVE CG FAIL        ", 0xff6060ff);
+            if (pad.buttons & (SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE)) {
+                bool glsl = (pad.buttons & SCE_CTRL_TRIANGLE) != 0;
+                selected = glsl ? &liveGlslPair : &runtimePair;
+                if (!selected->compile(glsl)) {
+                    unsigned y = glsl ? 357 : 296;
+                    std::fill_n(pixels + y*pitch, 50*pitch, 0xff301710u);
+                    text(pixels, y, glsl ? "LIVE GLSL FAIL" : "LIVE CG FAIL", 0xff6060ff);
                     checkpoint("No GXM submission. Use X, O or START");
                     released = false;
                     continue;
                 }
-                selected = &runtimePair;
             } else selected = (pad.buttons & SCE_CTRL_CIRCLE) ? &glslPair : &cgPair;
             break;
         }
     }
 #else
-    if (!ok || !runtimePair.compile()) return 1;
+    if (!ok || !runtimePair.compile(false) || !liveGlslPair.compile(true)) return 1;
 #endif
     if (!ok || !render(pixels, selected)) {
         checkpoint("Cube failed");

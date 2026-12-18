@@ -96,9 +96,11 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [ ] Add optional `gxp::vita` bindings with aligned storage, GXM validation, patcher lifetime management and error reporting.
 - [x] Render the [textured cube](examples/vita/cube/) with reflected bindings and validate both display buffers in Vita3K OpenGL.
 - [x] Confirm packaged cube rendering on a physical Vita (user report).
-- [x] Compile the cube at runtime with the embedded C99 compiler and compare all six frames in Vita3K OpenGL without libshacccg.
+- [x] Compile the cube at runtime with the embedded C99 compiler and compare all eight Cg and GLSL frames in Vita3K OpenGL without libshacccg.
 - [x] Compare seven embedded Cg variants byte for byte with desktop open-shacccg.
-- [ ] Extend embedded Cg beyond the supported position, UV and texture color expressions.
+- [x] Compile all 20 public shaders with the C99 library. Exercise arithmetic, scalar comparisons, nested selections, loops, swizzles, vector constructors and matrix products.
+- [x] Compile the GLSL 450 cube sources on Vita through `gxp_compile_glsl` and verify both stages against Cg in Vita3K.
+- [ ] Generalize embedded GLSL layouts and expressions, support more constant values and add dynamic indexing.
 - [ ] Verify the LIVE CG option and controls on a physical Vita.
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.
@@ -108,7 +110,7 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 - [x] Package Cg and GLSL cube programs, select a pair at startup and compare two frames pixel for pixel in Vita3K OpenGL.
 - [ ] Compare the Cg and GLSL paths on physical hardware.
 - [x] Build a [runtime Cg compiler](examples/vita/compiler/) and compare libshacccg round trips in Vita3K with supplied programs and the desktop SDK.
-- [ ] Verify runtime Cg compilation on hardware, measure memory and compilation time and evaluate caching.
+- [ ] Verify runtime Cg and GLSL compilation on hardware, measure memory and compilation time and evaluate caching.
 - [ ] Add a separate runtime GLSL example with optional dependencies.
 - [x] Record hardware and [emulator results](examples/vita/triangle/README.md#emulator-results) separately from cross-build results.
 
