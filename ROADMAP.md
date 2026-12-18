@@ -77,7 +77,9 @@ The portable library powers both the desktop CLI and future Vita applications. E
 - [ ] Confirm the 01.01 display, shader inspection and logging on hardware. Isolate the 01.00 failure before re-enabling GPU submission.
 - [ ] Verify the cyan triangle and eight pixel probes on a physical Vita after resolving the failure.
 - [ ] Compile the matching GLSL pair, toggle paths and compare rendered pixels on hardware.
-- [ ] Add separate runtime GLSL and Cg compilation examples with source, build instructions, logs, cache invalidation and memory measurements. Keep heavy dependencies optional.
+- [x] Build a [runtime Cg compiler](examples/vita/compiler/) and compare libshacccg round trips in Vita3K with supplied programs and the desktop SDK.
+- [ ] Verify runtime Cg compilation on hardware, measure memory and compilation time and evaluate caching.
+- [ ] Add a separate runtime GLSL example with optional dependencies.
 - [x] Record hardware and [emulator results](examples/vita/triangle/README.md#emulator-results) separately from cross-build results.
 
 ## 1.0 — Round trips and distribution

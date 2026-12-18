@@ -143,11 +143,16 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
                 return fail("unsupported parameter layout for " + names[i]);
             if (attribute) {
                 if (!vertex || p.array_size != 1) return fail("unsupported attribute " + names[i]);
-                auto semantic = attribute_semantic(p, attr++);
-                if (semantic.empty() || !semantics.insert(semantic).second)
-                    return fail("unsupported or duplicate semantic for " + names[i]);
                 b.components = static_cast<uint8_t>(widths[i]);
-                auto field = type(b.type, widths[i]) + " " + names[i] + " : " + semantic;
+                auto field = type(b.type, widths[i]) + " " + names[i];
+                // An unannotated flat Cg parameter and explicit ATTR0 have
+                // different GXM reflection records, even at the same PA slot.
+                if (!flat || p.semantic) {
+                    auto semantic = attribute_semantic(p, attr++);
+                    if (semantic.empty() || !semantics.insert(semantic).second)
+                        return fail("unsupported or duplicate semantic for " + names[i]);
+                    field += " : " + semantic;
+                }
                 if (flat) {
                     if (!parameters.empty()) parameters += ", ";
                     parameters += field;

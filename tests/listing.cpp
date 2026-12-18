@@ -309,6 +309,18 @@ int cg_interfaces() {
     CHECK(!g.fragment(source, error) && source.empty());
     CHECK(error.find("COLOR0.z") != std::string::npos);
 
+    Graph vertex;
+    auto pos = vertex.input("coord", 1, 4);
+    vertex.bindings.front().parameter.category = GXP_CATEGORY_ATTRIBUTE;
+    uint32_t position[] = {pos, pos+1, pos+2, pos+3};
+    vertex.output(position, 4);
+    auto copy = vertex.nodes;
+    CHECK(decompile_cg({}, copy, vertex.bindings, source, error));
+    CHECK(source.find("main(float4 coord)") != std::string::npos);
+    vertex.bindings.front().parameter.semantic = 1;
+    CHECK(decompile_cg({}, vertex.nodes, vertex.bindings, source, error));
+    CHECK(source.find("main(float4 coord : ATTR0)") != std::string::npos);
+
     Graph flat;
     auto gain = flat.input("gain", 1, 1);
     auto varying = flat.input("varying", 1, 1);

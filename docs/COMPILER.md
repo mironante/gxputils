@@ -69,6 +69,10 @@ python tools/check_cg.py $cli --psp2cgc $env:PSP2CGC --require-sdk-streams path/
 
 With no source arguments, `compare_cg.py` uses the triangle. Add `--require-layout` to fail on interface differences or `--require-sdk-streams` for the SDK round trip. The scripts use temporary SDK outputs. Register allocations can differ for equivalent shaders. See the [emulator results](../examples/vita/triangle/README.md#emulator-results) for a separate rendering comparison.
 
+## Runtime compiler comparison
+
+The [compiler-only Vita example](../examples/vita/compiler/) runs an installed libshacccg in Vita3K. Its optional `compare_shacccg` test compares original and reconstructed Cg with the runtime compiler and optionally with psp2cgc. It never submits the shaders to GXM. The compiler module, local SDK and generated outputs are excluded from the repository.
+
 ## Limits and diagnostics
 
 The compiler uses the upstream command-line defaults for optimization level 3, fast math and fast integers. It accepts text with a `main` entry point. The stage must be given explicitly. Use the stage matching the original program. Inputs must be trusted because the experimental native compiler runs in the CLI process.

@@ -71,17 +71,17 @@ def instruction_streams(path):
     return streams
 
 
-def check_streams(expected, actual):
+def check_streams(expected, actual, label="SDK"):
     reference = instruction_streams(expected)
     compiled = instruction_streams(actual)
     for name, before in reference.items():
         after = compiled[name]
         if before == after:
-            print(f"    SDK {name}: {len(before) // 8} instructions match")
+            print(f"    {label} {name}: {len(before) // 8} instructions match")
         else:
             first = next((i for i, (x, y) in enumerate(zip(before, after)) if x != y),
                          min(len(before), len(after))) // 8
-            print(f"    SDK {name}: first difference at instruction {first} "
+            print(f"    {label} {name}: first difference at instruction {first} "
                   f"({len(before) // 8} expected, {len(after) // 8} actual)")
     return reference == compiled
 

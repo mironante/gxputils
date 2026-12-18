@@ -190,6 +190,8 @@ cmake --build --preset vita
 
 This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to the configure command to package the [C++ inspector](examples/vita/inspect/) as a VPK.
 
+Use `-DGXP_BUILD_VITA_COMPILER=ON` to build the [runtime Cg compiler](examples/vita/compiler/). It uses an installed `libshacccg.suprx` and writes GXP files without GPU submission. The optional Vita3K regression compares original and decompiled sources against each other, supplied GXP files and a local desktop SDK.
+
 **Do not run GXP Triangle 01.00.** A physical Vita showed a system-wide black screen until reboot. Version 01.01 replaces the renderer with a CPU-only diagnostic. First build the [compiler preset](docs/COMPILER.md) in WSL. Then run the following in the same shell.
 
 ```sh
