@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "coord=r4.F32 sampler=sa16" in code and "SMP_SPEC" in code
     assert code.count("VTST ") == 4 and "partial 0, unknown 0" in code
     for expected in ("sa0..sa15", "word=3 -> sa19", "0x40300000 -> sa20",
-                     "0x40800000 -> sa21", "0xbe800000 -> sa24", "0x3dcccccd -> sa25", "TEXCOORD0 -> pa0..pa1"):
+                     "0x40800000 -> sa21", "0xbe800000 -> sa26", "0x3dcccccd -> sa27", "TEXCOORD0 -> pa0..pa1"):
         assert expected in bindings, bindings
     code, bindings = fragment_pair("return tex2D(img,uv)*colors[3][int(uv.y*4.0)];")
     assert "SMP " not in code and code.count("VTST ") == 4
@@ -104,6 +104,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out.read_bytes() == expected, path
         return expected
 
+    prism = root / "examples/vita/prism"
+    assert parity(prism / "prism_f.cg","fragment") == parity(prism / "prism.frag","fragment")
     extended = root / "tests/extended"
     m = parity(extended / "matrix_v.cg", "vertex")
     assert m == parity(extended / "matrix.vert", "vertex")

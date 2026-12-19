@@ -33,10 +33,10 @@ def main():
     check_motion(first, last)
 
 
-def check_profiles(path):
+def check_profiles(path, name="Cube"):
     log = path.read_text(errors="replace")
-    _, marker, run = log.rpartition("GXP Cube CPU check")
-    if not marker or "Cube complete" not in run:
+    _, marker, run = log.rpartition(f"GXP {name} CPU check")
+    if not marker or f"{name} complete" not in run:
         raise ValueError("Latest capture did not finish")
     records = {}
     for line in run.splitlines():

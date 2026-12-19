@@ -1,4 +1,8 @@
+#ifdef GXP_PRISM
+#include "../prism/scene.hpp"
+#else
 #include "scene.hpp"
+#endif
 #include <gxp.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/ctrl.h>
@@ -22,12 +26,22 @@ int _newlib_heap_size_user = 32 * 1024 * 1024;
 }
 
 namespace {
+#ifdef GXP_PRISM
+using namespace prism;
+constexpr auto logPath = "ux0:data/gxputils/prism.txt";
+constexpr auto appName = "GXP PRISM";
+constexpr auto capturePath = "ux0:data/gxputils/prism-%s-%s.rgba";
+#else
 using namespace cube;
+constexpr auto logPath = "ux0:data/gxputils/cube.txt";
+constexpr auto appName = "GXP CUBE";
+constexpr auto capturePath = "ux0:data/gxputils/cube-%s-%s.rgba";
+#endif
 bool logOk = true;
 
 // Close and sync each checkpoint.
 void checkpoint(const char* message) {
-    const auto fd = sceIoOpen("ux0:data/gxputils/cube.txt",
+    const auto fd = sceIoOpen(logPath,
                               SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
     if (fd < 0) {
         logOk = false;
@@ -328,8 +342,18 @@ struct Renderer {
         }
         SceGxmVertexStream stream{sizeof(Vertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
         TRY(sceGxmShaderPatcherCreateVertexProgram(patcher, vertex.id, attributes, 2, &stream, 1, &vp));
+        const SceGxmBlendInfo* blend = nullptr;
+#ifdef GXP_PRISM
+        SceGxmBlendInfo alpha{};
+        alpha.colorMask = SCE_GXM_COLOR_MASK_ALL;
+        alpha.colorFunc = alpha.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+        alpha.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        alpha.colorDst = alpha.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        alpha.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+        blend = &alpha;
+#endif
         TRY(sceGxmShaderPatcherCreateFragmentProgram(patcher, fragment.id,
-            SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr, vertex.program(), &fp));
+            SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, blend, vertex.program(), &fp));
         checkpoint("Patched both programs");
         if (!buffers[0].create() || !buffers[1].create() || !geometry.map(4096) ||
             !atlas.map(pitch*atlasHeight*sizeof(Pixel))) return false;
@@ -343,18 +367,26 @@ struct Renderer {
         return true;
     }
 
-    bool quad(unsigned index, const float* matrix, float light) {
+    bool drawTile(unsigned index, const float* matrix, const float* rgba, unsigned count) {
         void* data = nullptr;
         TRY(sceGxmReserveVertexDefaultUniformBuffer(context, &data));
         TRY(sceGxmSetUniformDataF(data, transform, 0, 16, matrix));
-        const float rgba[] = {light, light, light, 1};
         TRY(sceGxmReserveFragmentDefaultUniformBuffer(context, &data));
         TRY(sceGxmSetUniformDataF(data, color, 0, 4, rgba));
         auto* mesh = static_cast<Mesh*>(geometry.base);
         TRY(sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                       mesh->indices + 6*index, 6));
+                       mesh->indices + 6*index, count));
         return true;
     }
+
+#ifdef GXP_PRISM
+    Effects effects;
+#else
+    bool quad(unsigned index, const float* matrix, float light) {
+        const float rgba[] = {light, light, light, 1};
+        return drawTile(index, matrix, rgba, 6);
+    }
+#endif
 
     bool draw(float angle) {
         sceGxmSetViewport(context, 480, 480, 272, -272, .5f, .5f);
@@ -365,6 +397,11 @@ struct Renderer {
         sceGxmSetFragmentProgram(context, fp);
         TRY(sceGxmSetVertexStream(context, 0, geometry.base));
         TRY(sceGxmSetFragmentTexture(context, shaders.sampler.resource_index, &texture));
+#ifdef GXP_PRISM
+        return effects.draw(angle, [this](unsigned tile, const float* matrix, const float* rgba, unsigned count) {
+            return drawTile(tile, matrix, rgba, count);
+        });
+#else
         constexpr float identity[] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         if (!quad(0, identity, 1)) return false;
         View view(angle);
@@ -375,12 +412,15 @@ struct Renderer {
                 !quad(i+1, view.matrix, .66f + .34f*facing)) return false;
         }
         return true;
+#endif
     }
 
     bool run() {
         if (!initialize() || !link()) return false;
         checkpoint("Submitting first scene");
-        unsigned back = 1, previous = SCE_CTRL_CROSS;
+        unsigned back = 1;
+        // A held menu choice must not also toggle a scene effect.
+        unsigned previous = SCE_CTRL_CROSS | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE;
         bool paused = false;
         float angle = .69f;
         for (unsigned frame = 0; ; ++frame) {
@@ -389,6 +429,12 @@ struct Renderer {
             if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
                 if (pad.buttons & SCE_CTRL_START) return true;
                 if (pad.buttons & ~previous & SCE_CTRL_CROSS) paused = !paused;
+#ifdef GXP_PRISM
+                if (pad.buttons & ~previous & SCE_CTRL_SQUARE) effects.spectrum = !effects.spectrum;
+                if (pad.buttons & ~previous & SCE_CTRL_TRIANGLE) effects.shadow = !effects.shadow;
+                if (pad.buttons & SCE_CTRL_LEFT) angle -= .045f;
+                if (pad.buttons & SCE_CTRL_RIGHT) angle += .045f;
+#endif
                 previous = pad.buttons;
             }
             auto& buffer = buffers[back];
@@ -405,7 +451,7 @@ struct Renderer {
                 sceGxmDisplayQueueFinish();
                 sceGxmFinish(context);
                 char path[80];
-                std::snprintf(path, sizeof path, "ux0:data/gxputils/cube-%s-%s.rgba",
+                std::snprintf(path, sizeof path, capturePath,
                               &shaders == &cgPair ? "cg" : &shaders == &runtimePair ? "runtime" :
                               &shaders == &liveGlslPair ? "live-glsl" : "glsl", frame ? "end" : "start");
                 const int fd = sceIoOpen(path, SCE_O_CREAT | SCE_O_TRUNC | SCE_O_WRONLY, 0666);
@@ -501,13 +547,17 @@ void text(Pixel* pixels, unsigned y, const char* message, Pixel color) {
 
 int main() {
     sceIoMkdir("ux0:data/gxputils", 0777);
+#ifdef GXP_PRISM
+    checkpoint("GXP Prism CPU check");
+#else
     checkpoint("GXP Cube CPU check");
+#endif
     Block menu;
     if (!menu.allocate(pitch*height*sizeof(Pixel), true)) return 1;
     auto* pixels = static_cast<Pixel*>(menu.base);
     const bool ok = cgPair.inspect(false) && glslPair.inspect(true) && logOk;
     std::fill_n(pixels, pitch*height, 0xff301710u);
-    text(pixels, 28, "GXP CUBE", 0xffcbe833);
+    text(pixels, 28, appName, 0xffcbe833);
     text(pixels, 108, ok ? "CPU PASS" : "CPU FAIL", ok ? 0xffffffff : 0xff6060ff);
     if (ok) {
         text(pixels, 174, "X   CG", 0xffffffff);
@@ -548,9 +598,13 @@ int main() {
     if (!ok || !runtimePair.compile(false) || !liveGlslPair.compile(true)) return 1;
 #endif
     if (!ok || !render(pixels, selected)) {
-        checkpoint("Cube failed");
+        checkpoint("Render failed");
         return 1;
     }
+#ifdef GXP_PRISM
+    checkpoint("Prism complete");
+#else
     checkpoint("Cube complete");
+#endif
     return 0;
 }

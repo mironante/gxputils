@@ -54,6 +54,36 @@ Module read_module(std::string_view bytes, bool fragment) {
     return words;
 }
 
+// Recover source only from validated binary instructions. Preserve Vulkan
+// matrix semantics and reject resources outside the C99 block convention.
+std::string extended_module_source(const Module& words, bool fragment) {
+    validate(words, fragment);
+    spirv_cross::CompilerGLSL cross(words);
+    auto resources = cross.get_shader_resources();
+    if (resources.uniform_buffers.size() > 1) return {};
+    for (const auto& block : resources.uniform_buffers) {
+        const auto& type = cross.get_type(block.base_type_id);
+        unsigned offset = 0;
+        for (unsigned i = 0; i < type.member_types.size(); ++i) {
+            const auto& t = cross.get_type(type.member_types[i]);
+            if (cross.type_struct_member_offset(type, i) != offset ||
+                t.basetype != spirv_cross::SPIRType::Float || t.width != 32 || t.vecsize != 4 ||
+                t.array.size() > 1 || (t.columns != 1 && t.columns != 4)) return {};
+            if (t.columns == 4 && (!cross.has_member_decoration(type.self, i, spv::DecorationRowMajor) ||
+                                   cross.type_struct_member_matrix_stride(type, i) != 16)) return {};
+            if (!t.array.empty() && (t.columns != 1 || !t.array_size_literal[0] || t.array[0] > 30 ||
+                                     cross.type_struct_member_array_stride(type, i) != 16)) return {};
+            offset += 16 * (t.array.empty() ? t.columns : t.array[0]);
+        }
+        cross.set_name(block.id, "gxpuBlock");
+    }
+    spirv_cross::CompilerGLSL::Options options;
+    options.version = 450;
+    options.vulkan_semantics = true;
+    cross.set_common_options(options);
+    return cross.compile();
+}
+
 Module glsl_module(std::string_view source, bool fragment) {
     static const bool initialized = glslang::InitializeProcess();
     if (!initialized) throw std::runtime_error("glslang initialization failed");

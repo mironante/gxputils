@@ -60,7 +60,7 @@ static int match(Lexer *l, Token t) {
 static int identifier(Lexer *l, Token *t) {
     static const char *const reserved[] = {
         "float","float2","float3","float4","half4","float4x4","sampler2D","uniform",
-        "int","const","return","struct","main","mul","tex2D","if","else","while","for","void"
+        "int","uint","const","return","struct","main","mul","tex2D","if","else","while","for","void"
     };
     NEED(!l->bad && !t->n && l->token.n && l->token.n <= 127 && letter(*l->token.p));
     for (size_t i = 0; i < sizeof reserved / sizeof *reserved; ++i)
@@ -189,7 +189,7 @@ typedef struct {
     Symbol symbols[32];
     unsigned symbols_used, next, depth;
     unsigned returns[64], return_count;
-    Token sampler, uv, result, varying;
+    Token sampler, uv, result, varying, instance;
     unsigned written; /* Definite assignments on every path reaching this statement. */
     int failed;
 } Compiler;
@@ -255,18 +255,24 @@ static Reg arithmetic(Compiler *c, char op, Reg a, Reg b) {
     return d;
 }
 
-static Reg integer_divide(Compiler *c, Reg a, Reg b, int remainder);
+enum { SIGNED_INT = 1, UNSIGNED_INT = 2 };
+static Reg int_op(Compiler *c, char op, Reg a, Reg b, int type);
+static void to_float(Compiler *c, Value *v);
 
 static int combine(Compiler *c, Value *a, char op, Value b) {
     NEED(a->width == b.width || a->width == 1 || b.width == 1);
+    if (a->integral && b.integral) {
+        c->image->extended = 1;
+        if (op != '<' && op != '>' && b.integral == UNSIGNED_INT) a->integral = UNSIGNED_INT;
+        a->lane[0] = int_op(c,op,a->lane[0],b.lane[0],a->integral);
+        return !c->failed;
+    }
+    NEED(op == '*' || op == '/' || op == '+' || op == '-');
+    to_float(c,a);
+    to_float(c,&b);
     Value result = {0};
     result.width = a->width > b.width ? a->width : b.width;
-    result.integral = a->integral && b.integral;
-    NEED(op != '%' || result.integral);
-    if (result.integral && (op == '/' || op == '%')) {
-        c->image->extended = 1;
-        result.lane[0] = integer_divide(c,a->lane[0],b.lane[0],op == '%');
-    } else for (unsigned i = 0; i < result.width; ++i)
+    for (unsigned i = 0; i < result.width; ++i)
         result.lane[i] = arithmetic(c,op,a->lane[a->width == 1 ? 0 : i],b.lane[b.width == 1 ? 0 : i]);
     *a = result;
     return !c->failed;
@@ -354,10 +360,8 @@ static int product(Compiler *c, Value *v) {
 
 /* Container 19 starts immediately after the default uniform block.
  * A dependent sampler, when present, occupies its first four words. */
-static Reg literal(Compiler *c, float value) {
+static Reg raw_word(Compiler *c, uint32_t bits) {
     Image *im = c->image;
-    uint32_t bits;
-    memcpy(&bits,&value,sizeof bits);
     unsigned i = 0, base = im->uniforms + 4*im->dependent;
     while (i < im->literal_count && im->literals[i] != bits) ++i;
     if (base+i >= 120) {
@@ -368,16 +372,45 @@ static Reg literal(Compiler *c, float value) {
     return (Reg){SA,base+i};
 }
 
+/* A float-oriented shader translator can canonicalize -0.0 to +0.0
+ * when importing a literal table. Materialize the sign bit with VBW. */
+static Reg raw(Compiler *c, uint32_t bits) {
+    if (bits != 0x80000000u) return raw_word(c,bits);
+    Reg zero = raw_word(c,0), dst = alloc_word(c);
+    instruction(c,UINT64_C(0x50c107c820000001) | ((uint64_t)zero.bank << 30) |
+                (dst.word << 21) | (zero.word << 7));
+    return dst;
+}
+
+static Reg literal(Compiler *c, float value) {
+    uint32_t bits;
+    memcpy(&bits,&value,sizeof bits);
+    return raw_word(c,bits);
+}
+
 static int digit(char ch) { return ch >= '0' && ch <= '9'; }
 
 /* Scan the original bytes to keep whitespace out of a numeric token.
  * Bounded decimal conversion avoids locale changes and heap allocation. */
-static int number(Lexer *l, float *out, int *integral) {
+static int number(Lexer *l, float *out, int *integral, uint32_t *bits) {
     size_t i = l->start, n = l->length;
     const char *s = l->s;
     unsigned digits = 0, exponent = 0;
     int dot = 0, scale = 0;
     double value = 0;
+    if (n-i >= 2 && s[i] == '0' && (s[i+1] == 'x' || s[i+1] == 'X')) {
+        i += 2;
+        while (i < n) {
+            int x = digit(s[i]) ? s[i]-'0' : (s[i]|32)-'a'+10;
+            if (!digit(s[i]) && (x < 10 || x > 15)) break;
+            NEED(++digits <= 8);
+            value = 16*value+x;
+            ++i;
+        }
+        NEED(digits);
+        *integral = value > INT32_MAX ? UNSIGNED_INT : SIGNED_INT;
+        goto suffix;
+    }
     while (i < n) {
         if (digit(s[i])) {
             NEED(++digits <= 15);
@@ -402,7 +435,13 @@ static int number(Lexer *l, float *out, int *integral) {
         scale += neg ? -(int)exponent : (int)exponent;
     }
     if (i < n && (s[i] == 'f' || s[i] == 'F')) { ++i; *integral = 0; }
-    NEED(!*integral || value <= 16777216.0);
+suffix:
+    if (*integral) {
+        if (i < n && (s[i] == 'u' || s[i] == 'U')) { ++i; *integral = UNSIGNED_INT; }
+        NEED(value <= UINT32_MAX);
+        if (value > INT32_MAX) *integral = UNSIGNED_INT;
+        *bits = (uint32_t)value;
+    }
     while (scale > 0) { value *= 10; --scale; }
     while (scale < 0) { value /= 10; ++scale; }
     NEED(value <= FLT_MAX && (!value || value >= FLT_MIN));
@@ -429,8 +468,6 @@ static int integer(Lexer *l, unsigned *out) {
 static unsigned jump(Compiler *c, int conditional);
 static void patch(Compiler *c, unsigned pc, unsigned target);
 
-/* Integer scalars use exact F32 values in [-2^24, 2^24]. Compare in
- * scratch registers so later operations cannot invalidate the operands. */
 static unsigned skip_unless_less(Compiler *c, Reg a, Reg b) {
     move(c,(Reg){TEMP,4},a);
     move(c,(Reg){TEMP,6},b);
@@ -438,50 +475,7 @@ static unsigned skip_unless_less(Compiler *c, Reg a, Reg b) {
     return jump(c,1);
 }
 
-static void apply_sign(Compiler *c, Reg magnitude, Reg sign) {
-    Reg zero = literal(c,0);
-    unsigned skip = skip_unless_less(c,sign,zero);
-    Reg negated = arithmetic(c,'-',zero,magnitude);
-    move(c,magnitude,negated);
-    patch(c,skip,c->image->count);
-}
-
-static Reg truncate_integer(Compiler *c, Reg source) {
-    Reg magnitude = arithmetic(c,'a',source,literal(c,1));
-    Reg fraction = arithmetic(c,'f',magnitude,magnitude);
-    Reg result = arithmetic(c,'-',magnitude,fraction);
-    apply_sign(c,result,source);
-    return result;
-}
-
-/* Binary long division avoids reciprocal rounding at integer boundaries.
- * Halve a power-of-two weight and the scaled divisor in lockstep. The
- * loop has exactly 25 iterations, even for an undefined zero divisor. */
-static Reg integer_divide(Compiler *c, Reg a, Reg b, int remainder) {
-    Reg one = literal(c,1), half = literal(c,0.5f), high = literal(c,16777216);
-    Reg rest = arithmetic(c,'a',a,one);
-    Reg divisor = arithmetic(c,'a',b,high);
-    Reg weight = alloc_word(c), quotient = alloc_word(c);
-    move(c,weight,high);
-    move(c,quotient,literal(c,0));
-    unsigned header = c->image->count;
-    unsigned done = skip_unless_less(c,half,weight);
-    unsigned subtract = skip_unless_less(c,rest,divisor);
-    unsigned advance = jump(c,0);
-    patch(c,subtract,c->image->count);
-    move(c,rest,arithmetic(c,'-',rest,divisor));
-    move(c,quotient,arithmetic(c,'+',quotient,weight));
-    patch(c,advance,c->image->count);
-    move(c,divisor,arithmetic(c,'*',divisor,half));
-    move(c,weight,arithmetic(c,'*',weight,half));
-    unsigned repeat = jump(c,0);
-    patch(c,repeat,header);
-    patch(c,done,c->image->count);
-    Reg result = remainder ? rest : quotient;
-    apply_sign(c,result,a);
-    if (!remainder) apply_sign(c,result,b);
-    return result;
-}
+#include "compiler/integer.h"
 
 typedef struct {
     unsigned count, fixed;
@@ -496,14 +490,20 @@ static int parse_index(Compiler *c, Index *index, unsigned count) {
     c->image->extended = 1;
     Lexer probe = *l;
     int negative = TAKE(&probe,"-");
-    int constant = probe.token.n && digit(*probe.token.p);
-    if (constant) NEED(integer(&probe,&index->fixed));
+    int constant = 0;
+    if (probe.token.n && digit(*probe.token.p)) {
+        float unused;
+        uint32_t bits = 0;
+        NEED(number(&probe,&unused,&constant,&bits));
+        index->fixed = bits;
+    }
     if (constant && TAKE(&probe,"]")) {
         NEED(!negative && index->fixed < count);
         *l = probe;
     } else {
         Value expr;
         NEED(expression(c,&expr) && expr.width == 1 && (expr.integral || !l->glsl) && TAKE(l,"]"));
+        to_float(c,&expr);
         index->index = expr.lane[0];
         index->dynamic = 1;
     }
@@ -622,11 +622,17 @@ static int atom(Compiler *c, Value *v) {
     Lexer *l = c->l;
     unsigned width = vector_type(l);
     *v = (Value){0};
-    if (TAKE(l,"int")) {
+    int type = TAKE(l,"int") ? SIGNED_INT : TAKE(l,"uint") ? UNSIGNED_INT : 0;
+    if (type) {
         c->image->extended = 1;
         NEED(TAKE(l,"(") && expression(c,v) && v->width == 1 && TAKE(l,")"));
-        if (!v->integral) v->lane[0] = truncate_integer(c,v->lane[0]);
-        v->integral = 1;
+        if (!v->integral) v->lane[0] = from_float(c,v->lane[0]);
+        v->integral = type;
+    } else if (TAKE(l,"~")) {
+        NEED(++c->depth <= 32 && atom(c,v) && v->integral);
+        --c->depth;
+        c->image->extended = 1;
+        v->lane[0] = bits_op(c,'^',v->lane[0],raw(c,UINT32_MAX));
     } else if (width || (!l->glsl && TAKE(l,"half4"))) {
         if (!width) {
             NEED(c->image->fp);
@@ -636,6 +642,7 @@ static int atom(Compiler *c, Value *v) {
         do {
             Value part;
             NEED(expression(c,&part) && part.width <= width-v->width);
+            to_float(c,&part);
             for (unsigned i = 0; i < part.width; ++i) v->lane[v->width++] = part.lane[i];
         } while (TAKE(l,","));
         if (v->width == 1) while (v->width < width) { v->lane[v->width] = v->lane[0]; ++v->width; }
@@ -651,12 +658,26 @@ static int atom(Compiler *c, Value *v) {
         if (negative && l->token.n && !digit(*l->token.p) && *l->token.p != '.') {
             NEED(++c->depth <= 32 && atom(c,v));
             --c->depth;
+            if (v->integral) {
+                v->lane[0] = int_op(c,'-',raw(c,0),v->lane[0],v->integral);
+                return !c->failed;
+            }
             Reg zero = literal(c,0);
             for (unsigned i = 0; i < v->width; ++i) v->lane[i] = arithmetic(c,'-',zero,v->lane[i]);
             return !c->failed;
         }
         float value;
-        NEED(number(l,&value,&v->integral));
+        uint32_t bits = 0;
+        size_t start = l->start;
+        NEED(number(l,&value,&v->integral,&bits));
+        if (v->integral) {
+            if (negative && bits == 0x80000000u && l->length-start >= 10 &&
+                !memcmp(l->s+start,"2147483648",10) &&
+                (l->length-start == 10 || (l->s[start+10]|32) != 'u')) v->integral = SIGNED_INT;
+            v->lane[0] = raw(c,negative ? 0u-bits : bits);
+            v->width = 1;
+            return !c->failed;
+        }
         if (negative) value = -value;
         if (negative || (value != 0 && value != 1)) {
             v->lane[0] = literal(c,value);
@@ -671,8 +692,10 @@ static int atom(Compiler *c, Value *v) {
         v->lane[0] = d;
         v->width = 1;
     } else {
+        int member = match(l,c->instance);
+        if (member) NEED(TAKE(l,"."));
         Symbol *sym = lookup(c,l->token);
-        NEED(sym);
+        NEED(sym && (!member || (!sym->value.width || sym->value.lane[0].bank == SA)));
         *v = sym->value;
         if (equal(sym->name,c->uv)) c->image->iterator = 1;
         next(l);
@@ -716,14 +739,48 @@ static int term(Compiler *c, Value *v) {
     return 1;
 }
 
-static int expression(Compiler *c, Value *v) {
-    NEED(++c->depth <= 32 && term(c,v));
+static int additive(Compiler *c, Value *v) {
+    NEED(term(c,v));
     for (;;) {
         char op = TAKE(c->l,"+") ? '+' : TAKE(c->l,"-") ? '-' : 0;
         if (!op) break;
         Value b;
         NEED(term(c,&b) && combine(c,v,op,b));
     }
+    return !c->failed;
+}
+
+static char bit_operator(Lexer *l) {
+    if (TAKE(l,"&")) return '&';
+    if (TAKE(l,"^")) return '^';
+    if (TAKE(l,"|")) return '|';
+    /* Leave a single comparison token for the surrounding condition. */
+    Lexer scan = *l;
+    char op = TAKE(&scan,"<") && TAKE(&scan,"<") ? '<' : 0;
+    if (!op) {
+        scan = *l;
+        if (TAKE(&scan,">") && TAKE(&scan,">")) op = '>';
+    }
+    if (op) *l = scan;
+    return op;
+}
+
+static int bit_expression(Compiler *c, Value *v, int level) {
+    if (!level) return additive(c,v);
+    NEED(bit_expression(c,v,level-1));
+    for (;;) {
+        Lexer scan = *c->l;
+        char op = bit_operator(&scan);
+        if (!op || (op == '|' ? 4 : op == '^' ? 3 : op == '&' ? 2 : 1) != level) break;
+        *c->l = scan;
+        Value rhs;
+        NEED(bit_expression(c,&rhs,level-1) && combine(c,v,op,rhs));
+    }
+    return 1;
+}
+
+static int expression(Compiler *c, Value *v) {
+    NEED(++c->depth <= 32 && bit_expression(c,v,4));
     --c->depth;
     return !c->failed;
 }
@@ -743,10 +800,10 @@ static int assignment(Compiler *c) {
         NEED((stride || dst.width > 1) && parse_index(c,&index,stride ? sym->elements : dst.width));
     } else NEED(swizzle_value(l,&dst,1));
     char op = pre ? pre : TAKE(l,"+") ? '+' : TAKE(l,"-") ? '-' : TAKE(l,"*") ? '*' :
-              TAKE(l,"/") ? '/' : TAKE(l,"%") ? '%' : 0;
+              TAKE(l,"/") ? '/' : TAKE(l,"%") ? '%' : bit_operator(l);
     if (pre || (op == '+' && TAKE(l,"+")) || (op == '-' && TAKE(l,"-"))) {
         NEED(dst.integral);
-        src = vector(SA,literal(c,1).word,1);
+        src = vector(SA,raw(c,1).word,1);
         src.integral = 1;
     } else NEED(TAKE(l,"=") && expression(c,&src));
     if (index.count) {
@@ -759,6 +816,7 @@ static int assignment(Compiler *c) {
         src = result;
     }
     NEED(dst.width == src.width && (!dst.integral || src.integral));
+    if (!dst.integral) to_float(c,&src);
     /* Read the entire RHS before a swizzled assignment overwrites any lane. */
     if (dst.width > 1) for (unsigned i = 0; i < dst.width; ++i) {
         Reg tmp = alloc_word(c);
@@ -794,9 +852,9 @@ static int local(Compiler *c, unsigned width, int integral, int constant) {
     NEED(TAKE(l,"="));
     if (array && l->glsl) {
         unsigned n;
-        NEED((integral ? TAKE(l,"int") : vector_type(l) == width) &&
-             TAKE(l,"[") && integer(l,&n) && n == count &&
-             TAKE(l,"]") && TAKE(l,"("));
+        NEED((integral == UNSIGNED_INT ? TAKE(l,"uint") : integral ? TAKE(l,"int") : vector_type(l) == width) &&
+             TAKE(l,"[") && (TAKE(l,"]") || (integer(l,&n) && n == count && TAKE(l,"]"))) &&
+             TAKE(l,"("));
     } else if (array) NEED(TAKE(l,"{"));
     Value dst = vector(TEMP,c->next,width);
     dst.integral = integral;
@@ -808,6 +866,7 @@ static int local(Compiler *c, unsigned width, int integral, int constant) {
         Value value;
         NEED((!i || TAKE(l,",")) && expression(c,&value) && value.width == width);
         NEED(!integral || value.integral);
+        if (!integral) to_float(c,&value);
         for (unsigned j = 0; j < width; ++j)
             move(c,(Reg){TEMP,dst.lane[j].word+4*i},value.lane[j]);
         c->next = keep;
@@ -824,7 +883,7 @@ static int block(Compiler *c, int *returns) {
     while (!TAKE(c->l,"}")) {
         NEED(!*returns);
         int constant = TAKE(c->l,"const");
-        int integral = TAKE(c->l,"int");
+        int integral = TAKE(c->l,"int") ? SIGNED_INT : TAKE(c->l,"uint") ? UNSIGNED_INT : 0;
         unsigned width = integral ? 1 : vector_type(c->l);
         NEED(width || !constant);
         if (width) {
@@ -873,6 +932,7 @@ static int statement(Compiler *c, int *returns) {
         unsigned outer = c->next, scope = c->symbols_used;
         if (is_for && !TAKE(l,";")) {
             if (TAKE(l,"int")) NEED(local(c,1,1,0));
+            else if (TAKE(l,"uint")) NEED(local(c,1,2,0));
             else NEED(assignment(c) && TAKE(l,";"));
         }
         unsigned header = c->image->count, saved = c->next;
@@ -880,6 +940,16 @@ static int statement(Compiler *c, int *returns) {
         NEED(expression(c,&a));
         int gt = TAKE(l,">");
         NEED((gt || TAKE(l,"<")) && expression(c,&b) && a.width == 1 && b.width == 1);
+        if (a.integral && b.integral) {
+            int sign = a.integral == SIGNED_INT && b.integral == SIGNED_INT;
+            Reg flag = less_bit(c,gt ? b.lane[0] : a.lane[0],gt ? a.lane[0] : b.lane[0],sign);
+            a.lane[0] = unpack_halfword(c,flag,0,0);
+            b.lane[0] = literal(c,0);
+            gt = 1;
+        } else {
+            to_float(c,&a);
+            to_float(c,&b);
+        }
         move(c,(Reg){TEMP,4},a.lane[0]);
         move(c,(Reg){TEMP,6},b.lane[0]);
         instruction(c,gt ? UINT64_C(0x48088a8100038103) : UINT64_C(0x4808868100038103));
@@ -1033,11 +1103,16 @@ static int glsl_interface(Compiler *c) {
             } else {
                 NEED(loc.index == 16+im->fp && identifier(l,&block_name) && TAKE(l,"{"));
                 do {
+                    int row = TAKE(l,"layout");
+                    if (row) NEED(TAKE(l,"(") && TAKE(l,"row_major") && TAKE(l,")"));
                     unsigned rows = TAKE(l,"mat4") ? 4 : 1;
-                    NEED(rows == 4 ? loc.row_major : TAKE(l,"vec4"));
+                    NEED(rows == 4 ? loc.row_major || row : !row && TAKE(l,"vec4"));
                     Token name = {0};
                     NEED(identifier(l,&name) && uniform_value(c,name,rows) && TAKE(l,";"));
                 } while (!TAKE(l,"}"));
+                if (!equal(l->token,(Token){";",1})) {
+                    NEED(identifier(l,&c->instance) && !lookup(c,c->instance));
+                }
             }
         } else {
             int input = TAKE(l,"in");

@@ -117,6 +117,21 @@ extern "C" int vsc_compile_spirv(const VscSpirvRequest *request, VscCompileResul
     if (!request || !request->words || request->word_count == 0) return -1;
 
     vsc::BackendOutput back;
+    if ((!request->entrypoint || std::strcmp(request->entrypoint,"main") == 0) &&
+        request->word_count <= 16u * 1024 * 1024) {
+        try {
+            gxpu::Module words(request->words,request->words + request->word_count);
+            auto source = gxpu::extended_module_source(words, request->stage == VSC_STAGE_FRAGMENT);
+            VscCompileRequest text{};
+            text.stage = request->stage;
+            text.source = source.data();
+            text.source_size = source.size();
+            if (extended_source(text,true,back))
+                return publish_result(request->allocator,true,back,back.diagnostics,result);
+        } catch (const std::exception &) {
+            // Keep the existing SPIR-V diagnostic path for unsupported modules.
+        }
+    }
     const bool ok = vsc::spirv_to_gxp(request->stage, request->entrypoint,
                                       request->words, request->word_count, back);
     return publish_result(request->allocator, ok, back, back.diagnostics, result);

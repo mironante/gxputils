@@ -58,7 +58,7 @@ cmake --preset vita -B build/indexed-capture -DGXP_BUILD_VITA_CUBE=ON -DGXP_CUBE
 cmake --build build/indexed-capture
 ```
 
-Only the two live fragment sources change. Integer division and remainder produce -2 and -1. Two indexed updates reduce their product to 1, so the texture scale and tint should match the packaged cube. The interactive VPK keeps the usual live shaders.
+Only the two live fragment sources change. The live shaders extract bit 31 of a wrapping unsigned product and use it in the divisor. Signed division and remainder produce -2 and -1. Two indexed updates reduce their product to 1, so the texture scale and tint should match the packaged cube. The interactive VPK keeps the usual live shaders.
 
 ### Emulator observations
 

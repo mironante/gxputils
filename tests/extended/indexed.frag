@@ -6,7 +6,10 @@ layout(location = 0) out vec4 color;
 
 void main() {
     int i = int(uv.x * 0.5 + 1.25);
-    int q = -7 / 3;
+    uint bits = (uint(i) + 0x80000000u) * 3u;
+    uint sign = bits >> 31u;
+    bits ^= 0x80000000u;
+    int q = -7 / int((bits & 254u) | sign);
     int r = -7 % 3;
     vec4 weights = vec4(0.0);
     weights[i] = float(q * r);

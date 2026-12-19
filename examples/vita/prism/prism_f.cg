@@ -1,0 +1,11 @@
+float4 main(float2 uv : TEXCOORD0, uniform sampler2D surface : TEXUNIT0, uniform float4 tint) : COLOR
+{
+    // The low byte controls opacity. The high byte biases the highlights.
+    uint style = uint(tint.w);
+    float opacity = float(style & 255u) * 0.00392156863;
+    float shine = float(style >> 8u) * 0.00392156863;
+    float4 surfaceColor = tex2D(surface, uv);
+    float3 light = surfaceColor.rgb * tint.rgb;
+    float3 flash = surfaceColor.rgb * surfaceColor.rgb * shine;
+    return float4(light + flash, surfaceColor.a * opacity);
+}

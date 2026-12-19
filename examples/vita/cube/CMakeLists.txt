@@ -4,6 +4,7 @@ compile_stage(fragment cube_f)
 compile_stage(vertex glsl_v cube.vert)
 compile_stage(fragment glsl_f cube.frag)
 add_executable(gxp_cube main.cpp)
+target_link_options(gxp_cube PRIVATE "LINKER:-T,${CMAKE_CURRENT_SOURCE_DIR}/../gxm-gap.ld")
 target_link_libraries(gxp_cube PRIVATE gxp::core SceDisplay_stub SceCtrl_stub
     SceProcessmgr_stub SceSysmem_stub SceIofilemgr_stub SceGxm_stub m)
 option(GXP_CUBE_CAPTURE "Vita3K only: automatically render and compare two frames per language" OFF)

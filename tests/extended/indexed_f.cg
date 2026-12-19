@@ -1,7 +1,10 @@
 float4 main(float2 uv : TEXCOORD0, uniform sampler2D surface : TEXUNIT0, uniform float4 tint) : COLOR
 {
     int i = int(uv.x * 0.5 + 1.25);
-    int q = -7 / 3;
+    uint bits = (uint(i) + 0x80000000u) * 3u;
+    uint sign = bits >> 31u;
+    bits ^= 0x80000000u;
+    int q = -7 / int((bits & 254u) | sign);
     int r = -7 % 3;
     float4 weights = float4(0.0);
     weights[i] = float(q * r);
