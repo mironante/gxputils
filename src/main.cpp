@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <iterator>
 #include <string_view>
-#include <fstream>
+#include "commands.hpp"
 #include <iostream>
 #include <iomanip>
 #include <vector>
@@ -16,6 +16,9 @@ constexpr auto usage = "Usage: gxputils info FILE.gxp [--json]\n"
                        "       gxputils decompile FILE.gxp --target cg|glsl [-o NEW]\n"
                        "       gxputils decompile FILE.gxp --target spirv -o NEW.spv\n"
                        "       gxputils compile FILE.cg|.vert|.frag|.glsl|.spv --stage vertex|fragment -o NEW.gxp\n"
+                       "       gxputils compare A.gxp B.gxp [--match file|streams|bindings] [--json]\n"
+                       "       gxputils batch compile DIR -o NEW_DIR [--from cg|glsl|spirv] [--stage vertex|fragment] [--recursive]\n"
+                       "       gxputils batch decompile DIR --target cg|glsl|spirv -o NEW_DIR [--recursive]\n"
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
                        "       gxputils --help | --version\n";
@@ -366,7 +369,16 @@ bool cfg(GxpBytes code, GxpStream stream, bool deps) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
+int usage_error() {
+    std::cerr << usage;
+    return 2;
+}
+
+bool decompile_file(const GxpProgram& program, std::string_view target, const char* output) {
+    return values(program,"decompile",target,output);
+}
+
+int main(int argc, char** argv) try {
     const std::string_view command = argc > 1 ? argv[1] : "";
     if (argc == 2 && command == "--help") {
         std::cout << usage;
@@ -376,6 +388,8 @@ int main(int argc, char** argv) {
         std::cout << "gxputils " GXP_VERSION "\n";
         return 0;
     }
+    if (command == "compare") return compare_command(argc,argv);
+    if (command == "batch") return batch_command(argc,argv);
     const bool json = argc == 4 && command == "info" && std::string_view(argv[3]) == "--json";
     const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
     const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
@@ -393,27 +407,14 @@ int main(int argc, char** argv) {
         std::cerr << usage;
         return 2;
     }
-    std::ifstream file(argv[2], std::ios::binary | std::ios::ate);
-    const std::streamoff length = file.tellg();
-    if (length < 0 || length > 64 * 1024 * 1024) {
-        std::cerr << argv[2] << ": cannot open file or size exceeds 64 MiB\n";
-        return 1;
-    }
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(length));
-    if (!file.seekg(0).read(reinterpret_cast<char*>(data.data()), length)) {
-        std::cerr << argv[2] << ": read failed\n";
-        return 1;
-    }
+    ShaderFile file;
+    if (!file.read(argv[2])) return 1;
     if (compile) {
         auto stage = std::string_view(argv[4]) == "vertex" ? GXP_STAGE_VERTEX : GXP_STAGE_FRAGMENT;
-        auto source = data.empty() ? "" : reinterpret_cast<const char*>(data.data());
-        return compile_shader({source, data.size()}, argv[2], stage, argv[6]) ? 0 : 1;
+        return compile_shader(file.data, argv[2], stage, argv[6]) ? 0 : 1;
     }
-    GxpProgram program;
-    if (auto error = gxp_parse(&program, data.data(), data.size()); error != GXP_SUCCESS) {
-        std::cerr << argv[2] << ": " << gxp_result_string(error) << '\n';
-        return 1;
-    }
+    if (!file.parse(argv[2])) return 1;
+    const auto& program = file.program;
     if (json) return print_json(program) ? 0 : 1;
     if (command == "info") info(program);
     else if (command == "ssa")
@@ -433,4 +434,7 @@ int main(int argc, char** argv) {
         disasm(program, GXP_SECONDARY, expand);
     }
     else std::cout << "GXP structure OK\n";
+} catch (const std::exception& error) {
+    std::cerr << "gxputils: " << error.what() << '\n';
+    return 1;
 }

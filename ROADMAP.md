@@ -6,7 +6,7 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 
 ## Remaining priorities
 
-1. **Comparison and distribution.** Turn the [shader pair checks](tests/shaders/README.md#binary-comparison) into a user-facing `compare` command, add batch conversion, then package the CLI and C99 headers. Test clean builds on Windows, Linux and macOS.
+1. **Release validation.** Check the native [desktop artifacts](README.md#desktop-packages) on clean systems before tagging a release. Track rendering comparisons separately from file and instruction comparisons.
 2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, address dynamic indexing and computed texture coordinates, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
 3. **Evidence needed.** Track partial USSE encodings against independent traces or new fixtures. Verify runtime compilation, stage linkage and rendering on hardware separately from emulator tests. The old triangle renderer remains disabled pending investigation.
 
@@ -126,8 +126,8 @@ These priorities describe the order of work. Each milestone below retains its ow
 ## 1.0 — Round trips and distribution
 
 - [x] Compare bindings and raw instruction streams for GXP → Cg/GLSL/SPIR-V → GXP on six public shaders.
-- [ ] Add `compare` and batch conversion. Distinguish byte equality from rendering equivalence.
-- [ ] Package tested desktop binaries and library headers. Document supported shaders, attribution and limitations.
+- [x] Add [`compare` and batch conversion](README.md#compare-and-batch-convert). Distinguish byte equality from rendering equivalence.
+- [x] Package tested desktop binaries and library headers. Document supported shaders, attribution and limitations.
 - [ ] Explore USSE assembly input, HLSL and MSL after core conversions stabilize.
 
 ## Technical references

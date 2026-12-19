@@ -29,6 +29,26 @@ gxputils decompile build/projection.gxp --target cg
 | Linux, Unix Makefiles | `build/Linux/gxputils` |
 | macOS, Unix Makefiles | `build/Darwin/gxputils` |
 
+## Compare and batch convert
+
+From the repository root, with the built CLI on PATH and fresh output directories, try
+
+```sh
+gxputils batch compile tests/shaders -o build/compiled
+gxputils compare build/compiled/scale_v.cg.gxp build/compiled/scale_v.vert.gxp --match streams --json
+gxputils batch decompile build/compiled --target glsl -o build/glsl
+```
+
+`compare` checks stage, all file bytes (including padding), primary and secondary USSE streams and ordered reflected bindings. Choose `--match file` (default), `streams` (both streams) or `bindings` (including names and literals). Stage must match in every mode. The first difference uses a zero-based byte, instruction or binding index. Exit codes are 0 for a match, 1 for a difference and 2 for usage or input errors. These checks cannot establish rendering equivalence.
+
+Batch mode requires a new output directory. Add `--recursive` to preserve nested paths. Compilation accepts lowercase `.cg`, `.vert`, `.frag`, `.glsl` and `.spv` files. Use `--from cg|glsl|spirv` to filter. The stage comes from `.vert`, `.frag`, `_v` or `_f` in the filename. Supply `--stage vertex|fragment` for ambiguous names. Output names retain the original extension and append `.gxp`. Decompilation accepts `.gxp` and requires `--target cg|glsl|spirv`. It appends a stage suffix and, for Cg or SPIR-V, `.cg` or `.spv`. Successful files remain available if others fail. Exit code 1 indicates failures or no matching files and 2 indicates invalid arguments.
+
+## Desktop packages
+
+After the desktop build and tests, run `cmake -P cmake/Package.cmake`. Find the native archive and SHA-256 file under `build/<host>/packages/`. Windows uses ZIP and Linux and macOS use tar.gz. [Desktop builds](https://github.com/mironante/gxputils/actions) uploads each tested archive and checksum together as a workflow artifact. Sign in to GitHub to download it.
+
+Extract the archive and run `bin/gxputils --version`. Windows builds may require the matching Microsoft Visual C++ runtime. The archive includes the static C library, `include/gxp.h`, CMake exports, documentation, public shader pairs and dependency notices. Point `CMAKE_PREFIX_PATH` at the extracted root to use `find_package(gxp CONFIG REQUIRED)` and link `gxp::core`. Packaging checks the checksum, extracts the archive, compiles and compares a Cg/GLSL pair and builds and runs a separate C consumer.
+
 ## Inspect a shader
 
 Put the executable directory on your PATH and replace `shader.gxp` with your own file.

@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 3.24)
+# Run after building and testing the desktop preset.
+get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+set(build "${root}/build/${CMAKE_HOST_SYSTEM_NAME}")
+include("${build}/CPackConfig.cmake")
+execute_process(COMMAND "${CMAKE_CPACK_COMMAND}" --config CPackConfig.cmake -C Release
+                WORKING_DIRECTORY "${build}" COMMAND_ERROR_IS_FATAL ANY)
+if(CMAKE_HOST_WIN32)
+    set(ext zip)
+    set(exe .exe)
+else()
+    set(ext tar.gz)
+    set(exe "")
+endif()
+set(archive "${CPACK_PACKAGE_DIRECTORY}/${CPACK_PACKAGE_FILE_NAME}.${ext}")
+file(SHA256 "${archive}" hash)
+file(READ "${archive}.sha256" checksum)
+if(NOT checksum MATCHES "^${hash} ")
+    message(FATAL_ERROR "Package SHA-256 mismatch")
+endif()
+string(RANDOM LENGTH 10 id)
+set(test "${build}/package-test-${id}")
+file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${test}")
+set(prefix "${test}/${CPACK_PACKAGE_FILE_NAME}")
+set(cli "${prefix}/bin/gxputils${exe}")
+set(shaders "${prefix}/share/gxputils/tests/shaders")
+execute_process(COMMAND "${cli}" --version COMMAND_ERROR_IS_FATAL ANY)
+foreach(lang IN ITEMS cg vert)
+    execute_process(COMMAND "${cli}" compile "${shaders}/scale_v.${lang}" --stage vertex
+                    -o "${test}/${lang}.gxp" COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+execute_process(COMMAND "${cli}" compare "${test}/cg.gxp" "${test}/vert.gxp"
+                COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${root}/tests/consumer" -B "${test}/consumer"
+                "-Dgxp_DIR=${prefix}/lib/cmake/gxp" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${test}/consumer" --config Release
+                COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${test}/consumer" -C Release
+                --no-tests=error --output-on-failure COMMAND_ERROR_IS_FATAL ANY)
+message(STATUS "Verified ${archive}")

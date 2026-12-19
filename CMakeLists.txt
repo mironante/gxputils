@@ -56,7 +56,7 @@ endif()
 
 set(listing_sources src/pseudocode.cpp src/math_patterns.cpp src/vector_patterns.cpp src/cg.cpp)
 if(GXP_BUILD_CLI)
-    add_executable(gxputils src/main.cpp src/inspect.cpp src/structured.cpp ${listing_sources})
+    add_executable(gxputils src/main.cpp src/commands.cpp src/inspect.cpp src/structured.cpp ${listing_sources})
     install(TARGETS gxputils RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     target_link_libraries(gxputils PRIVATE gxp::core)
     target_compile_definitions(gxputils PRIVATE GXP_VERSION="${PROJECT_VERSION}")
@@ -138,6 +138,8 @@ if(GXP_BUILD_TESTS)
         endif()
         add_test(NAME embedded_compare COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
+        add_test(NAME cli_workflows COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_workflows.py" $<TARGET_FILE:gxputils>)
         add_test(NAME shader_pairs COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/shader_pairs.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME embedded_corpus COMMAND Python3::Interpreter
@@ -180,4 +182,8 @@ if(GXP_BUILD_TESTS)
         add_test(NAME reject_source COMMAND gxputils validate "${CMAKE_CURRENT_SOURCE_DIR}/tests/program.cpp")
         set_tests_properties(reject_source PROPERTIES WILL_FAIL TRUE)
     endif()
+endif()
+
+if(GXP_BUILD_CLI AND PROJECT_IS_TOP_LEVEL)
+    include(cmake/DesktopPackage.cmake)
 endif()
