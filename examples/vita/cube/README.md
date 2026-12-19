@@ -2,7 +2,7 @@
 
 This C++20 VitaSDK example uses the same C99 library as the desktop CLI. The host compiles [vertex](cube_v.cg) and [fragment](cube_f.cg) Cg and their [GLSL vertex](cube.vert) and [fragment](cube.frag) equivalents with gxputils. All four GXP files are validated before packaging. Two live modes read Cg or GLSL sources from the VPK, compile them in memory on Vita and render the resulting GXP.
 
-**Use Vita3K first.** The original packaged cube worked on a physical Vita. The new runtime modes have only been tested in Vita3K. The earlier triangle renderer caused a device-wide black screen. Its CPU-only replacement is unchanged. The interactive cube starts without GXM and requires a fresh Cross, Circle, Square or Triangle press to submit GPU work.
+**Use Vita3K first.** A tester reported that the packaged and live Cg and GLSL modes work on a physical Vita. The pixel comparisons below were run in Vita3K. The earlier triangle renderer caused a device-wide black screen. Its CPU-only replacement is unchanged. The interactive cube starts without GXM and requires a fresh Cross, Circle, Square or Triangle press to submit GPU work.
 
 ## Build in WSL or Linux
 

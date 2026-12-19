@@ -8,7 +8,7 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 
 1. **Release validation.** Check the native [desktop artifacts](README.md#desktop-packages) on clean systems before tagging a release. Track rendering comparisons separately from file and instruction comparisons.
 2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, address dynamic indexing and computed texture coordinates, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
-3. **Evidence needed.** Track partial USSE encodings against independent traces or new fixtures. Verify runtime compilation, stage linkage and rendering on hardware separately from emulator tests. The old triangle renderer remains disabled pending investigation.
+3. **Evidence needed.** Track partial USSE encodings against independent traces or new fixtures. Extend hardware checks beyond the cube and measure runtime compilation costs. The old triangle renderer remains disabled pending investigation.
 
 These priorities describe the order of work. Each milestone below retains its own completion criteria.
 
@@ -110,16 +110,16 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Compile the GLSL 450 cube sources on Vita through `gxp_compile_glsl` and verify both stages against Cg in Vita3K.
 - [x] Compile [all 20 GLSL equivalents](tests/shaders/) and check complete GXP equality with embedded Cg. Compare both languages separately with desktop open-shacccg.
 - [ ] Support additional constants and dynamic indexing in the embedded compiler.
-- [ ] Verify the LIVE CG and LIVE GLSL options and controls on a physical Vita.
+- [x] Confirm interactive cube rendering with LIVE CG and LIVE GLSL on a physical Vita (user report).
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.
 - [x] Disable the 01.00 renderer after a reported physical Vita black screen requiring reboot. Build a CPU-only diagnostic with separate logging.
 - [ ] Confirm the 01.01 display, shader inspection and logging on hardware. Isolate the 01.00 failure before re-enabling GPU submission.
 - [ ] Verify the cyan triangle and eight pixel probes on a physical Vita after resolving the failure.
 - [x] Package Cg and GLSL cube programs, select a pair at startup and compare two frames pixel for pixel in Vita3K OpenGL.
-- [ ] Compare the Cg and GLSL paths on physical hardware.
+- [ ] Compare captured Cg and GLSL frames pixel for pixel on physical hardware.
 - [x] Build a [runtime Cg compiler](examples/vita/compiler/) and compare libshacccg round trips in Vita3K with supplied programs and the desktop SDK.
-- [ ] Verify runtime Cg and GLSL compilation on hardware, measure memory and compilation time and evaluate caching.
+- [ ] Measure memory use and compilation time for both live modes on hardware and evaluate caching.
 - [ ] Add a separate runtime GLSL example with optional dependencies.
 - [x] Record hardware and [emulator results](examples/vita/triangle/README.md#emulator-results) separately from cross-build results.
 

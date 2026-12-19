@@ -187,7 +187,7 @@ gxputils compile color.cg --stage fragment -o color.gxp
 gxputils validate color.gxp
 ```
 
-The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Public tests cover simple shaders, direct `tex2D` sampling with color arithmetic, multiple vertex outputs and matrix expressions. See [supported operations and limits](docs/COMPILER.md#extended-lowering). Rendering on Vita remains unverified.
+The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Public tests cover simple shaders, direct `tex2D` sampling with color arithmetic, multiple vertex outputs and matrix expressions. See [supported operations and limits](docs/COMPILER.md#extended-lowering). Hardware testing covers the cube. Other shaders still need rendering checks.
 
 ## Embed libgxp
 
@@ -247,7 +247,7 @@ cmake --build --preset vita
 
 This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to the configure command to package the [C++ inspector](examples/vita/inspect/) as a VPK.
 
-Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross (packaged Cg), Circle (packaged GLSL) or either live mode. Square compiles Cg and Triangle compiles GLSL from packaged source with the [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler). The cube has no dependency on `libshacccg.suprx`. The earlier packaged cube worked on hardware. Both runtime paths were tested in Vita3K OpenGL.
+Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross (packaged Cg), Circle (packaged GLSL) or either live mode. Square compiles Cg and Triangle compiles GLSL from packaged source with the [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler). The cube has no dependency on `libshacccg.suprx`. A physical Vita tester reported that all four cube modes work. Automated frame comparisons used Vita3K OpenGL.
 
 Use `-DGXP_BUILD_VITA_COMPILER=ON` to build the separate [reference Cg compiler](examples/vita/compiler/). It uses an installed `libshacccg.suprx` and writes GXP files without GPU submission. The optional Vita3K regression compares original and decompiled sources against each other, supplied GXP files and a local desktop SDK.
 
