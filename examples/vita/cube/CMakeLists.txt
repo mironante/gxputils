@@ -5,7 +5,7 @@ compile_stage(vertex glsl_v cube.vert)
 compile_stage(fragment glsl_f cube.frag)
 add_executable(gxp_cube main.cpp)
 target_link_libraries(gxp_cube PRIVATE gxp::core SceDisplay_stub SceCtrl_stub
-    SceSysmem_stub SceIofilemgr_stub SceGxm_stub m)
+    SceProcessmgr_stub SceSysmem_stub SceIofilemgr_stub SceGxm_stub m)
 option(GXP_CUBE_CAPTURE "Vita3K only: automatically render and compare two frames per language" OFF)
 if(GXP_CUBE_CAPTURE)
     target_compile_definitions(gxp_cube PRIVATE GXP_CUBE_CAPTURE)
@@ -16,7 +16,7 @@ else()
     set(cube_name "GXP Cube")
 endif()
 vita_create_self(cube.self gxp_cube)
-vita_create_vpk(gxp-cube.vpk ${cube_id} cube.self NAME "${cube_name}" VERSION "01.04"
+vita_create_vpk(gxp-cube.vpk ${cube_id} cube.self NAME "${cube_name}" VERSION "01.05"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/cube.vert" cube.vert
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/cube.frag" cube.frag
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/cube_v.cg" cube_v.cg

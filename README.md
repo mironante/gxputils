@@ -175,7 +175,7 @@ GLSL output uses Vulkan GLSL 450. Both export paths require complete linear or s
 
 ## Compile Cg to GXP
 
-The [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler) in `gxp::core` runs on Vita without heap allocation. `gxp_compile_cg` and `gxp_compile_glsl` produce identical GXP files for all 20 [public Cg and GLSL pairs](tests/shaders/), including arithmetic, branches, loops and matrix transforms. See the [desktop and embedded comparison](tests/shaders/README.md#binary-comparison) for differences between backends. Both APIs are available to C and C++ callers.
+The [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler) in `gxp::core` runs on Vita without heap allocation. `gxp_compile_cg` and `gxp_compile_glsl` produce identical GXP files for all 20 [public Cg and GLSL pairs](tests/shaders/), including arithmetic, branches, loops and matrix transforms. See the [desktop and embedded comparison](tests/shaders/README.md#binary-comparison) for differences between backends. Both APIs are available to C and C++ callers. They support decimal literals, indexed reads of uniform vector arrays and vector components, and computed 2D texture coordinates. See [embedded limits](docs/COMPILER.md#embedded-cg-compiler).
 
 Every desktop CLI includes the [editable open-shacccg core](third_party/open-shacccg/). The [compiler tests](docs/COMPILER.md#local-comparison-results) compare both instruction streams with psp2cgc and libshacccg. All six tested shaders match. Other shaders may use different schedules or unsupported features. The C99 library and Vita builds remain independent of the desktop compiler dependencies.
 
@@ -247,7 +247,7 @@ cmake --build --preset vita
 
 This produces `build/vita/libgxp.a` for ARM. Add `-DGXP_BUILD_VITA_SAMPLE=ON` to the configure command to package the [C++ inspector](examples/vita/inspect/) as a VPK.
 
-Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross (packaged Cg), Circle (packaged GLSL) or either live mode. Square compiles Cg and Triangle compiles GLSL from packaged source with the [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler). The cube has no dependency on `libshacccg.suprx`. A physical Vita tester reported that all four cube modes work. Automated frame comparisons used Vita3K OpenGL.
+Build the native desktop preset in WSL first, then configure Vita with `-DGXP_BUILD_VITA_CUBE=ON` for the [C++ textured cube](examples/vita/cube/). It reads shader bindings through `libgxp` and waits for Cross (packaged Cg), Circle (packaged GLSL) or either live mode. Square compiles Cg and Triangle compiles GLSL from packaged source with the [embedded C99 compiler](docs/COMPILER.md#embedded-cg-compiler). The [runtime profiler](examples/vita/cube/README.md#runtime-compilation-profile) writes stage timings, buffer sizes and free memory to `ux0:data/gxputils/cube.txt`. The cube has no dependency on `libshacccg.suprx`. A physical Vita tester reported that all four cube modes work. Automated frame comparisons used Vita3K OpenGL.
 
 Use `-DGXP_BUILD_VITA_COMPILER=ON` to build the separate [reference Cg compiler](examples/vita/compiler/). It uses an installed `libshacccg.suprx` and writes GXP files without GPU submission. The optional Vita3K regression compares original and decompiled sources against each other, supplied GXP files and a local desktop SDK.
 

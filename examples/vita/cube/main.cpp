@@ -6,6 +6,7 @@
 #include <psp2/gxm.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/processmgr.h>
 
 #include <algorithm>
 #include <atomic>
@@ -113,9 +114,18 @@ struct Shader {
         return validate(n, stage);
     }
 
+    static constexpr unsigned sourceCapacity = 16384;
+    SceUInt64 compileUs = 0;
+
+    static int freeUserMemory() {
+        SceKernelFreeMemorySizeInfo info{};
+        info.size = sizeof info;
+        return sceKernelGetFreeMemorySize(&info) < 0 ? -1 : info.size_user;
+    }
+
     bool compile(const char* path, GxpStage stage, bool glsl) {
         checkpoint(path);
-        char source[16384];
+        char source[sourceCapacity];
         auto* file = std::fopen(path, "rb");
         if (!file) return check(-1, path);
         auto length = std::fread(source, 1, sizeof source, file);
@@ -124,7 +134,19 @@ struct Shader {
         if (!ok) return check(-1, "source read or size");
         size_t size, offset;
         auto compileSource = glsl ? gxp_compile_glsl : gxp_compile_cg;
+        const int before = freeUserMemory();
+        const auto start = sceKernelGetProcessTimeWide();
         auto rc = compileSource(stage, source, length, bytes, sizeof bytes, &size, &offset);
+        compileUs = sceKernelGetProcessTimeWide() - start;
+        const int after = freeUserMemory();
+        char profile[224];
+        std::snprintf(profile, sizeof profile,
+                      "profile %s %s compile_us=%llu source_bytes=%u gxp_bytes=%u "
+                      "free_user_before=%d free_user_after=%d status=%d",
+                      glsl ? "GLSL" : "Cg", stage == GXP_STAGE_VERTEX ? "vertex" : "fragment",
+                      static_cast<unsigned long long>(compileUs), unsigned(length), unsigned(size),
+                      before, after, int(rc));
+        checkpoint(profile);
         if (rc != GXP_SUCCESS) {
             char msg[160];
             std::snprintf(msg, sizeof msg, "%s at byte %u", gxp_result_string(rc), unsigned(offset));
@@ -176,6 +198,13 @@ struct Programs {
         checkpoint(glsl ? "Compiling GLSL with libgxp" : "Compiling Cg with libgxp");
         bool ok = vertex.compile(glsl ? "app0:cube.vert" : "app0:cube_v.cg", GXP_STAGE_VERTEX, glsl) &&
                   fragment.compile(glsl ? "app0:cube.frag" : "app0:cube_f.cg", GXP_STAGE_FRAGMENT, glsl) && reflect();
+        if (ok) {
+            char summary[128];
+            std::snprintf(summary, sizeof summary, "profile %s pair compile_us=%llu source_capacity=%u gxp_capacity=%u",
+                          glsl ? "GLSL" : "Cg", static_cast<unsigned long long>(vertex.compileUs + fragment.compileUs),
+                          Shader::sourceCapacity, unsigned(sizeof vertex.bytes + sizeof fragment.bytes));
+            checkpoint(summary);
+        }
         checkpoint(ok ? "Runtime shaders ready" : "Runtime compilation failed");
         return ok && logOk;
     }

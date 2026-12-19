@@ -44,6 +44,19 @@ int main(int argc, char **argv) {
     CHECK(gxp_compile_cg(GXP_STAGE_VERTEX,bad,strlen(bad),output,sizeof output,&n,&pos) == GXP_UNSUPPORTED_SOURCE);
     CHECK(!strncmp(bad+pos,"other",5));
     const char *invalid[] = {
+        "uniform float4 a[0]; half4 main():COLOR{return a[0];}",
+        "uniform float4 a[31]; half4 main():COLOR{return a[0];}",
+        "uniform float4 a[2]; half4 main():COLOR{return a[2];}",
+        "uniform float4 a[30]; half4 main():COLOR{return a[0]*0.25;}",
+        "uniform float4 a; half4 main():COLOR{return a*a[4];}",
+        "uniform float4 a; half4 main():COLOR{return a*a[int(a.xy)];}",
+        "uniform float4 a; half4 main():COLOR{int i=int(a.x); return a*i;}",
+        "half4 main():COLOR{const float k=2.5; k=3.0; return float4(k);}",
+        "half4 main():COLOR{return float4(2.0e);}",
+        "half4 main():COLOR{return float4(1e39);}",
+        "half4 main():COLOR{return float4(1e-50);}",
+        "half4 main():COLOR{return float4(1.2.3);}",
+        "uniform sampler2D s:TEXUNIT0; half4 main():COLOR{return tex2D(s,0.5);}",
         "uniform float4 a; half4 main():COLOR{float4 v=a; v.xx=a.xy; return v;}",
         "uniform float4 a; half4 main():COLOR{if(a.x>a.y) return a;}",
         "uniform float4 a; half4 main():COLOR{a.x=a.y; return a;}",

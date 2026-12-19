@@ -7,7 +7,7 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 ## Remaining priorities
 
 1. **Release validation.** Check the native [desktop artifacts](README.md#desktop-packages) on clean systems before tagging a release. Track rendering comparisons separately from file and instruction comparisons.
-2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, address dynamic indexing and computed texture coordinates, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
+2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, extend desktop support for dynamic indexing and computed texture coordinates, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
 3. **Evidence needed.** Track partial USSE encodings against independent traces or new fixtures. Extend hardware checks beyond the cube and measure runtime compilation costs. The old triangle renderer remains disabled pending investigation.
 
 These priorities describe the order of work. Each milestone below retains its own completion criteria.
@@ -92,7 +92,7 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Match both lighting vertex instruction streams for original and reconstructed Cg against psp2cgc and libshacccg. See [comparison results](docs/COMPILER.md#local-comparison-results).
 - [x] Check public cube, sprite and texture compositing shader round trips and match the SDK and runtime instruction streams.
 - [x] Compile and export all 20 public Cg fixtures with the bundled backend and psp2cgc. Test conditional transforms, nested branches and loop updates numerically on bundled IR.
-- [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing.
+- [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing in desktop open-shacccg.
 - [x] Compile a Vulkan GLSL 450 subset via glslang and accept validated SPIR-V 1.0 modules for vertex and fragment stages.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
 
@@ -109,7 +109,8 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Compile all 20 public shaders with the C99 library. Exercise arithmetic, scalar comparisons, nested selections, loops, swizzles, vector constructors and matrix products.
 - [x] Compile the GLSL 450 cube sources on Vita through `gxp_compile_glsl` and verify both stages against Cg in Vita3K.
 - [x] Compile [all 20 GLSL equivalents](tests/shaders/) and check complete GXP equality with embedded Cg. Compare both languages separately with desktop open-shacccg.
-- [ ] Support additional constants and dynamic indexing in the embedded compiler.
+- [x] Support decimal constants, indexed uniform array and vector reads and computed 2D coordinates in embedded Cg and GLSL. Check equivalent shader variants in Vita3K OpenGL.
+- [x] Log per-stage and total runtime compiler timings, byte counts and free memory in [GXP Cube](examples/vita/cube/README.md#runtime-compilation-profile).
 - [x] Confirm interactive cube rendering with LIVE CG and LIVE GLSL on a physical Vita (user report).
 - [x] Prepare [matching GLSL and Cg triangle inputs](examples/vita/triangle/).
 - [x] Build the Cg triangle VPK with VitaSDK in WSL, including GXM diagnostics and framebuffer checks.

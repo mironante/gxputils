@@ -2,6 +2,7 @@
  * before the emitter assigns PA, SA and internal registers. */
 #include <gxp.h>
 #include <string.h>
+#include <float.h>
 
 typedef struct { const char *p; size_t n; } Token;
 typedef struct {
@@ -59,7 +60,7 @@ static int match(Lexer *l, Token t) {
 static int identifier(Lexer *l, Token *t) {
     static const char *const reserved[] = {
         "float","float2","float3","float4","half4","float4x4","sampler2D","uniform",
-        "return","struct","main","mul","tex2D","if","else","while","for","void"
+        "int","const","return","struct","main","mul","tex2D","if","else","while","for","void"
     };
     NEED(!l->bad && !t->n && l->token.n && l->token.n <= 127 && letter(*l->token.p));
     for (size_t i = 0; i < sizeof reserved / sizeof *reserved; ++i)
@@ -169,6 +170,8 @@ typedef struct { Token name; unsigned flags, count, resource; } Parameter;
 typedef struct {
     uint64_t code[512];
     Parameter params[18];
+    uint32_t literals[120];
+    unsigned literal_count, dependent;
     unsigned count, num, fp, uniforms, temps, pa, v15, flags;
     unsigned position, uv, color, query, iterator, packed;
 } Image;
@@ -179,7 +182,7 @@ typedef struct {
 enum { TEMP = 0, OUTPUT = 1, PA = 2, SA = 3 };
 typedef struct { unsigned bank, word; } Reg;
 typedef struct { Reg lane[4]; unsigned width; } Value;
-typedef struct { Token name; Value value; int writable; } Symbol;
+typedef struct { Token name; Value value; int writable; unsigned elements; int index_only; } Symbol;
 typedef struct {
     Lexer *l;
     Image *image;
@@ -222,7 +225,7 @@ static Symbol *lookup(Compiler *c, Token name) {
 static int bind_value(Compiler *c, Token name, Value v, int writable) {
     NEED(c->symbols_used < 32 && !lookup(c,name) && !equal(c->sampler,name) &&
          !equal(c->result,name) && !equal(c->varying,name));
-    c->symbols[c->symbols_used++] = (Symbol){name,v,writable};
+    c->symbols[c->symbols_used++] = (Symbol){name,v,writable,0,0};
     return 1;
 }
 
@@ -300,7 +303,7 @@ static int expression(Compiler *c, Value *v);
 static const Parameter *matrix(Compiler *c, Token name) {
     for (unsigned i = 0; i < c->image->num; ++i) {
         const Parameter *p = &c->image->params[i];
-        if (p->count == 4 && equal(name,p->name)) return p;
+        if (p->count == 4 && equal(name,p->name) && !lookup(c,name)->elements) return p;
     }
     return NULL;
 }
@@ -339,6 +342,156 @@ static int product(Compiler *c, Value *v) {
     return transform(c,v,m,x,transpose);
 }
 
+/* Container 19 starts immediately after the default uniform block.
+ * A dependent sampler, when present, occupies its first four words. */
+static Reg literal(Compiler *c, float value) {
+    Image *im = c->image;
+    uint32_t bits;
+    memcpy(&bits,&value,sizeof bits);
+    unsigned i = 0, base = im->uniforms + 4*im->dependent;
+    while (i < im->literal_count && im->literals[i] != bits) ++i;
+    if (base+i >= 120) {
+        c->failed = 1;
+        return (Reg){TEMP,0};
+    }
+    if (i == im->literal_count) im->literals[im->literal_count++] = bits;
+    return (Reg){SA,base+i};
+}
+
+static int digit(char ch) { return ch >= '0' && ch <= '9'; }
+
+/* Scan the original bytes to keep whitespace out of a numeric token.
+ * Bounded decimal conversion avoids locale changes and heap allocation. */
+static int number(Lexer *l, float *out) {
+    size_t i = l->start, n = l->length;
+    const char *s = l->s;
+    unsigned digits = 0, exponent = 0;
+    int dot = 0, scale = 0;
+    double value = 0;
+    while (i < n) {
+        if (digit(s[i])) {
+            NEED(++digits <= 15);
+            value = value*10 + (s[i]-'0');
+            scale -= dot;
+        } else if (!dot && s[i] == '.') dot = 1;
+        else break;
+        ++i;
+    }
+    NEED(digits);
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        int neg = i < n && s[i] == '-';
+        if (neg || (i < n && s[i] == '+')) ++i;
+        NEED(i < n && digit(s[i]));
+        while (i < n && digit(s[i])) {
+            exponent = exponent*10 + (s[i++]-'0');
+            NEED(exponent <= 64);
+        }
+        scale += neg ? -(int)exponent : (int)exponent;
+    }
+    if (i < n && (s[i] == 'f' || s[i] == 'F')) ++i;
+    while (scale > 0) { value *= 10; --scale; }
+    while (scale < 0) { value /= 10; ++scale; }
+    NEED(value <= FLT_MAX && (!value || value >= FLT_MIN));
+    *out = (float)value;
+    l->pos = i;
+    next(l);
+    return 1;
+}
+
+static int integer(Lexer *l, unsigned *out) {
+    size_t i = l->start;
+    NEED(i < l->length && digit(l->s[i]));
+    unsigned value = 0;
+    while (i < l->length && digit(l->s[i])) {
+        value = value*10 + (l->s[i++]-'0');
+        NEED(value <= 30);
+    }
+    l->pos = i;
+    next(l);
+    *out = value;
+    return 1;
+}
+
+static unsigned jump(Compiler *c, int conditional);
+static void patch(Compiler *c, unsigned pc, unsigned target);
+
+static Value element(Value base, unsigned i, int array) {
+    if (array) return vector(SA,base.lane[0].word+4*i,4);
+    return vector(base.lane[i].bank,base.lane[i].word,1);
+}
+
+/* Select a vector lane or uniform array element without indirect USSE
+ * addressing. For nonnegative indices, int(x) selects i when i <= x < i+1. */
+static int subscript(Compiler *c, Value *v, unsigned elements) {
+    Lexer *l = c->l;
+    unsigned count = elements ? elements : v->width;
+    NEED((elements || count > 1) && TAKE(l,"["));
+    if (l->token.n && digit(*l->token.p)) {
+        unsigned index;
+        NEED(integer(l,&index) && index < count && TAKE(l,"]"));
+        *v = element(*v,index,elements != 0);
+        return 1;
+    }
+    Value index;
+    Symbol *local = lookup(c,l->token);
+    if (local && local->index_only) {
+        index = local->value;
+        next(l);
+    } else {
+        int cast = TAKE(l,"int");
+        NEED((cast || !l->glsl) && (!cast || TAKE(l,"(")));
+        NEED(expression(c,&index) && index.width == 1 && (!cast || TAKE(l,")")));
+    }
+    NEED(TAKE(l,"]"));
+    Value result = vector(TEMP,c->next,elements ? 4 : 1);
+    for (unsigned j = 0; j < result.width; ++j) alloc_word(c);
+    unsigned exits[30];
+    move(c,(Reg){TEMP,4},index.lane[0]);
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned skip = 0;
+        if (i+1 < count) {
+            move(c,(Reg){TEMP,6},literal(c,(float)(i+1)));
+            instruction(c,UINT64_C(0x4808868100038103));
+            skip = jump(c,1);
+        }
+        Value src = element(*v,i,elements != 0);
+        for (unsigned j = 0; j < result.width; ++j) move(c,result.lane[j],src.lane[j]);
+        if (i+1 < count) {
+            exits[i] = jump(c,0);
+            patch(c,skip,c->image->count);
+        }
+    }
+    for (unsigned i = 0; i+1 < count; ++i) patch(c,exits[i],c->image->count);
+    *v = result;
+    return !c->failed;
+}
+
+static int sample(Compiler *c, Value *v) {
+    Lexer *l = c->l;
+    Image *im = c->image;
+    NEED(TAKE(l,"(") && match(l,c->sampler) && TAKE(l,","));
+    if (!im->dependent) {
+        NEED(match(l,c->uv) && TAKE(l,")"));
+        *v = vector(PA,0,4);
+        im->query = 1;
+    } else {
+        Value uv;
+        NEED(expression(c,&uv) && uv.width == 2 && TAKE(l,")"));
+        move(c,(Reg){TEMP,4},uv.lane[0]);
+        move(c,(Reg){TEMP,5},uv.lane[1]);
+        c->next = (c->next+3u) & ~3u;
+        *v = vector(TEMP,c->next,4);
+        for (unsigned i = 0; i < 4; ++i) alloc_word(c);
+        /* F32 implicit-LOD SMP from r4.xy on DRC0 followed by its SPEC. */
+        instruction(c,UINT64_C(0xe001c400e0008000) |
+                      (v->lane[0].word << 21) | (im->uniforms/2 << 7));
+        instruction(c,UINT64_C(0xf920080000000000));
+        im->query = 1;
+    }
+    return !c->failed;
+}
+
 static int atom(Compiler *c, Value *v) {
     Lexer *l = c->l;
     unsigned width = vector_type(l);
@@ -361,13 +514,18 @@ static int atom(Compiler *c, Value *v) {
     } else if (!l->glsl && TAKE(l,"mul")) {
         NEED(product(c,v));
     } else if (l->glsl ? TAKE(l,"texture") : TAKE(l,"tex2D")) {
-        NEED(TAKE(l,"(") && match(l,c->sampler) && TAKE(l,",") && match(l,c->uv) && TAKE(l,")"));
-        *v = vector(PA,0,4);
-        c->image->query = 1;
-    } else if (equal(l->token,(Token){"1",1}) || equal(l->token,(Token){"0",1})) {
-        unsigned one = l->token.p[0] == '1';
-        next(l);
-        if (TAKE(l,".")) NEED(TAKE(l,"0"));
+        NEED(sample(c,v));
+    } else if (l->token.n && (digit(*l->token.p) || *l->token.p == '.' || *l->token.p == '-')) {
+        int negative = TAKE(l,"-");
+        float value;
+        NEED(number(l,&value));
+        if (negative) value = -value;
+        if (negative || (value != 0 && value != 1)) {
+            v->lane[0] = literal(c,value);
+            v->width = 1;
+            return !c->failed;
+        }
+        unsigned one = value == 1;
         Reg d = alloc_word(c);
         /* VMUL with a constant swizzle and c1.y (one). */
         instruction(c,UINT64_C(0x0883100090000001) | (UINT64_C(1) << (39+(d.word & 1))) |
@@ -376,10 +534,12 @@ static int atom(Compiler *c, Value *v) {
         v->width = 1;
     } else {
         Symbol *sym = lookup(c,l->token);
-        NEED(sym && sym->value.width);
+        NEED(sym && sym->value.width && !sym->index_only);
         *v = sym->value;
         if (equal(sym->name,c->uv)) c->image->iterator = 1;
         next(l);
+        if (sym->elements) NEED(subscript(c,v,sym->elements));
+        if (equal(l->token,(Token){"[",1})) NEED(subscript(c,v,0));
     }
     return swizzle_value(l,v,0);
 }
@@ -463,15 +623,23 @@ static int block(Compiler *c, int *returns) {
     *returns = 0;
     while (!TAKE(c->l,"}")) {
         NEED(!*returns);
-        unsigned width = vector_type(c->l);
+        int constant = TAKE(c->l,"const");
+        int index_only = TAKE(c->l,"int");
+        unsigned width = index_only ? 1 : vector_type(c->l);
+        NEED(width || !constant);
         if (width) {
             Token name = {0};
             Value value, dst = vector(TEMP,c->next,width);
             NEED(identifier(c->l,&name) && TAKE(c->l,"="));
             for (unsigned i = 0; i < width; ++i) alloc_word(c);
             unsigned keep = c->next;
-            NEED(expression(c,&value) && value.width == width && TAKE(c->l,";"));
-            NEED(bind_value(c,name,dst,1));
+            /* Keep the unrounded scalar until the subscript comparisons.
+             * Do not expose it to integer arithmetic or reassignment. */
+            if (index_only) NEED(TAKE(c->l,"int") && TAKE(c->l,"("));
+            NEED(expression(c,&value) && value.width == width);
+            NEED((!index_only || TAKE(c->l,")")) && TAKE(c->l,";"));
+            NEED(bind_value(c,name,dst,!constant && !index_only));
+            c->symbols[c->symbols_used-1].index_only = index_only;
             for (unsigned i = 0; i < width; ++i) move(c,dst.lane[i],value.lane[i]);
             c->next = keep;
         } else NEED(statement(c,returns));
@@ -572,8 +740,11 @@ static int statement(Compiler *c, int *returns) {
 
 static int uniform_value(Compiler *c, Token name, unsigned rows) {
     Image *im = c->image;
+    int array = rows == 1 && TAKE(c->l,"[");
+    if (array) NEED(integer(c->l,&rows) && rows && TAKE(c->l,"]"));
     NEED(im->num < 16 && im->uniforms+4*rows <= 120);
-    NEED(bind_value(c,name,vector(SA,im->uniforms,rows == 4 ? 0 : 4),0));
+    NEED(bind_value(c,name,vector(SA,im->uniforms,array || rows == 1 ? 4 : 0),0));
+    if (array) c->symbols[c->symbols_used-1].elements = rows;
     im->params[im->num++] = (Parameter){name,0xe401,rows,im->uniforms};
     im->uniforms += 4*rows;
     return 1;
@@ -672,7 +843,7 @@ static int glsl_interface(Compiler *c) {
                     unsigned rows = TAKE(l,"mat4") ? 4 : 1;
                     NEED(rows == 4 ? loc.row_major : TAKE(l,"vec4"));
                     Token name = {0};
-                    NEED(identifier(l,&name) && TAKE(l,";") && uniform_value(c,name,rows));
+                    NEED(identifier(l,&name) && uniform_value(c,name,rows) && TAKE(l,";"));
                 } while (!TAKE(l,"}"));
             }
         } else {
@@ -710,6 +881,7 @@ static int glsl_fast(const Compiler *c, Shader *s) {
     Lexer *l = &copy;
     const Image *im = c->image;
     s->fragment = im->fp;
+    for (unsigned i = 0; i < c->symbols_used; ++i) NEED(!c->symbols[i].elements);
     NEED(match(l,c->result) && TAKE(l,"="));
     if (im->fp) {
         NEED(c->sampler.n && c->uv.n && im->num <= 2);
@@ -743,6 +915,29 @@ static int glsl_fast(const Compiler *c, Shader *s) {
 
 static void optimized(const Shader *s, Image *im);
 
+/* Choose a single PA layout before parsing the first expression. When
+ * any lookup computes coordinates, lower every read of unit 0 to SMP. */
+static int prepare_sampler(Compiler *c) {
+    if (!c->sampler.n) {
+        if (c->uv.n) lookup(c,c->uv)->value = vector(PA,0,2);
+        return 1;
+    }
+    Lexer scan = *c->l;
+    while (!scan.bad && scan.token.n) {
+        if (scan.glsl ? TAKE(&scan,"texture") : TAKE(&scan,"tex2D")) {
+            NEED(TAKE(&scan,"(") && match(&scan,c->sampler) && TAKE(&scan,","));
+            if (!match(&scan,c->uv) || !TAKE(&scan,")")) {
+                NEED(c->image->uniforms <= 116);
+                c->image->dependent = 1;
+                if (c->uv.n) lookup(c,c->uv)->value = vector(PA,0,2);
+                return 1;
+            }
+        } else next(&scan);
+    }
+    instruction(c,UINT64_C(0xf800094000000000));
+    return 1;
+}
+
 static int general(Lexer *l, Image *im) {
     Compiler state = {0};
     Compiler *c = &state;
@@ -762,7 +957,7 @@ static int general(Lexer *l, Image *im) {
             return 1;
         }
         NEED(im->fp || (!c->uv.n && (!c->varying.n || im->color)));
-        if (c->sampler.n) instruction(c,UINT64_C(0xf800094000000000));
+        NEED(prepare_sampler(c));
         int returns;
         NEED(block(c,&returns) && c->written == (c->varying.n ? 3u : 1u));
         for (unsigned i = 0; i < c->return_count; ++i) patch(c,c->returns[i],im->count);
@@ -796,7 +991,7 @@ static int general(Lexer *l, Image *im) {
         } else {
             NEED(TAKE(l,":") && (im->fp ? (TAKE(l,"COLOR") || TAKE(l,"COLOR0")) : TAKE(l,"POSITION")));
             NEED(TAKE(l,"{"));
-            if (c->sampler.n) instruction(c,UINT64_C(0xf800094000000000));
+            NEED(prepare_sampler(c));
             int returns;
             NEED(block(c,&returns) && returns && c->return_count);
             /* Fall through from the last return, redirect earlier ones. */
@@ -806,15 +1001,15 @@ static int general(Lexer *l, Image *im) {
     }
     NEED(!l->bad && !l->token.n && !c->failed);
     if (im->fp) {
-        NEED(!im->iterator || im->query);
-        if (im->query) im->params[im->num++] = (Parameter){c->sampler,0x10402,1,0};
-        im->pa = im->iterator ? 8 : im->query ? 4 : 0;
+        NEED(!im->iterator || !c->sampler.n || im->query);
+        if (im->query) im->params[im->num++] = (Parameter){c->sampler,im->dependent ? 0x20402u : 0x10402u,1,0};
+        im->pa = im->dependent || !im->query ? (im->iterator || im->dependent ? 2 : 0) : im->iterator ? 8 : 4;
         instruction(c,UINT64_C(0x40c40d7e00198002));
     } else {
         im->pa = 4;
         instruction(c,UINT64_C(0xfb275000a0200000));
     }
-    im->flags = im->fp ? (im->query ? 0x180805 : 0x181001) : 0x190000;
+    im->flags = im->fp ? (im->dependent ? 0x181005 : im->query ? 0x180805 : 0x181001) : 0x190000;
     return !c->failed;
 }
 static void optimized(const Shader *s, Image *im) {
@@ -852,9 +1047,12 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     unsigned count = im->count, num = im->num, uniforms = im->uniforms;
     unsigned fp = im->fp, uv = im->uv, v15 = im->v15;
     unsigned vary = v15 ? 0x9c : 0x98;
-    unsigned primary = vary + (fp ? (im->iterator ? 56 : 40) : 36);
-    unsigned containers = primary + 8*count;
-    unsigned parameters = containers + (uniforms ? 8 : 0);
+    unsigned dependent = 4*im->dependent, extra = dependent + im->literal_count;
+    unsigned primary = vary + (fp ? (im->iterator && im->query && !dependent ? 56 : 40) : 36);
+    unsigned literals = primary + 8*count;
+    unsigned samplers = literals + 8*im->literal_count;
+    unsigned containers = samplers + 4*dependent;
+    unsigned parameters = containers + (uniforms ? 8 : 0) + (extra ? 8 : 0);
     unsigned queries = parameters + 16*num;
     unsigned names = queries + (im->query ? 32 : 0);
     unsigned end = names;
@@ -867,25 +1065,40 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     put(p,8,end);
     put(p,0x14,im->flags);
     if (uniforms) put(p,0x18,0x10000000);
-    put(p,0x1c,im->query);
+    put(p,0x1c,dependent ? 2 : im->query);
     put(p,0x24,num);
     put(p,0x28,parameters-0x28);
     put(p,0x2c,vary-0x2c);
-    put(p,0x30,im->pa | (uniforms << 16));
+    put(p,0x30,im->pa | ((uniforms+extra) << 16));
     put(p,0x34,(im->temps+1u) & ~1u);
     put(p,0x38,1u << 16);
     put(p,0x3c,count);
     put(p,0x40,primary-0x40);
     put(p,0x48,primary-4-0x48);
     put(p,0x4c,primary-4-0x4c);
+    put(p,0x5c,extra);
     put(p,0x64,uniforms);
     put(p,0x6c,v15 ? 0x33a90 : 0x2df30);
     const unsigned empty[] = {0x68,0x74,0x84,0x8c,0x94};
     for (unsigned i = 0; i < sizeof empty / sizeof *empty; ++i)
         put(p,empty[i],containers-empty[i]);
     put(p,0x7c,parameters-0x7c);
+    if (extra) {
+        unsigned row = containers + (uniforms ? 8 : 0);
+        put(p,row,19);
+        put(p,row+4,uniforms | (extra << 16));
+        put(p,0x70,im->literal_count);
+        put(p,0x74,literals-0x74);
+        for (unsigned i = 0; i < im->literal_count; ++i) {
+            put(p,literals+8*i,dependent+i);
+            put(p,literals+8*i+4,im->literals[i]);
+        }
+        put(p,0x80,dependent);
+        put(p,0x84,samplers-0x84);
+        for (unsigned i = 0; i < dependent; ++i) put(p,samplers+4*i,i | (i << 16));
+    }
+    put(p,0x90,(unsigned)!!uniforms + (unsigned)!!extra);
     if (uniforms) {
-        put(p,0x90,1);
         put(p,containers,14);
         put(p,containers+4,uniforms << 16);
     }
@@ -894,15 +1107,21 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         put(p,vary+16,4);
         if (im->query) {
             put(p,0x98,queries-0x98);
+            put(p,queries,dependent || im->packed ? 0x302 : 0x301);
+        }
+        if (im->query && !dependent) {
             put(p,vary+12,0x10001+im->iterator);
             put(p,vary+20,0xf900);
             put(p,vary+28,im->packed ? 0x40 : 0xc0);
             put(p,vary+32,im->packed ? 0x20 : 0x30);
-            put(p,queries,im->packed ? 0x302 : 0x301);
             if (im->iterator) {
                 put(p,vary+36,0x0e40000f);
                 put(p,vary+44,0x30);
             }
+        } else if (im->iterator) {
+            put(p,vary+12,1);
+            put(p,vary+20,0x0e40000f);
+            put(p,vary+28,0x10);
         }
     } else {
         put(p,vary,uv ? 0x3f : (1u << im->position)-1);

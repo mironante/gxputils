@@ -21,13 +21,42 @@ def probe(frame, x, y, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Vita3K storage/ux0/data/gxputils")
+    parser.add_argument("--profiles", action="store_true", help="verify timing and sizes for the latest capture")
     args = parser.parse_args()
+    if args.profiles:
+        check_profiles(args.folder / "cube.txt")
     first = read_frame(args.folder, "cg-start")
     last = read_frame(args.folder, "cg-end")
     for variant in ("glsl", "runtime", "live-glsl"):
         compare(args.folder, variant, first, last)
     print("Packaged and runtime Cg and GLSL match at every pixel in both frames")
     check_motion(first, last)
+
+
+def check_profiles(path):
+    log = path.read_text(errors="replace")
+    _, marker, run = log.rpartition("GXP Cube CPU check")
+    if not marker or "Cube complete" not in run:
+        raise ValueError("Latest capture did not finish")
+    records = {}
+    for line in run.splitlines():
+        if not line.startswith("profile "):
+            continue
+        _, language, stage, *fields = line.split()
+        records[language, stage] = {k: int(v) for k, v in (item.split("=") for item in fields)}
+    for language in ("Cg", "GLSL"):
+        pair = records[language, "pair"]
+        elapsed = size = 0
+        for stage in ("vertex", "fragment"):
+            row = records[language, stage]
+            if (row["status"] or row["compile_us"] < 0 or row["gxp_bytes"] <= 0 or
+                    not 0 < row["source_bytes"] <= pair["source_capacity"]):
+                raise ValueError(f"Invalid {language} {stage} profile")
+            elapsed += row["compile_us"]
+            size += row["gxp_bytes"]
+        if elapsed != pair["compile_us"] or size > pair["gxp_capacity"]:
+            raise ValueError(f"Inconsistent {language} totals")
+        print(f"{language} pair compiled in {elapsed} us, {size} bytes of GXP")
 
 
 def compare(folder, variant, first, last):

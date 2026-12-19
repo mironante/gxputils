@@ -60,3 +60,35 @@ with tempfile.TemporaryDirectory() as tmp:
         if subprocess.check_output([embedded, vertex, "vertex", "glsl"]) != subprocess.check_output(
                 [embedded, source, "vertex"]):
             raise RuntimeError(f"Matrix output differs for {glsl}")
+
+    # Both frontends must agree on SA ranges, branch targets and texture instructions.
+    def fragment_pair(body):
+        cg = folder / "indexed.cg"
+        gl = folder / "indexed.frag"
+        cg.write_text("uniform sampler2D img:TEXUNIT0; uniform float4 colors[4];"
+                      "float4 main(float2 uv:TEXCOORD0):COLOR{" + body + "}")
+        gl.write_text("#version 450\nlayout(binding=0) uniform sampler2D img;"
+                      "layout(binding=17) uniform U{vec4 colors[4];};"
+                      "layout(location=2) in vec2 uv;layout(location=0) out vec4 col;"
+                      "void main(){" + body.replace("float2", "vec2").replace("tex2D", "texture")
+                      .replace("return ", "col=") + "}")
+        data = subprocess.check_output([embedded, cg, "fragment"])
+        assert data == subprocess.check_output([embedded, gl, "fragment", "glsl"])
+        image = folder / "indexed.gxp"
+        image.write_bytes(bytes.fromhex(data.decode()))
+        return tuple(subprocess.check_output([desktop, cmd, image], text=True)
+                     for cmd in ("disasm", "bindings"))
+
+    code, bindings = fragment_pair(
+        "const float k=2.75;int i=int(uv.x*4.0);"
+        "return tex2D(img,uv*k+float2(-.25,1e-1))*colors[i];")
+    assert "coord=r4.F32 sampler=sa16" in code and "SMP_SPEC" in code
+    assert code.count("VTST ") == 3 and "partial 0, unknown 0" in code
+    for expected in ("sa0..sa15", "word=3 -> sa19", "0x40300000 -> sa20",
+                     "0x40800000 -> sa21", "0xbe800000 -> sa22", "0x3dcccccd -> sa23", "TEXCOORD0 -> pa0..pa1"):
+        assert expected in bindings, bindings
+    code, bindings = fragment_pair("return tex2D(img,uv)*colors[3][int(uv.y*4.0)];")
+    assert "SMP " not in code and code.count("VTST ") == 3
+    assert "TEXCOORD0 -> pa4" in bindings
+    code, bindings = fragment_pair("return tex2D(img,uv)+tex2D(img,uv*0.5+5e-1);")
+    assert code.count("SMP 2D.sample") == 2 and bindings.count("0x3f000000") == 1
