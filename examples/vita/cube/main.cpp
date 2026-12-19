@@ -33,6 +33,7 @@ constexpr auto appName = "GXP PRISM";
 constexpr auto capturePath = "ux0:data/gxputils/prism-%s-%s.rgba";
 #else
 using namespace cube;
+constexpr unsigned uniformWords=4;
 constexpr auto logPath = "ux0:data/gxputils/cube.txt";
 constexpr auto appName = "GXP CUBE";
 constexpr auto capturePath = "ux0:data/gxputils/cube-%s-%s.rgba";
@@ -230,7 +231,7 @@ struct Programs {
             !fragment.find("tint", GXP_CATEGORY_UNIFORM, tint) ||
             !fragment.find("surface", GXP_CATEGORY_SAMPLER, sampler)) return false;
         if (position.components != 4 || uv.components < 2 || mvp.array_size != 4 ||
-            mvp.components != 4 || tint.components != 4 || sampler.resource_index >= 16 ||
+            mvp.components != 4 || tint.components != 4 || tint.array_size != uniformWords/4 || sampler.resource_index >= 16 ||
             position.resource_index > 124 || uv.resource_index > 126)
             return check(-1, "Unexpected shader interface");
         return true;
@@ -372,7 +373,7 @@ struct Renderer {
         TRY(sceGxmReserveVertexDefaultUniformBuffer(context, &data));
         TRY(sceGxmSetUniformDataF(data, transform, 0, 16, matrix));
         TRY(sceGxmReserveFragmentDefaultUniformBuffer(context, &data));
-        TRY(sceGxmSetUniformDataF(data, color, 0, 4, rgba));
+        TRY(sceGxmSetUniformDataF(data, color, 0, uniformWords, rgba));
         auto* mesh = static_cast<Mesh*>(geometry.base);
         TRY(sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                        mesh->indices + 6*index, count));
@@ -420,7 +421,7 @@ struct Renderer {
         checkpoint("Submitting first scene");
         unsigned back = 1;
         // A held menu choice must not also toggle a scene effect.
-        unsigned previous = SCE_CTRL_CROSS | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE;
+        unsigned previous = SCE_CTRL_CIRCLE | SCE_CTRL_CROSS | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE;
         bool paused = false;
         float angle = .69f;
         for (unsigned frame = 0; ; ++frame) {
@@ -430,13 +431,29 @@ struct Renderer {
                 if (pad.buttons & SCE_CTRL_START) return true;
                 if (pad.buttons & ~previous & SCE_CTRL_CROSS) paused = !paused;
 #ifdef GXP_PRISM
-                if (pad.buttons & ~previous & SCE_CTRL_SQUARE) effects.spectrum = !effects.spectrum;
-                if (pad.buttons & ~previous & SCE_CTRL_TRIANGLE) effects.shadow = !effects.shadow;
+                if (pad.buttons & ~previous & SCE_CTRL_SQUARE) effects.view = (effects.view+1)%6;
+                if (pad.buttons & ~previous & SCE_CTRL_TRIANGLE) effects.metal = !effects.metal;
+                if (pad.buttons & ~previous & SCE_CTRL_CIRCLE) effects.relief = effects.relief>0 ? 0 : 1;
+                if (pad.buttons & SCE_CTRL_UP) effects.roughness = std::min(1.f,effects.roughness+.01f);
+                if (pad.buttons & SCE_CTRL_DOWN) effects.roughness = std::max(0.f,effects.roughness-.01f);
+                if (pad.buttons & SCE_CTRL_LTRIGGER) effects.relief = std::max(0.f,effects.relief-.02f);
+                if (pad.buttons & SCE_CTRL_RTRIGGER) effects.relief = std::min(1.f,effects.relief+.02f);
                 if (pad.buttons & SCE_CTRL_LEFT) angle -= .045f;
                 if (pad.buttons & SCE_CTRL_RIGHT) angle += .045f;
 #endif
                 previous = pad.buttons;
             }
+#if defined(GXP_PRISM) && defined(GXP_CUBE_CAPTURE)
+            static constexpr const char* views[] = {
+                "start", "height", "normal", "metallic", "roughness", "specular",
+                "smooth", "rough", "steel", "end"
+            };
+            effects.view = frame <= 5 ? frame : 0;
+            effects.relief = frame == 6 ? 0.f : 1.f;
+            effects.roughness = frame == 7 ? .8f : 0.f;
+            effects.metal = frame == 8;
+            angle = .69f + (frame == 9 ? .012f * 89 : 0.f);
+#endif
             auto& buffer = buffers[back];
             TRY(sceGxmBeginScene(context, 0, target, nullptr, nullptr, buffer.sync,
                                  &buffer.color, nullptr));
@@ -447,13 +464,20 @@ struct Renderer {
             TRY(sceGxmDisplayQueueAddEntry(buffers[1-back].sync, buffer.sync, &buffer.pixels.base));
             if (!frame) checkpoint("First scene queued");
 #ifdef GXP_CUBE_CAPTURE
-            if (!frame || frame == 89) {
+#ifdef GXP_PRISM
+            const char* snapshot = views[frame];
+            constexpr unsigned last = 9;
+#else
+            const char* snapshot = frame == 0 ? "start" : frame == 89 ? "end" : nullptr;
+            constexpr unsigned last = 89;
+#endif
+            if (snapshot) {
                 sceGxmDisplayQueueFinish();
                 sceGxmFinish(context);
                 char path[80];
                 std::snprintf(path, sizeof path, capturePath,
                               &shaders == &cgPair ? "cg" : &shaders == &runtimePair ? "runtime" :
-                              &shaders == &liveGlslPair ? "live-glsl" : "glsl", frame ? "end" : "start");
+                              &shaders == &liveGlslPair ? "live-glsl" : "glsl", snapshot);
                 const int fd = sceIoOpen(path, SCE_O_CREAT | SCE_O_TRUNC | SCE_O_WRONLY, 0666);
                 TRY(fd);
                 Pixel row[width];
@@ -467,7 +491,7 @@ struct Renderer {
                     }
                 }
                 sceIoClose(fd);
-                if (frame) return true;
+                if (frame == last) return true;
             }
 #endif
             back = 1-back;

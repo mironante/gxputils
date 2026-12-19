@@ -686,9 +686,10 @@ static int atom(Compiler *c, Value *v) {
         }
         unsigned one = value == 1;
         Reg d = alloc_word(c);
-        /* VMUL with a constant swizzle and c1.y (one). */
+        /* Replicate the literal across XY. A scalarized VMUL may read X
+         * even when the destination mask selects only Y. */
         instruction(c,UINT64_C(0x0883100090000001) | (UINT64_C(1) << (39+(d.word & 1))) |
-                    ((uint64_t)(4+one) << (15+3*(d.word & 1))) | (d.word/2 << 22));
+                    ((uint64_t)(4+one) * 9 << 15) | (d.word/2 << 22));
         v->lane[0] = d;
         v->width = 1;
     } else {

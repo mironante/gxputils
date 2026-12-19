@@ -106,6 +106,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     prism = root / "examples/vita/prism"
     assert parity(prism / "prism_f.cg","fragment") == parity(prism / "prism.frag","fragment")
+    # A scalarized Y write must still see one when reading the X selector.
+    listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
+    assert ".y, #0.11xx, c1.yyyy" in listing
+    assert ".y, #0.x1xx, c1.yyyy" not in listing
     extended = root / "tests/extended"
     m = parity(extended / "matrix_v.cg", "vertex")
     assert m == parity(extended / "matrix.vert", "vertex")

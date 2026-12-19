@@ -3,239 +3,260 @@
 #include <cmath>
 #include <cstdint>
 
+// Orthographic studio. X points right, Y down, Z toward the viewer.
+// Bake the static optical paths once. GXM evaluates the moving GGX key
+// light and filters the reflected and transmitted probes per fragment.
 namespace prism {
 using Pixel = std::uint32_t;
-constexpr unsigned width=960, height=544, pitch=1024, atlasHeight=672;
-constexpr float pi=3.14159265f;
-enum Tile { Sky, Facet, Halo, Beam, Star, Solid, Glass, Reflection, Count };
+constexpr unsigned width=960, height=544, pitch=1024, atlasHeight=2048;
+constexpr float radius=174, centerY=216, slope=.28f, floorY=180.7f;
+constexpr unsigned uniformWords=32;
 struct Vertex { float position[4], uv[2]; };
-struct Mesh { Vertex vertices[4*Count]; std::uint16_t indices[6*Count]; };
+struct Mesh { Vertex vertices[4]; std::uint16_t indices[6]; };
 
 inline void buildMesh(Mesh& m) {
-    constexpr unsigned order[] = {0,1,2,0,2,3};
-    for (unsigned q=0; q<Count; ++q) {
-        for (int i=0; i<6; ++i) m.indices[6*q+i]=4*q+order[i];
-        for (int i=0; i<4; ++i) {
-            float x=i==1||i==2, y=i>=2;
-            float u=q ? (q-1)*128+.5f+127*x : width*x;
-            float v=q ? height+.5f+127*y : height*y;
-            m.vertices[4*q+i]={{x,y,0,1},{u/pitch,v/atlasHeight}};
-        }
-    }
-}
-
-inline Pixel rgba(float r,float g,float b,float a=255) {
-    auto byte=[](float x){ return unsigned(std::clamp(x,0.f,255.f)); };
-    return byte(r)|(byte(g)<<8)|(byte(b)<<16)|(byte(a)<<24);
-}
-
-inline float sq(float x) { return x*x; }
-inline float ridges(float x) {
-    return .56f*std::sin(.021f*x)+.24f*std::sin(.079f*x)+.13f*std::sin(.174f*x)+.07f*std::sin(.47f*x);
-}
-
-// Generate one still environment and six small material tiles at startup.
-inline void paint(Pixel* pixels) {
-    unsigned seed=0x87162;
-    auto noise=[&](){seed=1664525u*seed+1013904223u;return (seed>>8)/16777216.f;};
-    for (unsigned y=0; y<height; ++y) {
-        float ripple=std::sin(y*2.3f)*7+std::sin(y*.57f)*13;
-        for (unsigned x=0; x<width; ++x) {
-            float dx=float(x)-480, dy=float(y)-228;
-            float distance=std::sqrt(dx*dx+dy*dy);
-            float t=y/360.f, haze=1/(1+sq((float(y)-309)/55));
-            float glow=1/(1+sq(distance/185));
-            float pink=1/(1+sq((dx-260)/260));
-            float dust=noise()*3;
-            float r=4+19*t+pink*haze*87+glow*12+dust;
-            float g=7+22*t+(1-pink)*haze*52+glow*44+dust;
-            float b=23+43*t+haze*60+glow*77+dust;
-            if (noise()>.9982f && y<280) {
-                float star=noise()*158;
-                r+=star; g+=star; b+=star;
-            }
-            // A thin astronomical dial frames the crystal.
-            float rim=std::abs(distance-186);
-            float line=115/(1+sq(rim*1.7f))+24/(1+sq(rim*.12f));
-            if (std::abs(distance-198)<.65f) line+=38;
-            if (distance>192 && distance<197 && std::cos(120*std::atan2(dy,dx))>.89f) line+=75;
-            r+=line*.52f; g+=line*.85f; b+=line;
-            if (y<355) {
-                for (int i=0; i<3; ++i) {
-                    float ridge=302+24*i-std::abs(dx)*.18f+36*ridges(x+138.f*i);
-                    if (y>ridge) {
-                        float fog=(y-ridge)*.12f;
-                        r=31-11*i+fog+pink*12; g=48-17*i+fog; b=92-29*i+fog;
-                    }
-                }
-            } else {
-                float z=(y-355)/189.f;
-                float reflection=1/(1+sq((dx+ripple*(1+3*z))/(70+145*z)));
-                float wave=.55f+.45f*noise()+.15f*std::sin(ripple+.047f*dx);
-                float level=(1-z)*wave;
-                float streak=reflection*level;
-                r=5+level*18+streak*(21+pink*93);
-                g=7+level*22+streak*(82-55*pink);
-                b=22+level*42+streak*109;
-                if (y==355) {r+=60; g+=80; b+=90;}
-            }
-            float fade=1-.48f*sq(dx/480)-.2f*sq(dy/310);
-            pixels[y*pitch+x]=rgba(r*fade,g*fade,b*fade);
-        }
-    }
-    for (int y=0;y<128;++y) for (int x=0;x<128;++x) {
-        float u=x/127.f,v=y/127.f, a=2*u-1,b=2*v-1,d=a*a+b*b;
-        auto tile=[&](int id,Pixel p){pixels[(height+y)*pitch+(id-1)*128+x]=p;};
-        float edge=std::min({1-u,v,std::abs(u-v)});
-        float bevel=edge<.012f ? 88 : 0;
-        float ray=1/(1+sq((u-.72f*v-.42f)*17));
-        float shade=70+105*u+40*v+bevel+ray*50;
-        tile(Facet,rgba(shade*.95f,shade,shade+24));
-        tile(Glass,rgba(68+152*u+bevel,100+113*v+bevel+55*ray,220+bevel,210));
-        tile(Halo,rgba(255,255,255,255*sq(std::max(0.f,1-d))));
-        tile(Beam,rgba(255,255,255,255*std::max(0.f,1-std::abs(b))*(1-.38f*u)));
-        float spike=std::max(0.f,1-std::min(std::abs(a),std::abs(b))*26);
-        tile(Star,rgba(255,255,255,255*std::max(0.f,1-d)*(spike+1/(1+110*d))));
-        float water=.54f+.26f*std::sin(94*v)+.18f*std::cos(160*v+u);
-        tile(Reflection,rgba(185,208,255,255*water));
-        tile(Solid,0xffffffffu);
-    }
+    m={{{{0,0,0,1},{0,0}},{{1,0,0,1},{1,0}},{{1,1,0,1},{1,1}},{{0,1,0,1},{0,1}}},
+       {0,1,2,0,2,3}};
 }
 
 struct V {
-    float x,y,z=0;
-    V operator+(V p) const {return {x+p.x,y+p.y,z+p.z};}
-    V operator-(V p) const {return {x-p.x,y-p.y,z-p.z};}
+    float x,y,z;
+    V operator+(V b) const {return {x+b.x,y+b.y,z+b.z};}
+    V operator-(V b) const {return {x-b.x,y-b.y,z-b.z};}
     V operator*(float s) const {return {x*s,y*s,z*s};}
 };
-inline V cross(V a,V b) {return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
 inline float dot(V a,V b) {return a.x*b.x+a.y*b.y+a.z*b.z;}
 inline V unit(V a) {return a*(1/std::sqrt(std::max(1e-12f,dot(a,a))));}
-inline V hue(float t) {
-    return {.53f+.47f*std::cos(t),.56f+.44f*std::cos(t-2.0944f),.64f+.36f*std::cos(t+2.0944f)};
+inline float sq(float x) {return x*x;}
+inline float sat(float x) {return std::clamp(x,0.f,1.f);}
+inline float frac(float x) {return x-std::floor(x);}
+inline float bell(float x) {return 1/(1+x*x);}
+inline Pixel rgba(V c,float a=1) {
+    auto byte=[](float v){return unsigned(255*sat(v)+.5f);};
+    return byte(c.x)|(byte(c.y)<<8)|(byte(c.z)<<16)|(byte(a)<<24);
+}
+inline V displayColor(V c) {return {c.x/(c.x+.35f),c.y/(c.y+.35f),c.z/(c.z+.35f)};}
+inline Pixel encode(V c,float scale) {
+    return rgba({std::sqrt(c.x/scale),std::sqrt(c.y/scale),std::sqrt(c.z/scale)});
+}
+
+constexpr V cool{.24f,.72f,1}, warm{1,.46f,.18f}, white{1,1,1};
+inline V panels(float x,float y) {
+    float v=bell((y+60)/185);
+    V light=cool*(v*bell((x+344)/98)*.31f)+warm*(v*bell((x-353)/127)*.285f);
+    light=light+V{.054f,.076f,.1f}*(.26f+v*bell(x/255));
+    float ribs=frac((x+14)/30);
+    if (ribs<.11f) light=light*.56f;
+    if (ribs>.965f) light=light*1.19f;
+    for (float strip : {-404.f,-363.f,301.f,422.f}) {
+        float dx=std::abs(x-strip);
+        light=light+(strip<0?cool:warm)*(v*(.42f*bell(dx/18)+3.2f*bell(dx/3)));
+    }
+    return light;
+}
+
+inline V ground(float x,float z) {
+    float u=(x+56)/112, v=(z+25)/112;
+    int tile=int(std::floor(u))+int(std::floor(v));
+    float grout=std::min(std::abs(frac(u)-.5f),std::abs(frac(v)-.5f));
+    float edge=std::max(std::abs(frac(u)-.5f),std::abs(frac(v)-.5f));
+    float seam=edge>.493f?.48f:edge>.483f?1.25f:1;
+    float level=((tile&1)?.105f:.038f)*seam;
+    V c=V{.76f,.86f,1}*(level*(.42f+bell(z/440))*(.68f+.32f*bell(x/370)));
+    float light=.04f+.075f*bell((z+320)/550);
+    c=c+cool*(light*bell((x+372)/72))+warm*(light*bell((x-357)/86));
+    c=c+white*(.01f*bell(grout*5));
+    // Contact shadows. Keep refracted light visible below the glass.
+    for (float cx : {-316.f,0.f,316.f}) {
+        float size=cx==0?radius:98;
+        float d=sq((x-cx)/size)+sq((z+size*slope)/(size*1.25f));
+        c=c*(1-.96f*bell(2.7f*d));
+        if (!cx) c=c+V{.32f,.83f,1}*(.19f*bell((d-.61f)*9)*bell((x+63)/54));
+    }
+    return c;
+}
+
+// Intersect the ray with the tilted tiled floor or a studio wall. Broad
+// softboxes outside the camera frustum are visible in the glass and metals.
+inline V studio(V o,V d) {
+    float t=1e6f;
+    int plane=0;
+    auto hit=[&](float dist,float dir,int id) {
+        if (dir>1e-5f && dist<t*dir) { t=dist/dir; plane=id; }
+    };
+    hit(floorY-o.y+slope*o.z,d.y-slope*d.z,1);
+    hit(820+o.z,-d.z,2);
+    hit(870-o.z,d.z,3);
+    hit(490+o.y,-d.y,4);
+    hit(685-o.x,d.x,5);
+    hit(685+o.x,-d.x,6);
+    V p=o+d*t;
+    if (plane==1) return ground(p.x,p.z);
+    if (plane==2) return panels(p.x,p.y);
+    if (plane==4) {
+        float soft=sat((410-std::abs(p.x))/14)*sat((155-std::abs(p.z-180))/14);
+        return V{.053f,.072f,.13f}+V{.77f,.9f,1}*(4.7f*soft);
+    }
+    if (plane==3) {
+        float strip=sat((52-std::abs(p.y+245))/15)*sat((430-std::abs(p.x))/25);
+        return V{.015f,.025f,.05f}+white*(2.9f*strip);
+    }
+    float box=sat((195-std::abs(p.z-306))/22)*sat((240-std::abs(p.y+147))/19);
+    float bar=sat((37-std::abs(p.z+292))/14);
+    return (plane==5?warm:cool)*(.057f+2.85f*box+1.95f*bar)+white*(1.6f*box);
+}
+
+inline V transmission(V n) {
+    // Snell refraction at the front surface, exact chord length and a
+    // second refraction at the exit. The exit cosine in air equals n.z.
+    constexpr float ior=1.52f, eta=1/ior;
+    float ct=std::sqrt(1-eta*eta*(1-n.z*n.z));
+    V inside=V{0,0,-eta}+n*(eta*n.z-ct);
+    V exit=n+inside*(2*ct);
+    V ray=inside*ior+exit*(n.z-ior*ct);
+    V c=studio(exit*radius,ray);
+    // Beer-Lambert extinction per unit radius, stronger in red.
+    return {c.x*std::exp(-.42f*ct),c.y*std::exp(-.085f*ct),c.z*std::exp(-.048f*ct)};
+}
+
+inline V normal(float x,float y) {
+    float q=x*x+y*y;
+    if (q>1) return unit({x,y,.001f});
+    return {x,y,std::sqrt(1-q)};
+}
+inline Pixel packNormal(V n,float coverage=1) {
+    return rgba({.5f+.5f*n.x,.5f+.5f*n.y,n.z},coverage);
+}
+
+// Height is sampled in the sphere's projected coordinates. Neighboring
+// texels drive the tangent-plane gradient used for the bump normal.
+inline void material(Pixel* atlas,int offset,int size,bool glass) {
+    auto at=[&](int x,int y)->Pixel& {return atlas[(1024+y)*pitch+(glass?768:0)+x];};
+    for (int y=0;y<size;++y) for (int x=0;x<size;++x) {
+        float u=2.f*x/(size-1)-1,v=2.f*y/(size-1)-1;
+        float r=std::sqrt(u*u+v*v);
+        float grain=std::sin(420*r+2*std::sin(28*u)+.9f*std::cos(y*4.f));
+        if (glass) {
+            float ripple=std::sin(13*u+7*v)*std::sin(12*v-7*u);
+            at(x,y)=rgba({0,.14f+.038f*ripple,.53f+.035f*ripple},.5f+.16f*ripple);
+        } else {
+            float ring=bell((r-.685f)*82)+bell((r-.73f)*95);
+            float engraving=ring+.37f*bell((r-.47f)*86);
+            float brush=.5f+.5f*grain;
+            float ribs=std::sin(38*u+13*std::sin(3*v));
+            float etched=sat((r-.71f)*12)*(.5f+.5f*ribs);
+            float h=.54f-.30f*engraving+.06f*etched+.009f*grain;
+            at(x,y)=rgba({.99f-.68f*engraving,.19f+.12f*brush+.26f*etched+.23f*engraving,
+                          .74f-.36f*engraving+.05f*grain},h);
+        }
+    }
+    auto h=[&](int x,int y) {
+        return (at(std::clamp(x,0,size-1),std::clamp(y,0,size-1))>>24)/255.f;
+    };
+    for (int y=0;y<size;++y) for (int x=0;x<size;++x) {
+        V n=normal(2.f*x/(size-1)-1,2.f*y/(size-1)-1);
+        V g={h(x+1,y)-h(x-1,y),h(x,y+1)-h(x,y-1),0};
+        V perturbed=n-(g-n*dot(n,g))*(glass?.48f:1.12f);
+        perturbed.z=std::max(.001f,perturbed.z);
+        atlas[(640+y)*pitch+offset+x]=packNormal(unit(perturbed));
+    }
+}
+
+inline void paint(Pixel* atlas) {
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        V c=studio({x-480.f,y-centerY,1200},{0,0,-1});
+        float vignette=1-.33f*sq((x-480.f)/480)-.23f*sq((y-centerY)/330);
+        atlas[y*pitch+x]=rgba(displayColor(c*vignette));
+    }
+    material(atlas,384,384,false);
+    material(atlas,768,256,true);
+    for (int y=0;y<384;++y) for (int x=0;x<384;++x) {
+        float u=2.f*x/383-1,v=2.f*y/383-1;
+        V n=normal(u,v);
+        atlas[(640+y)*pitch+x]=packNormal(n,sat(.5f+(1-u*u-v*v)*80));
+        atlas[(1024+y)*pitch+384+x]=encode(transmission(n),3);
+        atlas[(1408+y)*pitch+x]=encode(studio(n*radius,n*(2*n.z)-V{0,0,1}),5);
+    }
+    // Separable running box filter for the second reflection level.
+    // The temporary line keeps the vertical pass safe in place.
+    for (int pass=0;pass<2;++pass) for (int row=0;row<384;++row) {
+        Pixel line[384];
+        auto sample=[&](int i) {
+            i=std::clamp(i,0,383);
+            return pass ? atlas[(1408+i)*pitch+384+row] : atlas[(1408+row)*pitch+i];
+        };
+        int r=0,g=0,b=0;
+        auto add=[&](Pixel c,int s){r+=int(c&255)*s;g+=int((c>>8)&255)*s;b+=int((c>>16)&255)*s;};
+        for (int i=-24;i<=24;++i) add(sample(i),1);
+        for (int i=0;i<384;++i) {
+            line[i]=0xff000000u|unsigned(r/49)|unsigned(g/49)<<8|unsigned(b/49)<<16;
+            add(sample(i-24),-1);
+            add(sample(i+25),1);
+        }
+        for (int i=0;i<384;++i)
+            atlas[pass?(1408+i)*pitch+384+row:(1408+row)*pitch+384+i]=line[i];
+    }
+    for (int y=0;y<128;++y) for (int x=0;x<128;++x) {
+        float dx=2.f*x/127-1,dy=2.f*y/127-1,d=dx*dx+dy*dy;
+        atlas[(1408+y)*pitch+768+x]=rgba(white,sq(sat(1-d)));
+        atlas[(1408+y)*pitch+896+x]=rgba(white,sat(1-d)*(.22f+.78f*bell((d-.44f)*19)));
+    }
 }
 
 struct Effects {
-    bool spectrum=true, shadow=true;
+    float relief=1, roughness=0;
+    int view=0;
+    bool metal=false;
     template<class Submit> bool draw(float time,Submit submit) const {
+        float params[uniformWords]{};
+        auto set=[&](int i,V v,float w){
+            params[4*i]=v.x;params[4*i+1]=v.y;params[4*i+2]=v.z;params[4*i+3]=w;
+        };
+        auto region=[&](int i,float x,float y,float w,float h){
+            set(i,{(x+.5f)/pitch,(y+.5f)/atlasHeight,(w-1)/pitch},(h-1)/atlasHeight);
+        };
         bool ok=true;
-        // The shader maps the unit tile onto a screen parallelogram. Its
-        // first triangle also spans any three projected facet vertices.
-        auto tile=[&](Tile id,V p,V u,V v,V color,float alpha=1,float shine=0,bool tri=false) {
-            if (!ok) return;
-            float m[]={u.x/480,v.x/480,0,p.x/480-1,
-                       -u.y/272,-v.y/272,0,1-p.y/272, 0,0,0,0, 0,0,0,1};
-            unsigned style=unsigned(std::clamp(alpha,0.f,1.f)*255+.5f) |
-                           (unsigned(std::clamp(shine,0.f,1.f)*255+.5f)<<8);
-            float tint[]={color.x,color.y,color.z,float(style)};
-            ok=submit(unsigned(id),m,tint,tri?3:6);
+        auto quad=[&](float x,float y,float w,float h) {
+            float m[]={w/480,0,0,(x-w*.5f)/480-1,
+                       0,-h/272,0,1-(y-h*.5f)/272, 0,0,0,0, 0,0,0,1};
+            if (ok) ok=submit(0,m,params,6);
         };
-        auto sprite=[&](Tile id,V p,float x,float y,V color,float alpha,float shine=0) {
-            tile(id,p-V{x,y},{2*x,0},{0,2*y},color,alpha,shine);
+        set(0,white,-1);
+        set(6,white,1);
+        region(3,0,0,width,height);
+        quad(480,272,width,height);
+        V light=unit({1.25f*std::sin(time*2-2.35f),-.77f+.31f*std::cos(time*3),.62f});
+        V half=unit(light+V{0,0,1});
+        auto sphere=[&](int object,bool mirror) {
+            bool glass=object==0 && !metal;
+            float x=480+316*object, r=object==0?radius:98;
+            float y=centerY+floorY-r*1.03846f;
+            if (mirror) y+=2*r/1.03846f;
+            V base=glass?V{.89f,1,1}:object<0?V{.95f,.39f,.16f}:V{.66f,.78f,.93f};
+            set(0,base,glass?1:0);
+            set(1,light,1.45f);
+            set(2,half,std::pow(1-half.z,5.f));
+            region(3,glass?768:384,640,glass?256:384,glass?256:384);
+            region(4,glass?768:0,1024,glass?256:384,glass?256:384);
+            set(5,{relief,mirror?.62f:roughness,float(view)},mirror?.21f:1);
+            set(6,{1,.94f,.84f},1);
+            region(7,0,640,384,384);
+            quad(x,y,2*r,mirror?-2*r:2*r);
         };
-        auto beam=[&](V p,V q,float radius,V color,float alpha,float shine=0) {
-            V axis=q-p;
-            V side=unit({-axis.y,axis.x})*radius;
-            tile(Beam,p-side,axis,side*2,color,alpha,shine);
-        };
-        const V white{1,1,1};
-        tile(Sky,{0,0},{960,0},{0,544},white);
-        float t=time, lift=std::sin(3*t);
-        V center{480,222+12*lift};
-        V lamp{.67f*std::cos(t),-.65f,.35f+.24f*std::sin(t)};
-        lamp=unit(lamp);
-        sprite(Halo,center,222,220,{.06f,.6f,1},.22f);
-        if (spectrum) {
-            V origin=center+V{34,0};
-            for (int i=0; i<7; ++i) {
-                V color=hue(4.8f-.76f*i+.14f*std::sin(2*t));
-                V end{990,76.f+35*i+24*std::sin(2*t+.25f*i)};
-                beam(origin,end,31,color,.28f);
-                beam(origin,end,13,color,.94f,.08f);
-                beam(origin,end,2,color,1,.35f);
-                sprite(Halo,{543.f+30*i,430.f+9*std::sin(t+i)},125,32,color,.28f);
+        if (!view) {
+            for (int i=-1;i<=1;++i) {
+                region(3,768,1408,128,128);
+                set(6,{0,.008f,.025f},i==0 && !metal?.44f:.76f);
+                quad(480+316*i-91*light.x,387,i?310:445,i?66:90);
             }
-        }
-        V source{-10,280+55*std::sin(t)};
-        beam(source,center,29,{.23f,.8f,1},.28f);
-        beam(source,center,8,{.33f,.9f,1},.8f);
-        beam(source,center,2,white,1);
-        if (shadow) {
-            V foot{480-117*lamp.x,429+6*lift};
-            sprite(Halo,foot,210-12*lift,43,{.004f,.009f,.03f},.98f);
-            sprite(Halo,foot,143,22,{0,0,.02f},.96f);
-        }
-        float yaw=t*1.5f, roll=.22f*std::sin(t*2), pitchAngle=.19f+.26f*std::sin(t);
-        auto rotate=[&](V v) {
-            float x=v.x*std::cos(yaw)+v.z*std::sin(yaw);
-            float z=v.z*std::cos(yaw)-v.x*std::sin(yaw);
-            float y=v.y*std::cos(pitchAngle)-z*std::sin(pitchAngle);
-            return V{x*std::cos(roll)-y*std::sin(roll),x*std::sin(roll)+y*std::cos(roll),
-                     z*std::cos(pitchAngle)+v.y*std::sin(pitchAngle)};
-        };
-        auto project=[&](V p) {float s=850/(850-p.z); return center+V{p.x*s,p.y*s};};
-        auto ring=[&](int i,int side) {
-            float a=pi*i/3;
-            return rotate({102*std::cos(a),side*80.f,102*std::sin(a)});
-        };
-        // Convex hexagonal prism with triangular crown and pavilion cuts.
-        // Back-face rejection leaves a single front surface at each pixel.
-        // Project light-facing faces along the light direction onto the
-        // water plane. The projection compresses depth toward the horizon.
-        auto ground=[&](V v) {
-            V hit=v+lamp*((193-12*lift-v.y)/lamp.y);
-            return V{480+hit.x,425+.22f*hit.z};
-        };
-        auto mirror=[&](V v) {
-            V p=project(v);
-            return V{p.x+4*std::sin(t*5+p.y),413+.32f*(390-p.y)};
-        };
-        auto facet=[&](V a,V b,V c,int index,bool water) {
-            V n=unit(cross(b-a,c-a));
-            if (dot(n,a)<0) n=n*(-1);
-            if (water && shadow && dot(n,lamp)>0) {
-                V p=ground(a),q=ground(b),r=ground(c);
-                tile(Solid,p,q-p,r-q,{.004f,.009f,.035f},.58f,0,true);
+            if (!metal) {
+                region(3,896,1408,128,128);
+                set(6,{.59f,.96f,1},.86f);
+                quad(480-120*light.x,410,175,45);
             }
-            if (dot(n,V{0,0,850}-a)<=0) return;
-            float facing=std::max(0.f,dot(n,lamp));
-            float spec=std::pow(std::max(0.f,dot(n,unit(lamp+V{0,0,1}))),18.f);
-            V color=hue(3.6f+1.55f*n.x+1.15f*n.y+index*.28f+t*.5f);
-            if (water) {
-                V p=mirror(a),q=mirror(b),r=mirror(c);
-                tile(Reflection,p,q-p,r-q,color,.36f,0,true);
-                return;
-            }
-            float edge=1-std::max(0.f,n.z);
-            V p=project(a),q=project(b),r=project(c);
-            tile(index%3?Facet:Glass,p,q-p,r-q,color*(.68f+.68f*facing)+V{0,.035f,.1f},
-                 .95f,.08f+.77f*spec+.23f*edge,true);
-            beam(p,q,1.65f,{.69f,.96f,1},.62f);
-            beam(q,r,1.35f,white,.68f);
-            if (spec>.24f) sprite(Star,q,27,27,white,spec);
-        };
-        V top=rotate({0,-163,0}), bottom=rotate({0,168,0});
-        for (bool water : {true,false}) for (int i=0;i<6;++i) {
-            V a=ring(i,-1),b=ring(i+1,-1),c=ring(i,1),d=ring(i+1,1);
-            facet(top,a,b,1,water);
-            facet(a,b,c,2,water);
-            facet(c,b,d,3,water);
-            facet(bottom,d,c,4,water);
+            for (int i=-1;i<=1;++i) sphere(i,true);
         }
-        if (spectrum) {
-            V entry=center+V{-94,7};
-            beam(entry,center+V{85,-6},15,{.9f,.63f,1},.42f);
-            beam(entry,center+V{85,-6},2,white,.82f);
-            sprite(Star,entry,38,38,white,.9f);
-            sprite(Halo,center+V{90,-7},50,48,{.97f,.74f,1},.4f);
-        }
-        sprite(Star,project(top),30,30,white,.95f);
-        for (int i=0;i<22;++i) {
-            float a=i*2.4f+t*(i%2?.5f:1.f);
-            float x=std::cos(a)*(234+13*(i%7)), y=std::sin(a)*72+.25f*x;
-            float r=2.4f+2.2f*std::sin(i+t*4);
-            sprite(i%3?Halo:Star,center+V{x,y},r*2,r*2,hue(a+t),.8f,.28f);
-        }
+        for (int i=-1;i<=1;++i) sphere(i,false);
         return ok;
     }
 };

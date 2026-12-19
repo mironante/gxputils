@@ -102,7 +102,7 @@ These priorities describe the order of work. Each milestone below retains its ow
 
 ## Vita integration
 
-- [x] Build [GXP Prism](examples/vita/prism/) and verify both frames across packaged and runtime Cg and GLSL paths in Vita3K OpenGL.
+- [x] Build [GXP Prism](examples/vita/prism/) with GGX glass and metal materials, bump mapping and map inspection. Verify ten views across packaged and runtime Cg and GLSL paths in Vita3K OpenGL.
 - [ ] Check Prism controls, frame rate and rendering on a physical Vita.
 
 - [x] Cross-build the [C++ inspector](examples/vita/inspect/) as a VPK using the same C API as the desktop CLI.

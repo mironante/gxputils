@@ -41,7 +41,7 @@ Scalar `int` and `uint` locals support decimal and hexadecimal literals, `u` suf
 
 The [integer emitter](../src/compiler/integer.h) uses pairs of I32MAD2 instructions for addition, subtraction and multiplication, retaining the low 32 bits. Division and remainder run a 32-step restoring division loop using integer shifts, a borrow test and subtraction. Only the fixed iteration counter uses F32. Signed division truncates toward zero. The remainder has the dividend's sign. Casts between float and integer split or combine two 16-bit halves using VPCK. Use finite, in-range inputs for float-to-integer casts. Conversion to F32 can round large integers. Integer vectors, integer shader interfaces and general bitfield intrinsics remain unsupported.
 
-The [indexed fragment pair](../tests/extended/) checks the high bit of a wrapping 32-bit product along with signed arithmetic, array stores, loop updates and dependent sampling. The [Prism example](../examples/vita/prism/) unpacks opacity and highlights in its fragment shader.
+The [indexed fragment pair](../tests/extended/) checks the high bit of a wrapping 32-bit product along with signed arithmetic, array stores, loop updates and dependent sampling. The [Prism example](../examples/vita/prism/) uses an eight-element float4 uniform array and dependent texture reads for GGX shading. The embedded compiler replicates zero and one across both XY swizzle selectors for scalar VMUL writes so a Y-only destination also reads the correct constant in Vita3K OpenGL.
 
 ### Embedded GLSL
 

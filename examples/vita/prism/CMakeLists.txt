@@ -19,7 +19,7 @@ else()
 endif()
 vita_create_self(prism.self gxp_prism)
 # Use the common renderer's asset slots so both programs share its reflection checks.
-vita_create_vpk(gxp-prism.vpk ${prism_id} prism.self NAME "${prism_name}" VERSION "01.00"
+vita_create_vpk(gxp-prism.vpk ${prism_id} prism.self NAME "${prism_name}" VERSION "01.10"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/../cube/cube.vert" cube.vert
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/../cube/cube_v.cg" cube_v.cg
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/prism_f.cg" cube_f.cg
