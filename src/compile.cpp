@@ -58,9 +58,9 @@ bool compile_shader(std::string_view source, const char* input, GxpStage stage, 
     Compilation compilation;
     auto& result = compilation.result;
     int rc;
-    if (glsl || binary) {
+    if (binary) {
         bool fragment = stage == GXP_STAGE_FRAGMENT;
-        auto words = binary ? gxpu::read_module(source, fragment) : gxpu::glsl_module(source, fragment);
+        auto words = gxpu::read_module(source, fragment);
         VscSpirvRequest module{};
         module.words = words.data();
         module.word_count = words.size();
@@ -70,7 +70,7 @@ bool compile_shader(std::string_view source, const char* input, GxpStage stage, 
         module.fast_math = module.fast_int = 1;
         rc = vsc_compile_spirv(&module, &result);
     } else {
-        rc = vsc_compile(&request, &result);
+        rc = glsl ? vsc_compile_glsl(&request, &result) : vsc_compile(&request, &result);
     }
     for (size_t i = 0; i < result.diagnostic_count; ++i) {
         const auto& d = result.diagnostics[i];

@@ -7,7 +7,7 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 ## Remaining priorities
 
 1. **Release validation.** Check the native [desktop artifacts](README.md#desktop-packages) on clean systems before tagging a release. Track rendering comparisons separately from file and instruction comparisons.
-2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, extend desktop support for dynamic indexing and computed texture coordinates, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
+2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, extend raw SPIR-V lowering for indexing and computed texture coordinates, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
 3. **Evidence needed.** Track partial USSE encodings against independent traces or new fixtures. Extend hardware checks beyond the cube and measure runtime compilation costs. The old triangle renderer remains disabled pending investigation.
 
 These priorities describe the order of work. Each milestone below retains its own completion criteria.
@@ -92,7 +92,9 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Match both lighting vertex instruction streams for original and reconstructed Cg against psp2cgc and libshacccg. See [comparison results](docs/COMPILER.md#local-comparison-results).
 - [x] Check public cube, sprite and texture compositing shader round trips and match the SDK and runtime instruction streams.
 - [x] Compile and export all 20 public Cg fixtures with the bundled backend and psp2cgc. Test conditional transforms, nested branches and loop updates numerically on bundled IR.
-- [ ] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing in desktop open-shacccg.
+- [x] Support computed texture coordinates, multi-row matrix swizzles and dynamic indexing for desktop open-shacccg Cg and GLSL source through shared lowering.
+- [x] Add [indexed local writes and bounded scalar integer arithmetic](docs/COMPILER.md#matrix-selection-and-integer-arithmetic) to both source compilers and check the indexed cube in Vita3K.
+- [ ] Extend raw SPIR-V lowering for dynamic indexing and dependent texture reads. Investigate full-width integer operations.
 - [x] Compile a Vulkan GLSL 450 subset via glslang and accept validated SPIR-V 1.0 modules for vertex and fragment stages.
 - [ ] Reject unsupported constructs with precise diagnostics. Compile each supplied Cg fixture and compare reflected bindings and numerical output.
 

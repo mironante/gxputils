@@ -1,6 +1,6 @@
 /* Allocation-free Cg and GLSL subsets for embedded use. The parser resolves identifiers
  * before the emitter assigns PA, SA and internal registers. */
-#include <gxp.h>
+#include "compiler/shared.h"
 #include <string.h>
 #include <float.h>
 
@@ -171,7 +171,7 @@ typedef struct {
     uint64_t code[512];
     Parameter params[18];
     uint32_t literals[120];
-    unsigned literal_count, dependent;
+    unsigned literal_count, dependent, extended;
     unsigned count, num, fp, uniforms, temps, pa, v15, flags;
     unsigned position, uv, color, query, iterator, packed;
 } Image;
@@ -181,8 +181,8 @@ typedef struct {
  * at statement boundaries, except for locals in the current scope. */
 enum { TEMP = 0, OUTPUT = 1, PA = 2, SA = 3 };
 typedef struct { unsigned bank, word; } Reg;
-typedef struct { Reg lane[4]; unsigned width; } Value;
-typedef struct { Token name; Value value; int writable; unsigned elements; int index_only; } Symbol;
+typedef struct { Reg lane[4]; unsigned width; int integral; } Value;
+typedef struct { Token name; Value value; int writable; unsigned elements; } Symbol;
 typedef struct {
     Lexer *l;
     Image *image;
@@ -225,7 +225,7 @@ static Symbol *lookup(Compiler *c, Token name) {
 static int bind_value(Compiler *c, Token name, Value v, int writable) {
     NEED(c->symbols_used < 32 && !lookup(c,name) && !equal(c->sampler,name) &&
          !equal(c->result,name) && !equal(c->varying,name));
-    c->symbols[c->symbols_used++] = (Symbol){name,v,writable,0,0};
+    c->symbols[c->symbols_used++] = (Symbol){name,v,writable,0};
     return 1;
 }
 
@@ -250,16 +250,23 @@ static Reg arithmetic(Compiler *c, char op, Reg a, Reg b) {
     uint64_t swizzle = a.word & 1 ? UINT64_C(0x0004000000248000) : 0;
     instruction(c,UINT64_C(0x0880000000000000) | swizzle |
         ((uint64_t)(b.word & 1) << 44) | (UINT64_C(1) << (39+(d.word & 1))) |
-        ((uint64_t)(op == '-') << 37) | ((uint64_t)a.bank << 30) | ((uint64_t)b.bank << 28) |
-        (d.word/2 << 22) | (a.word/2 << 6) | b.word/2 | (op == '*' ? 0 : 0x1000));
+        ((uint64_t)(op == '-') << 37) | ((uint64_t)(op == 'a') << 38) | ((uint64_t)a.bank << 30) | ((uint64_t)b.bank << 28) |
+        (d.word/2 << 22) | (a.word/2 << 6) | b.word/2 | (op == 'f' ? 0x2000 : op == '*' || op == 'a' ? 0 : 0x1000));
     return d;
 }
+
+static Reg integer_divide(Compiler *c, Reg a, Reg b, int remainder);
 
 static int combine(Compiler *c, Value *a, char op, Value b) {
     NEED(a->width == b.width || a->width == 1 || b.width == 1);
     Value result = {0};
     result.width = a->width > b.width ? a->width : b.width;
-    for (unsigned i = 0; i < result.width; ++i)
+    result.integral = a->integral && b.integral;
+    NEED(op != '%' || result.integral);
+    if (result.integral && (op == '/' || op == '%')) {
+        c->image->extended = 1;
+        result.lane[0] = integer_divide(c,a->lane[0],b.lane[0],op == '%');
+    } else for (unsigned i = 0; i < result.width; ++i)
         result.lane[i] = arithmetic(c,op,a->lane[a->width == 1 ? 0 : i],b.lane[b.width == 1 ? 0 : i]);
     *a = result;
     return !c->failed;
@@ -268,7 +275,7 @@ static int combine(Compiler *c, Value *a, char op, Value b) {
 static int swizzle_value(Lexer *l, Value *v, int writing) {
     if (!TAKE(l,".")) return 1;
     Token t = l->token;
-    NEED(t.n && t.n <= 4);
+    NEED(!v->integral && t.n && t.n <= 4);
     Value result = {0};
     unsigned mask = 0;
     const char *letters = strchr("rgba",t.p[0]) ? "rgba" : "xyzw";
@@ -311,6 +318,7 @@ static const Parameter *matrix(Compiler *c, Token name) {
 static int transform(Compiler *c, Value *v, const Parameter *m, Value x, int transpose) {
     NEED(x.width == 4);
     v->width = 4;
+    v->integral = 0;
     for (unsigned row = 0; row < 4; ++row) {
         Reg sum = {0};
         for (unsigned col = 0; col < 4; ++col) {
@@ -323,10 +331,12 @@ static int transform(Compiler *c, Value *v, const Parameter *m, Value x, int tra
     return !c->failed;
 }
 
+static const Parameter *whole_matrix(Compiler *c);
+
 static int product(Compiler *c, Value *v) {
     Lexer *l = c->l;
     NEED(TAKE(l,"("));
-    const Parameter *m = matrix(c,l->token);
+    const Parameter *m = whole_matrix(c);
     int transpose = !m;
     Value x = {0};
     if (m) {
@@ -362,7 +372,7 @@ static int digit(char ch) { return ch >= '0' && ch <= '9'; }
 
 /* Scan the original bytes to keep whitespace out of a numeric token.
  * Bounded decimal conversion avoids locale changes and heap allocation. */
-static int number(Lexer *l, float *out) {
+static int number(Lexer *l, float *out, int *integral) {
     size_t i = l->start, n = l->length;
     const char *s = l->s;
     unsigned digits = 0, exponent = 0;
@@ -378,8 +388,10 @@ static int number(Lexer *l, float *out) {
         ++i;
     }
     NEED(digits);
+    *integral = !dot;
     if (i < n && (s[i] == 'e' || s[i] == 'E')) {
         ++i;
+        *integral = 0;
         int neg = i < n && s[i] == '-';
         if (neg || (i < n && s[i] == '+')) ++i;
         NEED(i < n && digit(s[i]));
@@ -389,7 +401,8 @@ static int number(Lexer *l, float *out) {
         }
         scale += neg ? -(int)exponent : (int)exponent;
     }
-    if (i < n && (s[i] == 'f' || s[i] == 'F')) ++i;
+    if (i < n && (s[i] == 'f' || s[i] == 'F')) { ++i; *integral = 0; }
+    NEED(!*integral || value <= 16777216.0);
     while (scale > 0) { value *= 10; --scale; }
     while (scale < 0) { value /= 10; ++scale; }
     NEED(value <= FLT_MAX && (!value || value >= FLT_MIN));
@@ -416,55 +429,168 @@ static int integer(Lexer *l, unsigned *out) {
 static unsigned jump(Compiler *c, int conditional);
 static void patch(Compiler *c, unsigned pc, unsigned target);
 
-static Value element(Value base, unsigned i, int array) {
-    if (array) return vector(SA,base.lane[0].word+4*i,4);
+/* Integer scalars use exact F32 values in [-2^24, 2^24]. Compare in
+ * scratch registers so later operations cannot invalidate the operands. */
+static unsigned skip_unless_less(Compiler *c, Reg a, Reg b) {
+    move(c,(Reg){TEMP,4},a);
+    move(c,(Reg){TEMP,6},b);
+    instruction(c,UINT64_C(0x4808868100038103));
+    return jump(c,1);
+}
+
+static void apply_sign(Compiler *c, Reg magnitude, Reg sign) {
+    Reg zero = literal(c,0);
+    unsigned skip = skip_unless_less(c,sign,zero);
+    Reg negated = arithmetic(c,'-',zero,magnitude);
+    move(c,magnitude,negated);
+    patch(c,skip,c->image->count);
+}
+
+static Reg truncate_integer(Compiler *c, Reg source) {
+    Reg magnitude = arithmetic(c,'a',source,literal(c,1));
+    Reg fraction = arithmetic(c,'f',magnitude,magnitude);
+    Reg result = arithmetic(c,'-',magnitude,fraction);
+    apply_sign(c,result,source);
+    return result;
+}
+
+/* Binary long division avoids reciprocal rounding at integer boundaries.
+ * Halve a power-of-two weight and the scaled divisor in lockstep. The
+ * loop has exactly 25 iterations, even for an undefined zero divisor. */
+static Reg integer_divide(Compiler *c, Reg a, Reg b, int remainder) {
+    Reg one = literal(c,1), half = literal(c,0.5f), high = literal(c,16777216);
+    Reg rest = arithmetic(c,'a',a,one);
+    Reg divisor = arithmetic(c,'a',b,high);
+    Reg weight = alloc_word(c), quotient = alloc_word(c);
+    move(c,weight,high);
+    move(c,quotient,literal(c,0));
+    unsigned header = c->image->count;
+    unsigned done = skip_unless_less(c,half,weight);
+    unsigned subtract = skip_unless_less(c,rest,divisor);
+    unsigned advance = jump(c,0);
+    patch(c,subtract,c->image->count);
+    move(c,rest,arithmetic(c,'-',rest,divisor));
+    move(c,quotient,arithmetic(c,'+',quotient,weight));
+    patch(c,advance,c->image->count);
+    move(c,divisor,arithmetic(c,'*',divisor,half));
+    move(c,weight,arithmetic(c,'*',weight,half));
+    unsigned repeat = jump(c,0);
+    patch(c,repeat,header);
+    patch(c,done,c->image->count);
+    Reg result = remainder ? rest : quotient;
+    apply_sign(c,result,a);
+    if (!remainder) apply_sign(c,result,b);
+    return result;
+}
+
+typedef struct {
+    unsigned count, fixed;
+    Reg index;
+    int dynamic;
+} Index;
+
+static int parse_index(Compiler *c, Index *index, unsigned count) {
+    Lexer *l = c->l;
+    NEED(count && count <= 30 && TAKE(l,"["));
+    index->count = count;
+    c->image->extended = 1;
+    Lexer probe = *l;
+    int negative = TAKE(&probe,"-");
+    int constant = probe.token.n && digit(*probe.token.p);
+    if (constant) NEED(integer(&probe,&index->fixed));
+    if (constant && TAKE(&probe,"]")) {
+        NEED(!negative && index->fixed < count);
+        *l = probe;
+    } else {
+        Value expr;
+        NEED(expression(c,&expr) && expr.width == 1 && (expr.integral || !l->glsl) && TAKE(l,"]"));
+        index->index = expr.lane[0];
+        index->dynamic = 1;
+    }
+    return 1;
+}
+
+static Value element(Value base, unsigned i, unsigned stride) {
+    if (stride == 4) {
+        Value item = vector(base.lane[0].bank,base.lane[0].word+4*i,base.width);
+        item.integral = base.integral;
+        return item;
+    }
+    if (stride == 1) {
+        /* A GLSL column is strided in row-major GXM storage. */
+        Value column = vector(SA,base.lane[0].word+i,4);
+        for (unsigned j = 0; j < 4; ++j) column.lane[j].word += 3*j;
+        return column;
+    }
     return vector(base.lane[i].bank,base.lane[i].word,1);
 }
 
-/* Select a vector lane or uniform array element without indirect USSE
- * addressing. For nonnegative indices, int(x) selects i when i <= x < i+1. */
-static int subscript(Compiler *c, Value *v, unsigned elements) {
-    Lexer *l = c->l;
-    unsigned count = elements ? elements : v->width;
-    NEED((elements || count > 1) && TAKE(l,"["));
-    if (l->token.n && digit(*l->token.p)) {
-        unsigned index;
-        NEED(integer(l,&index) && index < count && TAKE(l,"]"));
-        *v = element(*v,index,elements != 0);
-        return 1;
+/* Reads and writes share the same branch ladder. Only the selected
+ * destination changes. The caller evaluates the RHS before any store.
+ * Stride 0 selects a lane, 1 a matrix column, 4 a row or array entry. */
+static int indexed(Compiler *c, Value base, unsigned stride, Index index, Value *value, int store) {
+    Value selected = element(base,index.dynamic ? 0 : index.fixed,stride);
+    if (store) NEED(value->width == selected.width);
+    if (!index.dynamic) {
+        if (store) {
+            for (unsigned j = 0; j < selected.width; ++j) move(c,selected.lane[j],value->lane[j]);
+        } else *value = selected;
+        return !c->failed;
     }
-    Value index;
-    Symbol *local = lookup(c,l->token);
-    if (local && local->index_only) {
-        index = local->value;
-        next(l);
-    } else {
-        int cast = TAKE(l,"int");
-        NEED((cast || !l->glsl) && (!cast || TAKE(l,"(")));
-        NEED(expression(c,&index) && index.width == 1 && (!cast || TAKE(l,")")));
+    if (!store) {
+        *value = vector(TEMP,c->next,selected.width);
+        value->integral = selected.integral;
+        for (unsigned j = 0; j < selected.width; ++j) alloc_word(c);
     }
-    NEED(TAKE(l,"]"));
-    Value result = vector(TEMP,c->next,elements ? 4 : 1);
-    for (unsigned j = 0; j < result.width; ++j) alloc_word(c);
     unsigned exits[30];
-    move(c,(Reg){TEMP,4},index.lane[0]);
-    for (unsigned i = 0; i < count; ++i) {
+    move(c,(Reg){TEMP,4},index.index);
+    for (unsigned i = 0; i < index.count; ++i) {
         unsigned skip = 0;
-        if (i+1 < count) {
+        if (i+1 < index.count) {
             move(c,(Reg){TEMP,6},literal(c,(float)(i+1)));
             instruction(c,UINT64_C(0x4808868100038103));
             skip = jump(c,1);
         }
-        Value src = element(*v,i,elements != 0);
-        for (unsigned j = 0; j < result.width; ++j) move(c,result.lane[j],src.lane[j]);
-        if (i+1 < count) {
+        selected = element(base,i,stride);
+        for (unsigned j = 0; j < selected.width; ++j) {
+            if (store) move(c,selected.lane[j],value->lane[j]);
+            else move(c,value->lane[j],selected.lane[j]);
+        }
+        if (i+1 < index.count) {
             exits[i] = jump(c,0);
             patch(c,skip,c->image->count);
         }
     }
-    for (unsigned i = 0; i+1 < count; ++i) patch(c,exits[i],c->image->count);
-    *v = result;
+    for (unsigned i = 0; i+1 < index.count; ++i) patch(c,exits[i],c->image->count);
     return !c->failed;
+}
+
+static int subscript(Compiler *c, Value *v, unsigned count, unsigned stride) {
+    Index index = {0};
+    NEED((stride || count > 1) && parse_index(c,&index,count));
+    return indexed(c,*v,stride,index,v,0);
+}
+
+/* Cg selectors use either zero-based _mRC or one-based _RC throughout. */
+static int matrix_selector(Compiler *c, Value *v, const Parameter *m) {
+    Lexer *l = c->l;
+    c->image->extended = 1;
+    *v = vector(SA,m->resource,4);
+    if (l->glsl || !TAKE(l,".")) return subscript(c,v,4,l->glsl ? 1 : 4);
+    Token t = l->token;
+    int zero = t.n >= 2 && t.p[1] == 'm';
+    size_t step = zero ? 4 : 3;
+    NEED(t.n && !(t.n % step) && t.n/step <= 4);
+    v->width = 0;
+    for (size_t i = 0; i < t.n; i += step) {
+        NEED(t.p[i] == '_' && (!zero || t.p[i+1] == 'm'));
+        unsigned row = t.p[i+step-2] - (zero ? '0' : '1');
+        unsigned col = t.p[i+step-1] - (zero ? '0' : '1');
+        NEED(row < 4 && col < 4);
+        v->lane[v->width++] = (Reg){SA,m->resource+4*row+col};
+    }
+    next(l);
+    return 1;
 }
 
 static int sample(Compiler *c, Value *v) {
@@ -496,7 +622,12 @@ static int atom(Compiler *c, Value *v) {
     Lexer *l = c->l;
     unsigned width = vector_type(l);
     *v = (Value){0};
-    if (width || (!l->glsl && TAKE(l,"half4"))) {
+    if (TAKE(l,"int")) {
+        c->image->extended = 1;
+        NEED(TAKE(l,"(") && expression(c,v) && v->width == 1 && TAKE(l,")"));
+        if (!v->integral) v->lane[0] = truncate_integer(c,v->lane[0]);
+        v->integral = 1;
+    } else if (width || (!l->glsl && TAKE(l,"half4"))) {
         if (!width) {
             NEED(c->image->fp);
             width = 4;
@@ -517,8 +648,15 @@ static int atom(Compiler *c, Value *v) {
         NEED(sample(c,v));
     } else if (l->token.n && (digit(*l->token.p) || *l->token.p == '.' || *l->token.p == '-')) {
         int negative = TAKE(l,"-");
+        if (negative && l->token.n && !digit(*l->token.p) && *l->token.p != '.') {
+            NEED(++c->depth <= 32 && atom(c,v));
+            --c->depth;
+            Reg zero = literal(c,0);
+            for (unsigned i = 0; i < v->width; ++i) v->lane[i] = arithmetic(c,'-',zero,v->lane[i]);
+            return !c->failed;
+        }
         float value;
-        NEED(number(l,&value));
+        NEED(number(l,&value,&v->integral));
         if (negative) value = -value;
         if (negative || (value != 0 && value != 1)) {
             v->lane[0] = literal(c,value);
@@ -534,28 +672,39 @@ static int atom(Compiler *c, Value *v) {
         v->width = 1;
     } else {
         Symbol *sym = lookup(c,l->token);
-        NEED(sym && sym->value.width && !sym->index_only);
+        NEED(sym);
         *v = sym->value;
         if (equal(sym->name,c->uv)) c->image->iterator = 1;
         next(l);
-        if (sym->elements) NEED(subscript(c,v,sym->elements));
-        if (equal(l->token,(Token){"[",1})) NEED(subscript(c,v,0));
+        if (!v->width) {
+            const Parameter *m = matrix(c,sym->name);
+            NEED(m && matrix_selector(c,v,m));
+        } else if (sym->elements) NEED(subscript(c,v,sym->elements,4));
+        if (equal(l->token,(Token){"[",1})) NEED(subscript(c,v,v->width,0));
     }
     return swizzle_value(l,v,0);
 }
 
+static const Parameter *whole_matrix(Compiler *c) {
+    Lexer probe = *c->l;
+    const Parameter *m = matrix(c,probe.token);
+    if (!m) return NULL;
+    next(&probe);
+    return TAKE(&probe,"[") || TAKE(&probe,".") ? NULL : m;
+}
+
 static int term(Compiler *c, Value *v) {
     Lexer *l = c->l;
-    const Parameter *m = l->glsl ? matrix(c,l->token) : NULL;
+    const Parameter *m = l->glsl ? whole_matrix(c) : NULL;
     if (m) {
         next(l);
         Value x;
         NEED(TAKE(l,"*") && atom(c,&x) && transform(c,v,m,x,0));
     } else NEED(atom(c,v));
     for (;;) {
-        char op = TAKE(c->l,"*") ? '*' : TAKE(c->l,"/") ? '/' : 0;
+        char op = TAKE(c->l,"*") ? '*' : TAKE(c->l,"/") ? '/' : TAKE(c->l,"%") ? '%' : 0;
         if (!op) break;
-        m = l->glsl ? matrix(c,l->token) : NULL;
+        m = l->glsl ? whole_matrix(c) : NULL;
         if (m) {
             NEED(op == '*' && transform(c,v,m,*v,1));
             next(l);
@@ -581,27 +730,44 @@ static int expression(Compiler *c, Value *v) {
 
 static int assignment(Compiler *c) {
     Lexer *l = c->l;
+    unsigned saved = c->next;
+    char pre = TAKE(l,"+") ? '+' : TAKE(l,"-") ? '-' : 0;
+    if (pre) NEED(pre == '+' ? TAKE(l,"+") : TAKE(l,"-"));
     Symbol *sym = lookup(c,l->token);
     NEED(sym && sym->writable);
     next(l);
     Value dst = sym->value, src;
-    NEED(swizzle_value(l,&dst,1));
-    char op = TAKE(l,"+") ? '+' : TAKE(l,"-") ? '-' : TAKE(l,"*") ? '*' : TAKE(l,"/") ? '/' : 0;
-    unsigned saved = c->next;
-    NEED(TAKE(l,"=") && expression(c,&src));
+    Index index = {0};
+    unsigned stride = sym->elements ? 4 : 0;
+    if (sym->elements || equal(l->token,(Token){"[",1})) {
+        NEED((stride || dst.width > 1) && parse_index(c,&index,stride ? sym->elements : dst.width));
+    } else NEED(swizzle_value(l,&dst,1));
+    char op = pre ? pre : TAKE(l,"+") ? '+' : TAKE(l,"-") ? '-' : TAKE(l,"*") ? '*' :
+              TAKE(l,"/") ? '/' : TAKE(l,"%") ? '%' : 0;
+    if (pre || (op == '+' && TAKE(l,"+")) || (op == '-' && TAKE(l,"-"))) {
+        NEED(dst.integral);
+        src = vector(SA,literal(c,1).word,1);
+        src.integral = 1;
+    } else NEED(TAKE(l,"=") && expression(c,&src));
+    if (index.count) {
+        if (op) NEED(indexed(c,sym->value,stride,index,&dst,0));
+        else if (!stride) dst.width = 1;
+    }
     if (op) {
         Value result = dst;
         NEED(combine(c,&result,op,src));
         src = result;
     }
-    NEED(dst.width == src.width);
+    NEED(dst.width == src.width && (!dst.integral || src.integral));
     /* Read the entire RHS before a swizzled assignment overwrites any lane. */
     if (dst.width > 1) for (unsigned i = 0; i < dst.width; ++i) {
         Reg tmp = alloc_word(c);
         move(c,tmp,src.lane[i]);
         src.lane[i] = tmp;
     }
-    for (unsigned i = 0; i < dst.width; ++i) move(c,dst.lane[i],src.lane[i]);
+    if (index.count) {
+        NEED(indexed(c,sym->value,stride,index,&src,1));
+    } else for (unsigned i = 0; i < dst.width; ++i) move(c,dst.lane[i],src.lane[i]);
     c->next = saved;
     return !c->failed;
 }
@@ -618,30 +784,51 @@ static void patch(Compiler *c, unsigned pc, unsigned target) {
 
 static int statement(Compiler *c, int *returns);
 
+static int local(Compiler *c, unsigned width, int integral, int constant) {
+    Lexer *l = c->l;
+    Token name = {0};
+    unsigned count = 1;
+    NEED(identifier(l,&name));
+    int array = TAKE(l,"[");
+    if (array) NEED(integer(l,&count) && count && TAKE(l,"]"));
+    NEED(TAKE(l,"="));
+    if (array && l->glsl) {
+        unsigned n;
+        NEED((integral ? TAKE(l,"int") : vector_type(l) == width) &&
+             TAKE(l,"[") && integer(l,&n) && n == count &&
+             TAKE(l,"]") && TAKE(l,"("));
+    } else if (array) NEED(TAKE(l,"{"));
+    Value dst = vector(TEMP,c->next,width);
+    dst.integral = integral;
+    if (integral || array) c->image->extended = 1;
+    /* Keep the same four-word element stride as uniform arrays. */
+    for (unsigned i = 0; i < (count-1)*4+width; ++i) alloc_word(c);
+    unsigned keep = c->next;
+    for (unsigned i = 0; i < count; ++i) {
+        Value value;
+        NEED((!i || TAKE(l,",")) && expression(c,&value) && value.width == width);
+        NEED(!integral || value.integral);
+        for (unsigned j = 0; j < width; ++j)
+            move(c,(Reg){TEMP,dst.lane[j].word+4*i},value.lane[j]);
+        c->next = keep;
+    }
+    if (array) NEED(l->glsl ? TAKE(l,")") : TAKE(l,"}"));
+    NEED(TAKE(l,";") && bind_value(c,name,dst,!constant));
+    if (array) c->symbols[c->symbols_used-1].elements = count;
+    return !c->failed;
+}
+
 static int block(Compiler *c, int *returns) {
     unsigned saved = c->next, scope = c->symbols_used;
     *returns = 0;
     while (!TAKE(c->l,"}")) {
         NEED(!*returns);
         int constant = TAKE(c->l,"const");
-        int index_only = TAKE(c->l,"int");
-        unsigned width = index_only ? 1 : vector_type(c->l);
+        int integral = TAKE(c->l,"int");
+        unsigned width = integral ? 1 : vector_type(c->l);
         NEED(width || !constant);
         if (width) {
-            Token name = {0};
-            Value value, dst = vector(TEMP,c->next,width);
-            NEED(identifier(c->l,&name) && TAKE(c->l,"="));
-            for (unsigned i = 0; i < width; ++i) alloc_word(c);
-            unsigned keep = c->next;
-            /* Keep the unrounded scalar until the subscript comparisons.
-             * Do not expose it to integer arithmetic or reassignment. */
-            if (index_only) NEED(TAKE(c->l,"int") && TAKE(c->l,"("));
-            NEED(expression(c,&value) && value.width == width);
-            NEED((!index_only || TAKE(c->l,")")) && TAKE(c->l,";"));
-            NEED(bind_value(c,name,dst,!constant && !index_only));
-            c->symbols[c->symbols_used-1].index_only = index_only;
-            for (unsigned i = 0; i < width; ++i) move(c,dst.lane[i],value.lane[i]);
-            c->next = keep;
+            NEED(local(c,width,integral,constant));
         } else NEED(statement(c,returns));
     }
     c->symbols_used = scope;
@@ -683,7 +870,11 @@ static int statement(Compiler *c, int *returns) {
         int is_for = equal(keyword,(Token){"for",3});
         int loop = !equal(keyword,(Token){"if",2});
         NEED(TAKE(l,"("));
-        if (is_for && !TAKE(l,";")) NEED(assignment(c) && TAKE(l,";"));
+        unsigned outer = c->next, scope = c->symbols_used;
+        if (is_for && !TAKE(l,";")) {
+            if (TAKE(l,"int")) NEED(local(c,1,1,0));
+            else NEED(assignment(c) && TAKE(l,";"));
+        }
         unsigned header = c->image->count, saved = c->next;
         Value a,b;
         NEED(expression(c,&a));
@@ -723,6 +914,8 @@ static int statement(Compiler *c, int *returns) {
             }
             unsigned back = jump(c,0);
             patch(c,back,header);
+            c->next = outer;
+            c->symbols_used = scope;
             patch(c,skip,c->image->count);
         } else if (TAKE(l,"else")) {
             unsigned end = yes ? 0 : jump(c,0);
@@ -1144,7 +1337,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     return GXP_SUCCESS;
 }
 
-static GxpResult compile_source(int is_glsl, GxpStage stage, const char *source, size_t length,
+static GxpResult compile_source(int extended_only, int is_glsl, GxpStage stage, const char *source, size_t length,
                          void *output, size_t capacity, size_t *size, size_t *error_offset) {
     if (size) *size = 0;
     if (error_offset) *error_offset = 0;
@@ -1172,15 +1365,21 @@ static GxpResult compile_source(int is_glsl, GxpStage stage, const char *source,
             return GXP_UNSUPPORTED_SOURCE;
         }
     }
+    if (extended_only && !im.extended && !im.dependent) return GXP_UNSUPPORTED_SOURCE;
     return emit(&im,output,capacity,size);
+}
+
+GxpResult gxp_compile_extended_source(int glsl, GxpStage stage, const char *source, size_t length,
+                                      void *output, size_t capacity, size_t *size) {
+    return compile_source(1,glsl,stage,source,length,output,capacity,size,NULL);
 }
 
 GxpResult gxp_compile_cg(GxpStage stage, const char *source, size_t length,
                          void *output, size_t capacity, size_t *size, size_t *error_offset) {
-    return compile_source(0,stage,source,length,output,capacity,size,error_offset);
+    return compile_source(0,0,stage,source,length,output,capacity,size,error_offset);
 }
 
 GxpResult gxp_compile_glsl(GxpStage stage, const char *source, size_t length,
                            void *output, size_t capacity, size_t *size, size_t *error_offset) {
-    return compile_source(1,stage,source,length,output,capacity,size,error_offset);
+    return compile_source(0,1,stage,source,length,output,capacity,size,error_offset);
 }

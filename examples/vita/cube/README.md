@@ -49,6 +49,19 @@ Install `build/cube-capture/examples/vita/cube/gxp-cube.vpk` and launch once wit
 python3 tools/check_cube.py /path/to/storage/ux0/data/gxputils --profiles
 ```
 
+### Indexed shader regression
+
+To exercise [the indexed shaders](../../../tests/extended/) with the same reference frames, build a separate emulator capture package. Install it in place of the ordinary capture package and repeat the capture and profile check above.
+
+```sh
+cmake --preset vita -B build/indexed-capture -DGXP_BUILD_VITA_CUBE=ON -DGXP_CUBE_CAPTURE=ON -DGXP_CUBE_INDEXED=ON
+cmake --build build/indexed-capture
+```
+
+Only the two live fragment sources change. Integer division and remainder produce -2 and -1. Two indexed updates reduce their product to 1, so the texture scale and tint should match the packaged cube. The interactive VPK keeps the usual live shaders.
+
+### Emulator observations
+
 Vita3K 0.2.1 build 4551-03f2ee95 on Windows passed the background, texture, pip and motion checks with OpenGL. A fresh storage directory without Sony’s compiler passed the capture test. The runtime Cg, runtime GLSL, packaged Cg and packaged GLSL outputs matched at every one of the 522,240 pixels in each frame. The WSL build also produced identical GXP files for each corresponding stage. Vulkan readback returned zeroes, leaving the displayed image unverified. The interactive package separately reached the CPU menu without starting GXM.
 
 The display queue and GXM API sequence were informed by [xerpi's textured cube](https://github.com/xerpi/samples/tree/d9f53a9731d64e86c4fc9f51a006f6437bca4c4f/gxm/textured_cube). The implementation uses this project's own renderer utilities and a procedural texture. No code or assets were imported from that repository.

@@ -1,5 +1,8 @@
 #include "openshacccg/compiler.h"
 #include "core/internal.hpp"
+#include "shared.h"
+#include "translate.hpp"
+#include <exception>
 #include <cstring>
 #include <vector>
 
@@ -48,6 +51,44 @@ extern "C" const char *vsc_version_string(void) {
     return "open-shacccg 0.2.0-research";
 }
 
+// The source-level path shares register layout, branch lowering and SMP
+// encoding with Vita. Leave established shaders on the SPIR-V scheduler.
+static bool extended_source(const VscCompileRequest &request, bool glsl, vsc::BackendOutput &back) {
+    if (!request.source || !request.source_size ||
+        (request.entrypoint && std::strcmp(request.entrypoint, "main") != 0) ||
+        (request.stage != VSC_STAGE_VERTEX && request.stage != VSC_STAGE_FRAGMENT)) return false;
+    const auto stage = request.stage == VSC_STAGE_FRAGMENT ? GXP_STAGE_FRAGMENT : GXP_STAGE_VERTEX;
+    size_t size = 0;
+    auto compile = [&](void *out, size_t capacity) {
+        return gxp_compile_extended_source(glsl, stage, request.source, request.source_size,
+                                           out, capacity, &size);
+    };
+    if (compile(nullptr, 0) != GXP_INSUFFICIENT_STORAGE) return false;
+    back.gxp.resize(size);
+    if (compile(back.gxp.data(), size) == GXP_SUCCESS) return true;
+    back.gxp.clear();
+    return false;
+}
+
+extern "C" int vsc_compile_glsl(const VscCompileRequest *request, VscCompileResult *result) {
+    if (!result) return -1;
+    clear_result(result);
+    if (!request || !request->source || !request->source_size || request->source_size > 0x7fffffff ||
+        (request->stage != VSC_STAGE_VERTEX && request->stage != VSC_STAGE_FRAGMENT) ||
+        (request->entrypoint && std::strcmp(request->entrypoint, "main") != 0)) return -1;
+    vsc::BackendOutput back;
+    bool ok = false;
+    try {
+        const auto words = gxpu::glsl_module({request->source, request->source_size},
+                                             request->stage == VSC_STAGE_FRAGMENT);
+        ok = extended_source(*request, true, back) ||
+             vsc::spirv_to_gxp(request->stage, "main", words.data(), words.size(), back);
+    } catch (const std::exception &e) {
+        back.diagnostics.push_back({VSC_DIAG_ERROR, 0x450, 0, 0, e.what()});
+    }
+    return publish_result(request->allocator, ok, back, back.diagnostics, result);
+}
+
 extern "C" int vsc_compile(const VscCompileRequest *request, VscCompileResult *result) {
     if (!result) return -1;
     clear_result(result);
@@ -55,6 +96,8 @@ extern "C" int vsc_compile(const VscCompileRequest *request, VscCompileResult *r
 
     vsc::FrontendOutput front;
     vsc::BackendOutput back;
+    if (extended_source(*request, false, back))
+        return publish_result(request->allocator, true, back, back.diagnostics, result);
     bool ok = vsc::cg_to_spirv(*request, front);
     if (ok) {
         ok = vsc::spirv_to_gxp(request->stage, request->entrypoint,

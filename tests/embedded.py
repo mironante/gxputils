@@ -83,12 +83,54 @@ with tempfile.TemporaryDirectory() as tmp:
         "const float k=2.75;int i=int(uv.x*4.0);"
         "return tex2D(img,uv*k+float2(-.25,1e-1))*colors[i];")
     assert "coord=r4.F32 sampler=sa16" in code and "SMP_SPEC" in code
-    assert code.count("VTST ") == 3 and "partial 0, unknown 0" in code
+    assert code.count("VTST ") == 4 and "partial 0, unknown 0" in code
     for expected in ("sa0..sa15", "word=3 -> sa19", "0x40300000 -> sa20",
-                     "0x40800000 -> sa21", "0xbe800000 -> sa22", "0x3dcccccd -> sa23", "TEXCOORD0 -> pa0..pa1"):
+                     "0x40800000 -> sa21", "0xbe800000 -> sa24", "0x3dcccccd -> sa25", "TEXCOORD0 -> pa0..pa1"):
         assert expected in bindings, bindings
     code, bindings = fragment_pair("return tex2D(img,uv)*colors[3][int(uv.y*4.0)];")
-    assert "SMP " not in code and code.count("VTST ") == 3
+    assert "SMP " not in code and code.count("VTST ") == 4
     assert "TEXCOORD0 -> pa4" in bindings
     code, bindings = fragment_pair("return tex2D(img,uv)+tex2D(img,uv*0.5+5e-1);")
     assert code.count("SMP 2D.sample") == 2 and bindings.count("0x3f000000") == 1
+
+    # Check source-level desktop lowering against the independently invoked C API.
+    def parity(path, stage):
+        args = [embedded, path, stage]
+        if path.suffix != ".cg":
+            args.append("glsl")
+        expected = bytes.fromhex(subprocess.check_output(args, text=True))
+        out = folder / (path.name + ".gxp")
+        subprocess.check_call([desktop, "compile", path, "--stage", stage, "-o", out])
+        assert out.read_bytes() == expected, path
+        return expected
+
+    extended = root / "tests/extended"
+    m = parity(extended / "matrix_v.cg", "vertex")
+    assert m == parity(extended / "matrix.vert", "vertex")
+    listing = subprocess.check_output([desktop, "disasm", folder / "matrix_v.cg.gxp"], text=True)
+    # Row-major offsets 1, 6, 11 and 12, also checked against psp2cgc.
+    assert [line.split()[-1] for line in listing.splitlines() if "VADD " in line] == [
+        "sa0.yyyy", "sa6.xxxx", "sa10.yyyy", "sa12.xxxx"]
+    alias = folder / "alias.cg"
+    alias.write_text((extended / "matrix_v.cg").read_text().replace("_m01_m12_m23_m30", "_12_23_34_41"))
+    assert m == parity(alias, "vertex")
+    assert parity(extended / "indexed_f.cg", "fragment") == parity(extended / "indexed.frag", "fragment")
+    # Dynamic column then row selection, integer updates and aliased writes.
+    for path, stage, body in [
+        ("indices.cg", "vertex", "uniform float4x4 m;float4 main(float4 p:POSITION):POSITION{"
+         "int i=int(p.x);i+=1;float4 v=p;v[i]=v[0];v[0]+=m[i][1];return v;}"),
+        ("indices.vert", "vertex", "#version 450\nlayout(binding=16,row_major) uniform U{mat4 m;};"
+         "layout(location=0) in vec4 p;void main(){int i=int(p.x);i+=1;vec4 v=p;v[i]=v[0];"
+         "v[0]+=m[1][i];gl_Position=v;}"),
+    ]:
+        target = folder / path
+        target.write_text(body)
+        parity(target, stage)
+
+    cg = folder / "scratch.cg"
+    gl = folder / "scratch.frag"
+    body = "int i=1;int a[3]={1,2,3};a[i]*=3;--i;a[i]=a[i+1]-2;return float4(float(a[0]));}"
+    cg.write_text("half4 main():COLOR{" + body)
+    gl.write_text("#version 450\nlayout(location=0) out vec4 c;void main(){"
+                  + body.replace("{1,2,3}", "int[3](1,2,3)").replace("return float4", "c=vec4"))
+    assert parity(cg, "fragment") == parity(gl, "fragment")

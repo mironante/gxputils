@@ -67,6 +67,9 @@ typedef struct VscCompileResult {
 /* Compile Cg-compatible source through the configured frontend and Vita backend. */
 int vsc_compile(const VscCompileRequest *request, VscCompileResult *result);
 
+/* Local extension for validated Vulkan GLSL 450 source with a main entry point. */
+int vsc_compile_glsl(const VscCompileRequest *request, VscCompileResult *result);
+
 /*
  * Backend-development entry point. This deliberately bypasses the Cg frontend
  * so USSE/GXP work can progress before glslang/Cg compatibility is complete.

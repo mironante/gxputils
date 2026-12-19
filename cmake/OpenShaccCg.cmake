@@ -21,7 +21,7 @@ target_include_directories(openshacccg_core PRIVATE "${upstream}/SPIRV-Headers/i
     "${upstream}/glslang" "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler")
 
 find_library(GXP_CROSS_GLSL NAMES spirv-cross-glsl PATHS "${prefix}/lib" NO_DEFAULT_PATH REQUIRED)
-target_link_libraries(openshacccg_core PRIVATE "${GXP_CROSS_GLSL}" "${OPENSHACCG_SPIRV_CROSS_CORE_LIBRARY}")
+target_link_libraries(openshacccg_core PRIVATE gxp::core "${GXP_CROSS_GLSL}" "${OPENSHACCG_SPIRV_CROSS_CORE_LIBRARY}")
 target_sources(openshacccg_core PRIVATE src/compiler/lower.cpp src/compiler/translate.cpp)
 target_sources(gxputils PRIVATE src/compile.cpp)
 target_link_libraries(gxputils PRIVATE openshacccg_core)

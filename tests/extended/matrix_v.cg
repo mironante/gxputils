@@ -1,0 +1,5 @@
+uniform float4x4 m;
+float4 main(float4 p : POSITION) : POSITION
+{
+    return p + m._m01_m12_m23_m30;
+}
