@@ -29,7 +29,7 @@ namespace {
 #ifdef GXP_PRISM
 using namespace prism;
 constexpr auto logPath = "ux0:data/gxputils/prism.txt";
-constexpr auto appName = "GXP PRISM";
+constexpr auto appName = "PRISM GPU 01.40";
 constexpr auto capturePath = "ux0:data/gxputils/prism-%s-%s.rgba";
 #else
 using namespace cube;
@@ -39,6 +39,8 @@ constexpr auto appName = "GXP CUBE";
 constexpr auto capturePath = "ux0:data/gxputils/cube-%s-%s.rgba";
 #endif
 bool logOk = true;
+int firstError = 0;
+char failedOperation[46]{};
 
 // Close and sync each checkpoint.
 void checkpoint(const char* message) {
@@ -57,6 +59,14 @@ void checkpoint(const char* message) {
 
 bool check(int rc, const char* operation) {
     if (rc >= 0) return true;
+    if (!firstError) {
+        firstError = rc;
+        if (!std::strncmp(operation, "sce", 3)) operation += 3;
+        for (unsigned i=0; i+1<sizeof failedOperation && operation[i] && operation[i]!='('; ++i) {
+            char c = operation[i];
+            failedOperation[i] = c >= 'a' && c <= 'z' ? c-'a'+'A' : c;
+        }
+    }
     char msg[256];
     std::snprintf(msg, sizeof msg, "FAIL 0x%08X %s", unsigned(rc), operation);
     checkpoint(msg);
@@ -68,28 +78,38 @@ enum class Map { None, Data, Vertex, Fragment };
 
 struct Block {
     SceUID id = -1;
+    unsigned capacity = 0;
     void* base = nullptr;
     Map mapping = Map::None;
 
     bool allocate(unsigned size, bool display = false) {
         const unsigned alignment = display ? 256 * 1024 : 4096;
-        size = (size + alignment - 1) & ~(alignment - 1);
+        if (!size || size > UINT32_MAX - (alignment - 1)) return check(-1,"allocation size");
+        capacity = (size + alignment - 1) & ~(alignment - 1);
         const auto type = display ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
                                   : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
-        id = sceKernelAllocMemBlock("gxputils", type, size, nullptr);
+        id = sceKernelAllocMemBlock("gxputils", type, capacity, nullptr);
         TRY(id);
         TRY(sceKernelGetMemBlockBase(id, &base));
         return true;
     }
 
-    bool map(unsigned size, Map kind = Map::Data, unsigned* offset = nullptr) {
+    bool map(const char* label, unsigned size, Map kind = Map::Data, unsigned* offset = nullptr) {
         if (!base && !allocate(size)) return false;
-        if (kind == Map::Vertex) {
-            TRY(sceGxmMapVertexUsseMemory(base, size, offset));
-        } else if (kind == Map::Fragment) {
-            TRY(sceGxmMapFragmentUsseMemory(base, size, offset));
-        } else {
-            TRY(sceGxmMapMemory(base, size, SCE_GXM_MEMORY_ATTRIB_RW));
+        if (!size || size > capacity) return check(-1,"map size");
+        // Pass the page-rounded allocation to GXM, keeping the logical
+        // texture dimensions separate from the mapped extent.
+        int rc;
+        if (kind == Map::Vertex)
+            rc = sceGxmMapVertexUsseMemory(base, capacity, offset);
+        else if (kind == Map::Fragment)
+            rc = sceGxmMapFragmentUsseMemory(base, capacity, offset);
+        else
+            rc = sceGxmMapMemory(base, capacity, SCE_GXM_MEMORY_ATTRIB_RW);
+        if (rc < 0) {
+            char message[128];
+            std::snprintf(message,sizeof message,"map %s requested=%u mapped=%u",label,size,capacity);
+            return check(rc,message);
         }
         mapping = kind;
         return true;
@@ -138,7 +158,7 @@ struct Shader {
         return sceKernelGetFreeMemorySize(&info) < 0 ? -1 : info.size_user;
     }
 
-    bool compile(const char* path, GxpStage stage, bool glsl) {
+    bool compile(const char* path, GxpStage stage, bool glsl, const char* label=nullptr) {
         checkpoint(path);
         char source[sourceCapacity];
         auto* file = std::fopen(path, "rb");
@@ -158,7 +178,7 @@ struct Shader {
         std::snprintf(profile, sizeof profile,
                       "profile %s %s compile_us=%llu source_bytes=%u gxp_bytes=%u "
                       "free_user_before=%d free_user_after=%d status=%d",
-                      glsl ? "GLSL" : "Cg", stage == GXP_STAGE_VERTEX ? "vertex" : "fragment",
+                      glsl ? "GLSL" : "Cg", label ? label : stage == GXP_STAGE_VERTEX ? "vertex" : "fragment",
                       static_cast<unsigned long long>(compileUs), unsigned(length), unsigned(size),
                       before, after, int(rc));
         checkpoint(profile);
@@ -259,7 +279,7 @@ struct Buffer {
 
     bool create() {
         constexpr unsigned bytes = pitch * height * sizeof(Pixel);
-        if (!pixels.allocate(bytes, true) || !pixels.map(bytes)) return false;
+        if (!pixels.allocate(bytes, true) || !pixels.map("pixels", bytes)) return false;
         TRY(sceGxmColorSurfaceInit(&color, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
             SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
             width, height, pitch, pixels.base));
@@ -272,6 +292,28 @@ struct Buffer {
     }
 };
 
+#ifdef GXP_PRISM
+void adjust(Effects& effects, float& angle, unsigned buttons, unsigned previous) {
+    if (buttons & ~previous & SCE_CTRL_SQUARE) effects.view = (effects.view+1)%6;
+    if (buttons & ~previous & SCE_CTRL_SELECT) {
+        effects.focusGlass(!effects.focus);
+        if (effects.focus) angle=.32f;
+    }
+    if (buttons & ~previous & SCE_CTRL_TRIANGLE) {
+        if (effects.focus) effects.bend=!effects.bend;
+        else effects.metal=!effects.metal;
+    }
+    if (buttons & ~previous & SCE_CTRL_CIRCLE) effects.relief = effects.relief>0 ? 0 : 1;
+    if (buttons & SCE_CTRL_UP) effects.roughness = std::min(1.f,effects.roughness+.01f);
+    if (buttons & SCE_CTRL_DOWN) effects.roughness = std::max(0.f,effects.roughness-.01f);
+    if (buttons & SCE_CTRL_LTRIGGER) effects.relief = std::max(0.f,effects.relief-.02f);
+    if (buttons & SCE_CTRL_RTRIGGER) effects.relief = std::min(1.f,effects.relief+.02f);
+    if (buttons & SCE_CTRL_LEFT) angle -= .045f;
+    if (buttons & SCE_CTRL_RIGHT) angle += .045f;
+}
+#endif
+
+
 struct Renderer {
     Programs& shaders;
     explicit Renderer(Programs& pair) : shaders(pair) {}
@@ -283,6 +325,16 @@ struct Renderer {
     SceGxmVertexProgram* vp = nullptr;
     SceGxmFragmentProgram* fp = nullptr;
     Block atlas;
+#ifdef GXP_PRISM
+    Block depth;
+    Buffer opaque;
+    Shader glass;
+    SceGxmFragmentProgram *glassFP=nullptr, *maskFP=nullptr;
+    const SceGxmProgramParameter* optics=nullptr;
+    SceGxmTexture sceneTexture{};
+    float glassMatrix[16]{};
+    SceGxmDepthStencilSurface depthSurface{};
+#endif
     Buffer buffers[2];
     SceGxmTexture texture{};
     const SceGxmProgramParameter *transform = nullptr, *color = nullptr;
@@ -295,9 +347,9 @@ struct Renderer {
         c.vertexRingBufferMemSize = SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
         c.fragmentRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
         c.fragmentUsseRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
-        if (!vdm.map(c.vdmRingBufferMemSize) || !vertexRing.map(c.vertexRingBufferMemSize) ||
-            !fragmentRing.map(c.fragmentRingBufferMemSize) ||
-            !usseRing.map(c.fragmentUsseRingBufferMemSize, Map::Fragment, &c.fragmentUsseRingBufferOffset))
+        if (!vdm.map("vdm", c.vdmRingBufferMemSize) || !vertexRing.map("vertexRing", c.vertexRingBufferMemSize) ||
+            !fragmentRing.map("fragmentRing", c.fragmentRingBufferMemSize) ||
+            !usseRing.map("usseRing", c.fragmentUsseRingBufferMemSize, Map::Fragment, &c.fragmentUsseRingBufferOffset))
             return false;
         c.vdmRingBufferMem = vdm.base;
         c.vertexRingBufferMem = vertexRing.base;
@@ -307,7 +359,11 @@ struct Renderer {
         SceGxmRenderTargetParams t{};
         t.width = width;
         t.height = height;
+#ifdef GXP_PRISM
+        t.scenesPerFrame = 2;
+#else
         t.scenesPerFrame = 1;
+#endif
         t.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         t.driverMemBlock = -1;
         TRY(sceGxmCreateRenderTarget(&t, &target));
@@ -316,9 +372,9 @@ struct Renderer {
         p.hostAllocCallback = [](void*, SceSize n) { return std::malloc(n); };
         p.hostFreeCallback = [](void*, void* ptr) { std::free(ptr); };
         p.bufferMemSize = p.vertexUsseMemSize = p.fragmentUsseMemSize = 128 * 1024;
-        if (!pool.map(p.bufferMemSize) ||
-            !vertexCode.map(p.vertexUsseMemSize, Map::Vertex, &p.vertexUsseOffset) ||
-            !fragmentCode.map(p.fragmentUsseMemSize, Map::Fragment, &p.fragmentUsseOffset))
+        if (!pool.map("pool", p.bufferMemSize) ||
+            !vertexCode.map("vertexCode", p.vertexUsseMemSize, Map::Vertex, &p.vertexUsseOffset) ||
+            !fragmentCode.map("fragmentCode", p.fragmentUsseMemSize, Map::Fragment, &p.fragmentUsseOffset))
             return false;
         p.bufferMem = pool.base;
         p.vertexUsseMem = vertexCode.base;
@@ -356,36 +412,112 @@ struct Renderer {
         TRY(sceGxmShaderPatcherCreateFragmentProgram(patcher, fragment.id,
             SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, blend, vertex.program(), &fp));
         checkpoint("Patched both programs");
-        if (!buffers[0].create() || !buffers[1].create() || !geometry.map(4096) ||
-            !atlas.map(pitch*atlasHeight*sizeof(Pixel))) return false;
-        static_assert(sizeof(Mesh) <= 4096);
+#ifdef GXP_PRISM
+        constexpr unsigned tw=atlasWidth, th=atlasHeight;
+        bool glsl=&shaders==&glslPair || &shaders==&liveGlslPair;
+        bool live=&shaders==&runtimePair || &shaders==&liveGlslPair;
+        bool loaded=live ? glass.compile(glsl?"app0:glass.frag":"app0:glass_f.cg",GXP_STAGE_FRAGMENT,glsl,"glass")
+                         : glass.load(glsl?"app0:glass_glsl_f.gxp":"app0:glass_f.gxp",GXP_STAGE_FRAGMENT);
+        if (!loaded || !glass.attach(patcher)) return false;
+        optics=sceGxmProgramFindParameterByName(glass.program(),"tint");
+        if (!optics) return check(-1,"glass uniforms");
+        TRY(sceGxmShaderPatcherCreateFragmentProgram(patcher,glass.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE,nullptr,vertex.program(),&glassFP));
+        // Keep RGB intact. Zero alpha marks glass fragments that pass opaque depth.
+        SceGxmBlendInfo mask{};
+        mask.colorMask=SCE_GXM_COLOR_MASK_A;
+        mask.alphaFunc=mask.colorFunc=SCE_GXM_BLEND_FUNC_NONE;
+        TRY(sceGxmShaderPatcherCreateFragmentProgram(patcher,fragment.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE,&mask,vertex.program(),&maskFP));
+        if (!opaque.create()) return false;
+        TRY(sceGxmTextureInitLinear(&sceneTexture,opaque.pixels.base,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,pitch,height,1));
+        TRY(sceGxmTextureSetMinFilter(&sceneTexture,SCE_GXM_TEXTURE_FILTER_LINEAR));
+        TRY(sceGxmTextureSetMagFilter(&sceneTexture,SCE_GXM_TEXTURE_FILTER_LINEAR));
+        if (!depth.map("depth",width*height*4)) return false;
+        TRY(sceGxmDepthStencilSurfaceInit(&depthSurface,SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+            SCE_GXM_DEPTH_STENCIL_SURFACE_TILED,width,depth.base,nullptr));
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&depthSurface,1.f);
+        sceGxmDepthStencilSurfaceSetBackgroundStencil(&depthSurface,0);
+#else
+        constexpr unsigned tw=pitch, th=atlasHeight;
+#endif
+        if (!buffers[0].create() || !buffers[1].create() || !geometry.map("geometry", sizeof(Mesh)) ||
+            !atlas.map("atlas", tw*th*sizeof(Pixel))) return false;
+
         buildMesh(*static_cast<Mesh*>(geometry.base));
+#ifdef GXP_PRISM
+        // Avoid random reads from uncached GPU memory during atlas generation.
+        auto* staging = static_cast<Pixel*>(std::calloc(tw*th,sizeof(Pixel)));
+        if (!staging) return check(-1,"atlas allocation");
+        paint(staging);
+        std::memcpy(atlas.base,staging,tw*th*sizeof(Pixel));
+        std::free(staging);
+#else
         paint(static_cast<Pixel*>(atlas.base));
+#endif
         TRY(sceGxmTextureInitLinear(&texture, atlas.base, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
-                                    pitch, atlasHeight, 1));
+                                    tw, th, 1));
         TRY(sceGxmTextureSetMinFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR));
         TRY(sceGxmTextureSetMagFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR));
         return true;
     }
 
-    bool drawTile(unsigned index, const float* matrix, const float* rgba, unsigned count) {
+    bool drawTile(unsigned index, const float* matrix, const float* rgba, unsigned count,
+                  const SceGxmProgramParameter* settings=nullptr) {
         void* data = nullptr;
         TRY(sceGxmReserveVertexDefaultUniformBuffer(context, &data));
         TRY(sceGxmSetUniformDataF(data, transform, 0, 16, matrix));
         TRY(sceGxmReserveFragmentDefaultUniformBuffer(context, &data));
-        TRY(sceGxmSetUniformDataF(data, color, 0, uniformWords, rgba));
+        TRY(sceGxmSetUniformDataF(data, settings ? settings : color, 0, settings ? 16 : uniformWords, rgba));
         auto* mesh = static_cast<Mesh*>(geometry.base);
         TRY(sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                       mesh->indices + 6*index, count));
+                       mesh->indices + index, count));
         return true;
     }
 
 #ifdef GXP_PRISM
     Effects effects;
+
+    bool drawGlass() {
+        const auto& mesh=*static_cast<const Mesh*>(geometry.base);
+        sceGxmSetViewport(context,480,480,272,-272,.5f,.5f);
+        sceGxmSetCullMode(context,SCE_GXM_CULL_NONE);
+        sceGxmSetFrontDepthFunc(context,SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(context,SCE_GXM_DEPTH_WRITE_DISABLED);
+        sceGxmSetFrontStencilFunc(context,SCE_GXM_STENCIL_FUNC_ALWAYS,SCE_GXM_STENCIL_OP_KEEP,
+            SCE_GXM_STENCIL_OP_KEEP,SCE_GXM_STENCIL_OP_KEEP,0xff,0xff);
+        sceGxmSetVertexProgram(context,vp);
+        sceGxmSetFragmentProgram(context,glassFP);
+        TRY(sceGxmSetVertexStream(context,0,geometry.base));
+        TRY(sceGxmSetFragmentTexture(context,0,&sceneTexture));
+        constexpr float identity[]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        float params[16]={0,0,0,-1};
+        if (!drawTile(mesh.screen.first,identity,params,mesh.screen.count,optics)) return false;
+        const float* m=glassMatrix;
+        auto view=[&](V p) {
+            auto row=[&](int i){return m[i]*p.x+m[i+1]*p.y+m[i+2]*p.z+m[i+3];};
+            return V{row(0)*width/(2.144507f*height),row(4)/2.144507f,row(12)};
+        };
+        auto point=[&](unsigned j) {
+            const float* v=mesh.vertices[mesh.indices[j]].position;
+            return view({v[0],v[1],v[2]});
+        };
+        for (unsigned i=0;i<mesh.lens.count;i+=3) {
+            unsigned j=mesh.lens.first+i;
+            V a=point(j),u=point(j+1)-a,v=point(j+2)-a;
+            V n=unit(cross(u,v));
+            if (dot(n,a-view({}))<0) n=n*(-1);
+            if (dot(n,a)>=0) continue;
+            float face[]={a.x,a.y,a.z,effects.bend?1.f/1.5f:1.f,
+                          u.x,u.y,u.z,1.7f, v.x,v.y,v.z,0, n.x,n.y,n.z,0};
+            if (!drawTile(j,m,face,3,optics)) return false;
+        }
+        return true;
+    }
 #else
     bool quad(unsigned index, const float* matrix, float light) {
         const float rgba[] = {light, light, light, 1};
-        return drawTile(index, matrix, rgba, 6);
+        return drawTile(6*index, matrix, rgba, 6);
     }
 #endif
 
@@ -399,8 +531,26 @@ struct Renderer {
         TRY(sceGxmSetVertexStream(context, 0, geometry.base));
         TRY(sceGxmSetFragmentTexture(context, shaders.sampler.resource_index, &texture));
 #ifdef GXP_PRISM
-        return effects.draw(angle, [this](unsigned tile, const float* matrix, const float* rgba, unsigned count) {
-            return drawTile(tile, matrix, rgba, count);
+        return effects.draw(angle, [this](Shape shape, const float* matrix, const float* rgba) {
+            if (shape==Glass && !effects.view) {
+                std::memcpy(glassMatrix,matrix,sizeof glassMatrix);
+                auto range=static_cast<const Mesh*>(geometry.base)->ranges[Glass];
+                float mask[uniformWords]={0,0,0,-2};
+                sceGxmSetFrontDepthFunc(context,SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+                sceGxmSetFrontDepthWriteEnable(context,SCE_GXM_DEPTH_WRITE_DISABLED);
+                sceGxmSetFragmentProgram(context,maskFP);
+                return drawTile(range.first,matrix,mask,range.count);
+            }
+            auto range=static_cast<const Mesh*>(geometry.base)->ranges[shape];
+            const bool cast=rgba[3]<-1.5f;
+            const bool overlay=cast || shape==Shadow || shape==Glow || shape==Glass;
+            sceGxmSetFrontStencilRef(context,0);
+            sceGxmSetFrontStencilFunc(context,cast?SCE_GXM_STENCIL_FUNC_EQUAL:SCE_GXM_STENCIL_FUNC_ALWAYS,
+                SCE_GXM_STENCIL_OP_KEEP,SCE_GXM_STENCIL_OP_KEEP,
+                cast?SCE_GXM_STENCIL_OP_INCR:SCE_GXM_STENCIL_OP_KEEP,0xff,0xff);
+            sceGxmSetFrontDepthFunc(context,shape==Sky?SCE_GXM_DEPTH_FUNC_ALWAYS:SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+            sceGxmSetFrontDepthWriteEnable(context,overlay?SCE_GXM_DEPTH_WRITE_DISABLED:SCE_GXM_DEPTH_WRITE_ENABLED);
+            return drawTile(range.first, matrix, rgba, range.count);
         });
 #else
         constexpr float identity[] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
@@ -423,6 +573,14 @@ struct Renderer {
         // A held menu choice must not also toggle a scene effect.
         unsigned previous = SCE_CTRL_CIRCLE | SCE_CTRL_CROSS | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE;
         bool paused = false;
+#ifdef GXP_PRISM
+        auto started = sceKernelGetProcessTimeWide();
+#ifndef GXP_CUBE_CAPTURE
+        TRY(sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG));
+        auto previousTick=started;
+        float delta=0;
+#endif
+#endif
         float angle = .69f;
         for (unsigned frame = 0; ; ++frame) {
             TRY(displayError.load());
@@ -431,42 +589,76 @@ struct Renderer {
                 if (pad.buttons & SCE_CTRL_START) return true;
                 if (pad.buttons & ~previous & SCE_CTRL_CROSS) paused = !paused;
 #ifdef GXP_PRISM
-                if (pad.buttons & ~previous & SCE_CTRL_SQUARE) effects.view = (effects.view+1)%6;
-                if (pad.buttons & ~previous & SCE_CTRL_TRIANGLE) effects.metal = !effects.metal;
-                if (pad.buttons & ~previous & SCE_CTRL_CIRCLE) effects.relief = effects.relief>0 ? 0 : 1;
-                if (pad.buttons & SCE_CTRL_UP) effects.roughness = std::min(1.f,effects.roughness+.01f);
-                if (pad.buttons & SCE_CTRL_DOWN) effects.roughness = std::max(0.f,effects.roughness-.01f);
-                if (pad.buttons & SCE_CTRL_LTRIGGER) effects.relief = std::max(0.f,effects.relief-.02f);
-                if (pad.buttons & SCE_CTRL_RTRIGGER) effects.relief = std::min(1.f,effects.relief+.02f);
-                if (pad.buttons & SCE_CTRL_LEFT) angle -= .045f;
-                if (pad.buttons & SCE_CTRL_RIGHT) angle += .045f;
+                adjust(effects, angle, pad.buttons, previous);
+#ifndef GXP_CUBE_CAPTURE
+                const auto now=sceKernelGetProcessTimeWide();
+                delta=std::min(.1f,float(now-previousTick)*1e-6f);
+                effects.camera.orbit(pad.lx,pad.ly,delta,pad.ry);
+                previousTick=now;
+#endif
 #endif
                 previous = pad.buttons;
             }
 #if defined(GXP_PRISM) && defined(GXP_CUBE_CAPTURE)
             static constexpr const char* views[] = {
                 "start", "height", "normal", "metallic", "roughness", "specular",
-                "smooth", "rough", "steel", "end"
+                "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight"
             };
             effects.view = frame <= 5 ? frame : 0;
             effects.relief = frame == 6 ? 0.f : 1.f;
             effects.roughness = frame == 7 ? .8f : 0.f;
             effects.metal = frame == 8;
-            angle = .69f + (frame == 9 ? .012f * 89 : 0.f);
+            effects.camera={};
+            if (frame==10) effects.camera.orbit(255,72,.47f);
+            if (frame==11) effects.camera.yaw+=pi;
+            if (frame>=12) {
+                effects.focusGlass(true);
+                effects.bend=frame!=13;
+            }
+            angle = frame>=12 ? .32f : .69f + (frame == 9 ? .012f * 89 : 0.f);
 #endif
             auto& buffer = buffers[back];
-            TRY(sceGxmBeginScene(context, 0, target, nullptr, nullptr, buffer.sync,
-                                 &buffer.color, nullptr));
+#ifdef GXP_PRISM
+            auto* depthTarget=&depthSurface;
+            bool refract=effects.needsGlass(angle);
+            auto& first=refract ? opaque : buffer;
+#else
+            auto& first=buffer;
+            SceGxmDepthStencilSurface* depthTarget=nullptr;
+#endif
+            TRY(sceGxmBeginScene(context, 0, target, nullptr, nullptr, first.sync,
+                                 &first.color, depthTarget));
             const bool ok = draw(angle);
             TRY(sceGxmEndScene(context, nullptr, nullptr));
             if (!ok) return false;
+#ifdef GXP_PRISM
+            if (refract) {
+                TRY(sceGxmBeginScene(context,0,target,nullptr,nullptr,buffer.sync,&buffer.color,nullptr));
+                bool composed=drawGlass();
+                TRY(sceGxmEndScene(context,nullptr,nullptr));
+                if (!composed) return false;
+            }
+#endif
             TRY(sceGxmPadHeartbeat(&buffer.color, buffer.sync));
             TRY(sceGxmDisplayQueueAddEntry(buffers[1-back].sync, buffer.sync, &buffer.pixels.base));
             if (!frame) checkpoint("First scene queued");
+#ifdef GXP_PRISM
+            if (frame==0 || frame==59 || frame==299) {
+                sceGxmDisplayQueueFinish();
+                sceGxmFinish(context);
+                auto elapsed = sceKernelGetProcessTimeWide()-started;
+                auto* fb = static_cast<const Pixel*>(buffer.pixels.base);
+                char msg[160];
+                std::snprintf(msg,sizeof msg,"display frames=%u elapsed_us=%llu fps_x10=%u bg=%08X center=%08X",
+                    frame+1, static_cast<unsigned long long>(elapsed),
+                    unsigned((frame+1)*10000000ULL/(elapsed+1)),unsigned(fb[80*pitch+80]),unsigned(fb[216*pitch+480]));
+                checkpoint(msg);
+            }
+#endif
 #ifdef GXP_CUBE_CAPTURE
 #ifdef GXP_PRISM
             const char* snapshot = views[frame];
-            constexpr unsigned last = 9;
+            constexpr unsigned last = sizeof views/sizeof *views-1;
 #else
             const char* snapshot = frame == 0 ? "start" : frame == 89 ? "end" : nullptr;
             constexpr unsigned last = 89;
@@ -497,7 +689,9 @@ struct Renderer {
             back = 1-back;
             if (!paused) {
                 angle += .012f;
+                #ifndef GXP_PRISM
                 if (angle >= 12.566371f) angle -= 12.566371f;
+#endif
             }
         }
     }
@@ -505,6 +699,11 @@ struct Renderer {
     ~Renderer() {
         auto& vertex = shaders.vertex;
         auto& fragment = shaders.fragment;
+#ifdef GXP_PRISM
+        if (maskFP) sceGxmShaderPatcherReleaseFragmentProgram(patcher,maskFP);
+        if (glassFP) sceGxmShaderPatcherReleaseFragmentProgram(patcher,glassFP);
+        if (glass.id) sceGxmShaderPatcherUnregisterProgram(patcher,glass.id);
+#endif
         if (fp) sceGxmShaderPatcherReleaseFragmentProgram(patcher, fp);
         if (vp) sceGxmShaderPatcherReleaseVertexProgram(patcher, vp);
         if (fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher, fragment.id);
@@ -552,10 +751,12 @@ bool render(void* menu, Programs* selected) {
 
 // Small CPU-drawn 3x5 font. The screen is independent of both cube shaders.
 void text(Pixel* pixels, unsigned y, const char* message, Pixel color) {
-    constexpr char alphabet[] = "01.ACEFGILOPSU VBXTRQMN";
+    constexpr char alphabet[] = "01.ACEFGILOPSU VBXTRQMN23456789DHKJWYZ";
     constexpr unsigned glyphs[] = {0x7b6f,0x2492,0x0002,0x2bed,0x7927,0x79e7,0x79e4,0x796f,
                                    0x7497,0x4927,0x7b6f,0x7be4,0x79cf,0x5b6f,0,0x5b6a,
-                                   0x6bae,0x5aad,0x7492,0x6bad,0x7b7b,0x5fed,0x5bed};
+                                   0x6bae,0x5aad,0x7492,0x6bad,0x7b7b,0x5fed,0x5bed,
+                                   0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7249,0x7bef,0x7bcf,
+                                   0x6b6e,0x5bed,0x5bad,0x124e,0x5b7d,0x5a92,0x72a7};
     static_assert(sizeof glyphs / sizeof *glyphs == sizeof alphabet - 1);
     for (unsigned i = 0; message[i] && i < 22; ++i) {
         const auto* found = std::strchr(alphabet, message[i]);
@@ -589,7 +790,10 @@ int main() {
         text(pixels, 296, "SQUARE   LIVE CG", 0xffffffff);
         text(pixels, 357, "TRIANGLE LIVE GLSL", 0xffffffff);
     }
-    text(pixels, 462, "START   EXIT", 0xffffffff);
+#ifdef GXP_PRISM_REFERENCE
+    text(pixels, 412, "R   SDK GGX", 0xffcbe833);
+#endif
+    text(pixels, 472, "START   EXIT", 0xffffffff);
     if (!check(display(pixels), "menu")) return 1;
     menu.id = -1; // OS reclaims the active scanout buffer on process exit.
     Programs* selected = nullptr;
@@ -601,6 +805,19 @@ int main() {
         SceCtrlData pad{};
         if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) continue;
         if (pad.buttons & SCE_CTRL_START) return ok ? 0 : 1;
+#ifdef GXP_PRISM_REFERENCE
+        if (released && ok && (pad.buttons & SCE_CTRL_RTRIGGER)) {
+            // Keep the same vertex program, textures and render state.
+            if (!cgPair.fragment.load("app0:reference.gxp", GXP_STAGE_FRAGMENT) ||
+                !cgPair.reflect()) {
+                text(pixels, 412, "REFERENCE FAIL", 0xff6060ff);
+                return 1;
+            }
+            checkpoint("SDK reference fragment selected");
+            selected=&cgPair;
+            break;
+        }
+#endif
         if (!(pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE))) released = true;
         else if (ok && logOk && released) {
             if (pad.buttons & (SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE)) {
@@ -621,8 +838,29 @@ int main() {
 #else
     if (!ok || !runtimePair.compile(false) || !liveGlslPair.compile(true)) return 1;
 #endif
+    firstError = 0;
+    std::memset(failedOperation,0,sizeof failedOperation);
+#ifdef GXP_PRISM
+    std::fill_n(pixels, pitch*height, 0xff301710u);
+    text(pixels, 225, "PREPARING GPU SCENE", 0xffffffff);
+#endif
     if (!ok || !render(pixels, selected)) {
         checkpoint("Render failed");
+#if defined(GXP_PRISM) && !defined(GXP_CUBE_CAPTURE)
+        char code[24];
+        std::snprintf(code,sizeof code,"FAIL 0X%08X",unsigned(firstError));
+        std::fill_n(pixels,pitch*height,0xff301710u);
+        text(pixels,65,code,0xff6060ff);
+        text(pixels,160,failedOperation,0xffffffff);
+        text(pixels,225,failedOperation+22,0xffffffff);
+        text(pixels,415,"START   EXIT",0xffffffff);
+        if (display(pixels)>=0) {
+            while (sceDisplayWaitVblankStart()>=0) {
+                SceCtrlData pad{};
+                if (sceCtrlPeekBufferPositive(0,&pad,1)>0 && (pad.buttons&SCE_CTRL_START)) break;
+            }
+        }
+#endif
         return 1;
     }
 #ifdef GXP_PRISM

@@ -1,0 +1,328 @@
+/* Private post-pass for the scalar F32 fragment instructions emitted in
+ * compile.c. Keep the original stream if it contains another instruction
+ * family, a back edge, or a layout we cannot compact. */
+typedef struct {
+    Reg a, b, addend;
+    unsigned dst, width, target;
+    char kind;
+} ScalarOp;
+
+typedef struct { uint32_t bits[4]; } TempSet;
+
+static int live_word(TempSet s, unsigned n) {
+    return (s.bits[n/32] >> (n%32)) & 1;
+}
+
+static void mark_word(TempSet *s, unsigned n) {
+    s->bits[n/32] |= 1u << (n%32);
+}
+
+static void merge_words(TempSet *s, TempSet t) {
+    for (unsigned i = 0; i < 4; ++i) s->bits[i] |= t.bits[i];
+}
+
+static int scalar_op(ScalarOp *op, uint64_t w, unsigned pc, unsigned count) {
+    unsigned tag = (unsigned)(w >> 56);
+    op->a.bank = op->b.bank = op->addend.bank = SA; /* no temporary reads by default */
+    if (tag == 0x38) {
+        op->kind = 'm';
+        op->dst = ((w >> 18)&63)*2 + ((w >> 25)&1);
+        op->width = 1;
+        op->a = (Reg){(w >> 30)&3, ((w >> 6)&63)*2 + ((w >> 35)&1)};
+    } else if (tag == 0x08) {
+        /* Absolute value and fractional-part operations used in integer
+         * conversion have different modifiers. Keep those streams intact. */
+        if ((w & (UINT64_C(1)<<38)) || (w & 0x2000)) return 0;
+        op->dst = ((w >> 22)&63)*2 + ((w >> 40)&1);
+        op->width = 1;
+        if ((w >> 48)&3) op->kind = 'c'; /* literal zero or one */
+        else {
+            op->kind = (w >> 37)&1 ? '-' : (w&4096) ? '+' : '*';
+            op->a = (Reg){(w >> 30)&3, ((w >> 6)&63)*2 + ((w >> 15)&1)};
+            op->b = (Reg){(w >> 28)&3, (w&63)*2 + ((w >> 44)&1)};
+        }
+    } else if (tag == 0x30) {
+        op->kind = 'r';
+        op->dst = 4;
+        op->width = 1;
+        op->a = (Reg){(w >> 30)&3, ((w >> 7)&63)*2 + ((w >> 35)&1)};
+    } else if (tag == 0xe0) {
+        op->kind = 's';
+        op->dst = (w >> 21)&127;
+        if (op->dst < 8 || (op->dst & 3)) return 0;
+        op->width = 4;
+        op->a = (Reg){TEMP,4};
+        op->b = (Reg){TEMP,5};
+    } else if (w == UINT64_C(0x48088a8100038103) || w == UINT64_C(0x4808868100038103)) {
+        op->a = (Reg){TEMP,4};
+        op->b = (Reg){TEMP,6};
+    } else if (tag == 0xfd || tag == 0xf8) {
+        op->kind = tag == 0xfd ? '?' : 'j';
+        op->target = pc + (w & 0xfffffu);
+        if (op->target <= pc || op->target >= count) return 0;
+    } else if (w != UINT64_C(0xfa44070000000000) && w != UINT64_C(0xf920080000000000) &&
+               w != UINT64_C(0x40c40d7e00198002)) return 0;
+    return op->dst + op->width <= 120 && op->a.word < 120 && op->b.word < 120;
+}
+
+static void compact_fragment(Image *im) {
+    ScalarOp ops[MAX_CODE] = {0};
+    unsigned char label[MAX_CODE] = {0}, group[120] = {0};
+    for (unsigned i = 0; i < im->count; ++i) {
+        ScalarOp *op = &ops[i];
+        if (!scalar_op(op,im->code[i],i,im->count)) return;
+        if (op->dst + op->width > im->temps ||
+            (op->a.bank == TEMP && op->a.word >= im->temps) ||
+            (op->b.bank == TEMP && op->b.word >= im->temps)) return;
+        if (op->kind == 's') group[op->dst] = 1;
+    }
+    /* Nested GLSL result assignments can branch to another unconditional
+     * jump. Resolve these chains before computing labels and liveness.
+     * scalar_op has already checked that all targets are forward. */
+    for (unsigned i = im->count; i-- > 0;) {
+        ScalarOp *op = &ops[i];
+        if (!op->target) continue;
+        if (ops[op->target].kind == 'j') op->target = ops[op->target].target;
+        label[op->target] = 1;
+    }
+
+    /* Lower if (x < 0) x = 0 to VMAX. Match the scalar emitter's
+     * complete comparison and assignment, never cross a branch entry. */
+    for (unsigned i = 0; i+7 < im->count; ++i) {
+        ScalarOp *q = ops+i;
+        if (q[0].kind != 'c' || ((im->code[i] >> 15)&7) != 4 ||
+            q[1].kind != 'm' || q[1].dst != 4 || q[1].a.bank != TEMP ||
+            q[2].kind != 'm' || q[2].dst != 6 || q[2].a.bank != TEMP ||
+            q[2].a.word != q[0].dst || im->code[i+3] != UINT64_C(0x4808868100038103) ||
+            q[4].kind != '?' || q[4].target != i+7 || q[5].kind != 'c' ||
+            im->code[i+5] != im->code[i] || q[6].kind != 'm' || q[6].a.bank != TEMP ||
+            q[6].a.word != q[0].dst || q[6].dst != q[1].a.word) continue;
+        unsigned j = 1;
+        while (j < 7 && !label[i+j]) ++j;
+        if (j != 7) continue;
+        q[6].kind = 'M';
+        q[6].a = q[1].a;
+        for (j = 1; j <= 5; ++j) {
+            q[j] = (ScalarOp){0};
+            q[j].kind = 'x';
+            q[j].a.bank = q[j].b.bank = q[j].addend.bank = SA;
+        }
+    }
+
+    /* Forward copies only inside a basic block. A write invalidates all
+     * aliases of that word, including staged swizzled assignments. */
+    Reg copy[120];
+    for (unsigned i = 0; i < im->count; ++i) {
+        ScalarOp *op = &ops[i];
+        if (!i || label[i] || ops[i-1].target)
+            for (unsigned j = 0; j < 120; ++j) copy[j] = (Reg){TEMP,j};
+        if (op->kind != 's' && op->kind != 0) {
+            if (op->a.bank == TEMP) op->a = copy[op->a.word];
+            if (op->b.bank == TEMP) op->b = copy[op->b.word];
+        }
+        for (unsigned j = op->dst; j < op->dst+op->width; ++j) {
+            for (unsigned k = 0; k < 120; ++k)
+                if (copy[k].bank == TEMP && copy[k].word == j) copy[k] = (Reg){TEMP,k};
+            copy[j] = (Reg){TEMP,j};
+        }
+        if (op->kind == 'm') copy[op->dst] = op->a;
+    }
+
+    /* VMAD2 takes a temporary or PA as source zero. Only contract
+     * products whose operands are still available at the add. */
+    for (unsigned i = 0; i < im->count; ++i) {
+        ScalarOp *sum = &ops[i];
+        if (sum->kind != '+' && sum->kind != '-') continue;
+        for (unsigned side = 0; side < 2; ++side) {
+            Reg product = side ? sum->b : sum->a, add = side ? sum->a : sum->b;
+            if (product.bank != TEMP || product.word < 8) continue;
+            unsigned j = i;
+            TempSet changed = {0};
+            while (j && !label[j] && !ops[j-1].target) {
+                ScalarOp *prev = &ops[--j];
+                if (prev->dst <= product.word && product.word < prev->dst+prev->width) {
+                    if (prev->kind != '*') break;
+                    Reg a = prev->a, b = prev->b;
+                    if (a.bank == SA) { Reg t = a; a = b; b = t; }
+                    if ((a.bank != TEMP && a.bank != PA) ||
+                        (a.bank == TEMP && live_word(changed,a.word)) ||
+                        (b.bank == TEMP && live_word(changed,b.word))) break;
+                    /* If the sum is not the only use, DCE keeps the product.
+                     * Do not contract across a read of that same word. */
+                    if ((add.bank == TEMP && add.word == product.word) ||
+                        (a.bank == TEMP && a.word == product.word) ||
+                        (b.bank == TEMP && b.word == product.word)) break;
+                    sum->kind = sum->kind == '+' ? 'F' : side ? 'D' : 'N';
+                    sum->a = a;
+                    sum->b = b;
+                    sum->addend = add;
+                    break;
+                }
+                if ((prev->a.bank == TEMP && prev->a.word == product.word) ||
+                    (prev->b.bank == TEMP && prev->b.word == product.word) ||
+                    (prev->addend.bank == TEMP && prev->addend.word == product.word)) break;
+                for (unsigned k = 0; k < prev->width; ++k) mark_word(&changed,prev->dst+k);
+            }
+            if (sum->kind != '+' && sum->kind != '-') break;
+        }
+    }
+
+    /* Forward branches form a DAG. Compute exact live-in sets in one
+     * reverse traversal, preserving the final pack's four sources. */
+    TempSet live[MAX_CODE+1] = {0}, conflicts[120] = {0};
+    live[im->count].bits[0] = 15;
+    for (unsigned i = im->count; i-- > 0;) {
+        ScalarOp *op = &ops[i];
+        TempSet out = live[i+1];
+        if (op->kind == 'j') out = live[op->target];
+        if (op->kind == '?') merge_words(&out,live[op->target]);
+        if (op->width == 1 && !live_word(out,op->dst)) {
+            op->kind = 'x';
+            live[i] = out;
+            continue;
+        }
+        live[i] = out;
+        for (unsigned j = op->dst; j < op->dst+op->width; ++j) {
+            merge_words(&conflicts[j],out);
+            live[i].bits[j/32] &= ~(1u << (j%32));
+        }
+        if (op->a.bank == TEMP) mark_word(&live[i],op->a.word);
+        if (op->b.bank == TEMP) mark_word(&live[i],op->b.word);
+        if (op->addend.bank == TEMP) mark_word(&live[i],op->addend.word);
+    }
+
+    /* Reserve the ABI scratch words. Allocate four aligned adjacent words
+     * per SMP before placing ordinary scalars into the gaps. */
+    unsigned reg[120], high = 8;
+    for (unsigned i = 0; i < 120; ++i) reg[i] = i < 8 ? i : 120;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (unsigned i = 8; i < im->temps; ++i) {
+            if (reg[i] != 120 || (!pass && !group[i])) continue;
+            unsigned width = pass ? 1 : 4;
+            for (unsigned base = 8; base+width <= 120; base += width) {
+                int free_range = 1;
+                for (unsigned j = 8; j < im->temps; ++j) {
+                    if (reg[j] < base || reg[j] >= base+width) continue;
+                    unsigned other = i + reg[j]-base;
+                    if (live_word(conflicts[j],other) || live_word(conflicts[other],j)) {
+                        free_range = 0;
+                        break;
+                    }
+                }
+                if (!free_range) continue;
+                for (unsigned j = 0; j < width; ++j) reg[i+j] = base+j;
+                if (high < base+width) high = base+width;
+                break;
+            }
+            if (reg[i] == 120 || high > im->temps) return;
+        }
+    }
+
+    /* Within each straight-line block, give a new definition a fresh
+     * location. A move can alias its source until either value changes.
+     * Pin the last definition of each live-out value to the graph coloring
+     * so all incoming edges agree, even across nested conditionals. */
+    unsigned dst[MAX_CODE], current[120], peak = 8;
+    unsigned limit = im->temps;
+    for (unsigned start = 0; start < im->count;) {
+        unsigned end = start+1;
+        while (end < im->count && !label[end] && !ops[end-1].target) ++end;
+        TempSet reserved = {{255,0,0,0}};
+        unsigned last[120] = {0};
+        for (unsigned i = start; i < end; ++i) {
+            if (ops[i].kind == 'x') continue;
+            for (unsigned j = 0; j < ops[i].width; ++j) last[ops[i].dst+j] = i;
+        }
+        TempSet out = end == im->count ? live[end] :
+            ops[end-1].target ? live[end-1] : live[end];
+        for (unsigned j = 0; j < im->temps; ++j) {
+            current[j] = reg[j];
+            if (live_word(out,j)) {
+                unsigned def = last[j];
+                if (ops[def].width == 4) {
+                    for (unsigned k = 0; k < 4; ++k) mark_word(&reserved,reg[ops[def].dst]+k);
+                } else mark_word(&reserved,reg[j]);
+            }
+        }
+        for (unsigned i = start; i < end; ++i) {
+            ScalarOp *op = &ops[i];
+            unsigned n = op->dst, w = op->width;
+            if (!w || op->kind == 'x') continue;
+            int pinned = n < 8;
+            for (unsigned j = n; j < n+w; ++j)
+                if (live_word(out,j) && last[j] == i) pinned = 1;
+            unsigned base = reg[n];
+            if (!pinned) {
+                TempSet taken = reserved;
+                for (unsigned j = 8; j < im->temps; ++j)
+                    if ((j < n || j >= n+w) && live_word(live[i+1],j))
+                        mark_word(&taken,current[j]);
+                if (op->kind == 'm' && op->a.bank == TEMP &&
+                    !live_word(reserved,current[op->a.word])) base = current[op->a.word];
+                else for (base = 8; base+w <= limit; base += w) {
+                    unsigned j = 0;
+                    while (j < w && !live_word(taken,base+j)) ++j;
+                    if (j == w) break;
+                }
+            }
+            if (base+w > limit) { peak = 121; break; }
+            dst[i] = base;
+            for (unsigned j = 0; j < w; ++j) current[n+j] = base+j;
+            if (base+w > peak) peak = base+w;
+        }
+        if (peak > limit) break;
+        start = end;
+    }
+
+    Compiler c = {0};
+    c.image = im;
+    unsigned count = im->count, pc[MAX_CODE+1];
+    im->count = 0;
+    im->temps = peak > limit ? high : peak;
+    for (unsigned i = 0; i < count; ++i) {
+        ScalarOp op = ops[i];
+        uint64_t w = im->code[i];
+        pc[i] = im->count;
+        if (!i || label[i] || ops[i-1].target) memcpy(current,reg,sizeof reg);
+        if (op.kind == 'x') continue;
+        if (op.a.bank == TEMP) op.a.word = current[op.a.word];
+        if (op.b.bank == TEMP) op.b.word = current[op.b.word];
+        if (op.addend.bank == TEMP) op.addend.word = current[op.addend.word];
+        Reg d = {TEMP,peak <= limit && op.width ? dst[i] : reg[op.dst]};
+        for (unsigned j = 0; j < op.width; ++j) current[op.dst+j] = d.word+j;
+        switch (op.kind) {
+        case 'm':
+            if (op.a.bank != TEMP || op.a.word != d.word) move(&c,d,op.a);
+            break;
+        case '+': case '-': case '*': alu(&c,d,op.kind,op.a,op.b); break;
+        case 'M':
+            instruction(&c,UINT64_C(0x0880000000126000) |
+                        (UINT64_C(1)<<(39+(d.word&1))) | (d.word/2<<22) |
+                        ((uint64_t)(op.a.word&1)<<44) | ((uint64_t)op.a.bank<<28) | op.a.word/2);
+            break;
+        case 'F': case 'N': case 'D':
+            instruction(&c,UINT64_C(0x0080000000000000) |
+                        (UINT64_C(1)<<(39+(d.word&1))) | (d.word/2<<22) |
+                        ((uint64_t)(op.a.bank==PA)<<34) | ((uint64_t)op.b.bank<<30) |
+                        ((uint64_t)op.addend.bank<<28) | ((uint64_t)(op.kind=='N')<<37) |
+                        ((uint64_t)(op.kind=='D')<<35) | ((uint64_t)(op.addend.word&1)<<45) |
+                        ((op.a.word&1)<<18) | ((op.b.word&1)<<20) |
+                        (op.a.word/2<<12) | (op.b.word/2<<6) | op.addend.word/2);
+            break;
+        case 'r':
+            instruction(&c,(w & (UINT64_C(1)<<41)) | UINT64_C(0x3080000000400001) | ((uint64_t)(op.a.word&1)<<35) |
+                        ((uint64_t)op.a.bank<<30) | (op.a.word/2<<7));
+            break;
+        case 'c':
+            instruction(&c,(w & ~((UINT64_C(3)<<39) | (UINT64_C(63)<<22))) |
+                        (UINT64_C(1)<<(39+(d.word&1))) | (d.word/2<<22));
+            break;
+        case 's': instruction(&c,(w & ~(UINT64_C(127)<<21)) | (d.word<<21)); break;
+        default: instruction(&c,w); break;
+        }
+    }
+    for (unsigned i = 0; i < count; ++i) if (ops[i].target) {
+        im->code[pc[i]] &= ~UINT64_C(0xfffff);
+        patch(&c,pc[i],pc[ops[i].target]);
+    }
+}

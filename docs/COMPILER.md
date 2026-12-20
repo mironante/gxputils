@@ -31,7 +31,7 @@ The embedded compiler accepts a subset of Cg with a single `main` function. Its 
 - A float4x4 uniform can multiply a vector on either side. `mul(a, mul(b, point))` applies two transforms. Direct position transforms retain the repeated dot-product path.
 - Initialized locals, assignments, nested `if` and `else`, `while` and `for` use scalar `<` and `>` comparisons. A `for` initializer can also declare an integer counter. Assignment, compound assignment and integer increment or decrement work in the update. Loop termination depends on the shader inputs.
 - Read vector lanes and uniform float4 arrays with a zero-based constant or a dynamic scalar converted using `int(expr)`. For example, `int i = int(uv.x * 4.0);` followed by `palette[i]` selects a color. Mutable local vector lanes and whole elements of initialized local arrays accept indexed assignment and compound updates. Local arrays support scalar int, float and float vectors. Initialize every element with braces in Cg or the matching array constructor in GLSL. Uniforms remain read-only. Sampler arrays and writes through multiple nested indices are unsupported. Static out-of-range subscripts fail compilation. For finite dynamic inputs, comparisons select the first element below zero and the last beyond the array. This fallback is specific to the shared source compiler. Keep indices in range for portability.
-- The general emitter is bounded to 512 instruction words, 120 temporary words and 120 secondary words. Uniform arrays use four secondary words per element, dependent sampling uses four and distinct stored literals use one each. Dynamic selection generates a linear chain of comparisons and branches. Large arrays can exhaust the instruction budget. Includes and arbitrary functions remain unsupported.
+- The general emitter is bounded to 768 instruction words before compaction, 120 temporary words and 120 secondary words. Uniform arrays use four secondary words per element, dependent sampling uses four and distinct stored literals use one each. Dynamic selection generates a linear chain of comparisons and branches. Large arrays can exhaust the instruction budget. Includes and arbitrary functions remain unsupported.
 
 ### Matrix selection and integer arithmetic
 
@@ -41,7 +41,21 @@ Scalar `int` and `uint` locals support decimal and hexadecimal literals, `u` suf
 
 The [integer emitter](../src/compiler/integer.h) uses pairs of I32MAD2 instructions for addition, subtraction and multiplication, retaining the low 32 bits. Division and remainder run a 32-step restoring division loop using integer shifts, a borrow test and subtraction. Only the fixed iteration counter uses F32. Signed division truncates toward zero. The remainder has the dividend's sign. Casts between float and integer split or combine two 16-bit halves using VPCK. Use finite, in-range inputs for float-to-integer casts. Conversion to F32 can round large integers. Integer vectors, integer shader interfaces and general bitfield intrinsics remain unsupported.
 
-The [indexed fragment pair](../tests/extended/) checks the high bit of a wrapping 32-bit product along with signed arithmetic, array stores, loop updates and dependent sampling. The [Prism example](../examples/vita/prism/) uses an eight-element float4 uniform array and dependent texture reads for GGX shading. The embedded compiler replicates zero and one across both XY swizzle selectors for scalar VMUL writes so a Y-only destination also reads the correct constant in Vita3K OpenGL.
+The embedded compiler accepts scalar Cg `rsqrt` and GLSL `inversesqrt`. For supported forward-only fragments with dependent texture samples, the [compaction pass](../src/compiler/compact.h) propagates copies, folds zero clamps to VMAX, contracts multiply-adds to VMAD2 and reuses dead temporary words. Multiply-add contraction can change rounding. Unsupported instruction layouts and loops retain the original emission.
+
+To measure the Prism material shader, run these commands with a local SDK on PATH and unused output filenames.
+
+```sh
+gxputils compile examples/vita/prism/prism_f.cg --stage fragment -o local.gxp
+psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
+gxputils compare local.gxp sdk.gxp
+```
+
+The optimized shader has 384 primary instructions and no secondary instructions, down from 568 primary instructions. The SDK emits 162 primary and 44 secondary instructions. The files differ. Static counts alone cannot predict GPU time.
+
+The [indexed fragment pair](../tests/extended/) checks the high bit of a wrapping 32-bit product along with signed arithmetic, array stores, loop updates and dependent sampling. The [Prism example](../examples/vita/prism/) uses a 21-element float4 uniform array and dependent texture reads for GGX shading. The embedded compiler replicates zero and one across both XY swizzle selectors for scalar VMUL writes so a Y-only destination also reads the correct constant in Vita3K OpenGL.
+
+The [fragment compactor](../src/compiler/compact.h) forwards copies within basic blocks, threads unconditional branch chains, eliminates unused scalar writes and assigns noninterfering temporaries to common storage. Texture samples retain aligned four-word destinations. It runs on the supported F32 dependent-sampling subset. Unknown operations, integer conversion sequences, back edges or a larger resulting register footprint keep the original allocation.
 
 ### Embedded GLSL
 

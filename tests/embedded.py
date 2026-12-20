@@ -105,11 +105,30 @@ with tempfile.TemporaryDirectory() as tmp:
         return expected
 
     prism = root / "examples/vita/prism"
-    assert parity(prism / "prism_f.cg","fragment") == parity(prism / "prism.frag","fragment")
+    ggx = parity(prism / "prism_f.cg", "fragment")
+    assert ggx == parity(prism / "prism.frag", "fragment")
+
+    def field(offset, size=4):
+        return int.from_bytes(ggx[offset:offset+size], "little")
+
+    # F32 dependent samples use the same parameter and query precision as
+    # psp2cgc -O3. The earlier compiler wrote the packed F16 pair instead.
+    assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
+    assert field(0x98 + field(0x98)) == 0x301
+    assert 8 <= field(0x34, 2) <= 48
+    assert 0 < field(0x3c) <= 400
     # A scalarized Y write must still see one when reading the X selector.
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
+    assert listing.count("SMP 2D.sample") == listing.count("SMP_SPEC") == 6
+    assert "partial 0, unknown 0" in listing
     assert ".y, #0.11xx, c1.yyyy" in listing
     assert ".y, #0.x1xx, c1.yyyy" not in listing
+    assert listing.count("VMAD2") >= 80 and listing.count("VMAX") >= 10
+    glass = parity(prism / "glass_f.cg", "fragment")
+    assert glass == parity(prism / "glass.frag", "fragment")
+    lens = subprocess.check_output([desktop, "disasm", folder / "glass_f.cg.gxp"], text=True)
+    assert lens.count("VRSQ ") == 2 and "VRCP " in lens
+    assert "partial 0, unknown 0" in lens
     extended = root / "tests/extended"
     m = parity(extended / "matrix_v.cg", "vertex")
     assert m == parity(extended / "matrix.vert", "vertex")

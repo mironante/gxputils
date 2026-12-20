@@ -9,7 +9,7 @@ int main(int argc, char **argv) {
     size_t n, pos;
     GxpProgram program;
     if (argc == 3 || argc == 4) {
-        char source[4096];
+        char source[8192];
         FILE *f = fopen(argv[1],"rb");
         CHECK(f);
         size_t length = fread(source,1,sizeof source,f);

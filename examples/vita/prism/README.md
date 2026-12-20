@@ -1,6 +1,6 @@
 # GXP Prism
 
-GXP Prism is a C++20 VitaSDK example using `gxp::core` without `libshacccg.suprx`. It renders a rippled glass sphere between machined copper and steel. Watch the moving highlight cross the grooves, then pause the light and toggle the bump map to compare the surfaces.
+Prism 01.40 is a native 960 x 544 GXM material showcase. A red metallic sphere sits above a pedestal surrounded by a chrome cube, copper icosahedron, blue torus knot, white capsule, refractive glass octahedron and emissive dodecahedron. Orbit the camera to see the objects behind the sphere. The foreground shows a brick wall, riveted steel crate and stucco sphere.
 
 ## Build and run
 
@@ -11,46 +11,55 @@ export VITASDK=/usr/local/vitasdk
 export PATH="$VITASDK/bin:$PATH"
 cmake --preset desktop
 cmake --build --preset desktop
-cmake --preset vita -DGXP_BUILD_VITA_PRISM=ON -DGXP_PRISM_CAPTURE=OFF
+cmake --preset vita -DGXP_BUILD_VITA_PRISM=ON -DGXP_PRISM_CAPTURE=OFF -DGXP_PRISM_REFERENCE_GXP=
 cmake --build --preset vita
 ```
 
-Install `build/vita/examples/vita/prism/gxp-prism.vpk` as **GXP Prism 01.10** (`GXPP00001`). The menu validates both packaged shader pairs before enabling GPU work. Release the buttons, then choose Cross for packaged Cg, Circle for packaged GLSL, Square for live Cg or Triangle for live GLSL. Relaunch to switch language.
+Install `build/vita/examples/vita/prism/gxp-prism.vpk` as **GXP Prism** (`GXPP00001`). The menu checks the packaged programs before submitting GPU work. Choose Cross for packaged Cg, Circle for packaged GLSL, Square for runtime Cg or Triangle for runtime GLSL. Relaunch to change modes. The live modes use the C99 compiler in `gxp::core` without `libshacccg.suprx`.
 
 | During the scene | Action |
 | --- | --- |
-| Cross | Pause or resume the key light |
-| Left / Right | Move the light, even when paused |
-| Circle | Switch between smooth and full bump strength |
+| Left stick | Orbit horizontally and vertically |
+| Right stick up / down | Zoom in / out |
+| Select | Switch between the glass close-up and the default camera |
+| Cross | Pause or resume animation |
+| Left / Right | Step through animation, including while paused |
+| Circle | Toggle bump mapping |
 | L / R | Decrease or increase bump strength |
 | Up / Down | Raise roughness or lower it back to the original map |
-| Square | Cycle through height, normal, metallic, roughness, specular and shaded views |
-| Triangle | Switch the center sphere between glass and steel |
+| Square | Cycle through height, object-space normal, metallic, roughness, specular reflectance and shaded views |
+| Triangle | Toggle refraction in the glass close-up or switch between red and steel in the overview |
 | Start | Exit |
 
-## How the materials work
+## Renderer
 
-The [shared renderer](../cube/main.cpp) uses the cube's matrix and UV vertex shaders and asset filenames. It checks the fragment uniform array before uploading eight float4 values per draw. The spheres are textured quads with a fixed orthographic view.
+[Scene code](scene.hpp) builds indexed meshes and a 2048 x 2048 texture atlas at startup. Separate atlas regions hold smooth and perturbed normals, height, base color, metalness and roughness. The shared [renderer](../cube/main.cpp) uses perspective projection, a 50 degree vertical field of view, a tiled depth/stencil surface and the native color buffer. The display pitch includes padding to 1024 pixels. No CPU shading fallback is active.
 
-At startup [scene.hpp](scene.hpp) generates a 1024 x 2048 RGBA atlas. The material tiles hold metallic, roughness, specular and height in RGBA order. Differences between neighboring heights give a gradient that is projected onto the sphere's tangent plane. The shader blends the smooth and perturbed normals using the bump control. Bumps change lighting and reflections while preserving the silhouette.
+The [Cg](prism_f.cg) and [GLSL](prism.frag) fragment programs evaluate GGX for the directional key and two moving point lights. A cool fill and two colored spotlights contribute diffuse lighting. Directions, attenuation and cone weights are evaluated at each object's center. GXM evaluates normal-dependent lighting per fragment. Key shadows use projected mesh silhouettes with a stencil to avoid repeated darkening. The remaining soft floor shadows and light pools use textured decals.
 
-The [Cg](prism_f.cg) and [GLSL](prism.frag) fragment shaders evaluate a moving directional light per pixel using GGX, Smith-Schlick masking and Schlick Fresnel. Roughness blends sharp and filtered studio reflections. The glass lookup uses refraction through two interfaces at an index of 1.52 and colored absorption. The CPU precomputes these optical paths for the fixed camera. Floor reflections, moving shadows and focused light under the glass are approximations.
+Press Cross to pause, then Select to see the green object split across the glass facets. Triangle switches between refracted and straight rays with the same reflection and tint. Select returns to the overview. Diagnostic map views bypass transmission.
+
+The first GXM pass stores the opaque scene and marks visible glass pixels in alpha using the scene depth test. The [glass fragment shader](glass_f.cg) reconstructs the incident ray per pixel and applies Snell's law with a glass index of 1.5. It projects a fixed travel distance into the current image and blends the sampled color with a Fresnel reflection. This approximation cannot recover offscreen objects or trace a second exit surface. The renderer skips the second pass when the central sphere fully hides the glass. The extra color buffer uses 1024 x 544 RGBA8 storage for a 960 x 544 image.
+
+## Optional local SDK comparison
+
+To isolate compiler behavior, compile `prism_f.cg` with your local `psp2cgc` using the `sce_fp_psp2` profile and `-O3`. Set `-DGXP_PRISM_REFERENCE_GXP=/absolute/path/to/reference.gxp` when configuring the interactive build and rebuild. That VPK adds **R** to the menu. It replaces only the fragment program for that run. The camera, scene, vertex shader and GXM setup are shared. Recompile the reference after changing the material shader. Clear the option before distributing a build.
 
 ## Capture and diagnostics
 
-For the automated Vita3K OpenGL check use a separate build and the **Prism Capture** application (`GXPP00002`). This test submits GPU work automatically.
+Build the automated **Prism Capture** application (`GXPP00002`) separately for Vita3K OpenGL.
 
 ```sh
 cmake --preset vita -B build/prism-capture -DGXP_BUILD_VITA_PRISM=ON -DGXP_PRISM_CAPTURE=ON
 cmake --build build/prism-capture
 ```
 
-Install `build/prism-capture/examples/vita/prism/gxp-prism.vpk` in Vita3K, launch it and wait for `Prism complete` in `ux0:data/gxputils/prism.txt`. Verify that all 40 `prism-*.rgba` files are fresh and run
+Install `build/prism-capture/examples/vita/prism/gxp-prism.vpk`, launch it and wait for `Prism complete` in `ux0:data/gxputils/prism.txt`. The 56 raw RGBA8 frames require about 112 MiB. Check that all files are fresh and run
 
 ```sh
 python3 tools/check_prism.py /path/to/storage/ux0/data/gxputils
 ```
 
-The checker compares ten views across all four modes, verifies compiler profiles and probes material variation. The five map views and the smooth, rough and steel comparisons keep the initial light angle. The final view advances the light by 89 animation steps. Vita3K OpenGL passed these checks. Physical hardware timing and controls remain unverified.
+The checker compares fourteen views across all four compiler paths, checks native frame size, material variation, motion, camera orbit, localized refraction and compiler profiles. A successful emulator capture does not establish physical Vita performance.
 
-For a CPU or live compilation failure, inspect the most recent log entries for a missing file, source offset or binding mismatch. A graphics failure logs the last GXM operation and error code when available. If the menu fails, check the package ID and rebuild both the desktop compiler and the VPK.
+For hardware testing, compare Cross with R if available. Record the menu choice and last lines of `ux0:data/gxputils/prism.txt`. A failure before the scene may indicate a missing file, compiler error or binding mismatch. GXM failures log the failed operation and error code. The interactive build displays the error until Start when scanout is available. Memory mapping failures include the requested and mapped byte counts. Frame checkpoints at 1, 60 and 300 record cumulative time, average FPS in tenths and two framebuffer pixels. The first frame includes startup synchronization.

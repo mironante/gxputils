@@ -167,8 +167,10 @@ static void put(uint8_t *p, unsigned offset, uint32_t value) {
 
 typedef struct { Token name; unsigned flags, count, resource; } Parameter;
 
+enum { MAX_CODE = 768 };
+
 typedef struct {
-    uint64_t code[512];
+    uint64_t code[MAX_CODE];
     Parameter params[18];
     uint32_t literals[120];
     unsigned literal_count, dependent, extended;
@@ -196,7 +198,7 @@ typedef struct {
 
 static void instruction(Compiler *c, uint64_t word) {
     Image *im = c->image;
-    if (im->count == 512) c->failed = 1;
+    if (im->count == MAX_CODE) c->failed = 1;
     else im->code[im->count++] = word;
 }
 
@@ -235,6 +237,16 @@ static void move(Compiler *c, Reg d, Reg a) {
         (1u << (24+(d.word & 1))) | (d.word/2 << 18) | (a.word/2 << 6));
 }
 
+static void alu(Compiler *c, Reg d, char op, Reg a, Reg b) {
+    /* VADD can negate its first source. Split the xxxx/yyyy swizzle
+     * across the low word and the high swizzle field. */
+    uint64_t swizzle = a.word & 1 ? UINT64_C(0x0004000000248000) : 0;
+    instruction(c,UINT64_C(0x0880000000000000) | swizzle |
+        ((uint64_t)(b.word & 1) << 44) | (UINT64_C(1) << (39+(d.word & 1))) |
+        ((uint64_t)(op == '-') << 37) | ((uint64_t)(op == 'a') << 38) | ((uint64_t)a.bank << 30) | ((uint64_t)b.bank << 28) |
+        (d.word/2 << 22) | (a.word/2 << 6) | b.word/2 | (op == 'f' ? 0x2000 : op == '*' || op == 'a' ? 0 : 0x1000));
+}
+
 static Reg arithmetic(Compiler *c, char op, Reg a, Reg b) {
     Reg d = alloc_word(c);
     if (op == '/') {
@@ -245,13 +257,7 @@ static Reg arithmetic(Compiler *c, char op, Reg a, Reg b) {
         op = '*';
     }
     if (op == '-') { Reg t = a; a = b; b = t; }
-    /* VADD can negate its first source. Split the xxxx/yyyy swizzle
-     * across the low word and the high swizzle field. */
-    uint64_t swizzle = a.word & 1 ? UINT64_C(0x0004000000248000) : 0;
-    instruction(c,UINT64_C(0x0880000000000000) | swizzle |
-        ((uint64_t)(b.word & 1) << 44) | (UINT64_C(1) << (39+(d.word & 1))) |
-        ((uint64_t)(op == '-') << 37) | ((uint64_t)(op == 'a') << 38) | ((uint64_t)a.bank << 30) | ((uint64_t)b.bank << 28) |
-        (d.word/2 << 22) | (a.word/2 << 6) | b.word/2 | (op == 'f' ? 0x2000 : op == '*' || op == 'a' ? 0 : 0x1000));
+    alu(c,d,op,a,b);
     return d;
 }
 
@@ -628,6 +634,17 @@ static int atom(Compiler *c, Value *v) {
         NEED(TAKE(l,"(") && expression(c,v) && v->width == 1 && TAKE(l,")"));
         if (!v->integral) v->lane[0] = from_float(c,v->lane[0]);
         v->integral = type;
+    } else if (l->glsl ? TAKE(l,"inversesqrt") : TAKE(l,"rsqrt")) {
+        Value input;
+        NEED(TAKE(l,"(") && expression(c,&input) && input.width == 1 && TAKE(l,")"));
+        to_float(c,&input);
+        Reg b = input.lane[0];
+        instruction(c,UINT64_C(0x3080020000400001) | ((uint64_t)(b.word & 1) << 35) |
+                    ((uint64_t)b.bank << 30) | (b.word/2 << 7));
+        *v = vector(TEMP,c->next,1);
+        Reg d = alloc_word(c);
+        move(c,d,(Reg){TEMP,4});
+        c->image->extended = 1;
     } else if (TAKE(l,"~")) {
         NEED(++c->depth <= 32 && atom(c,v) && v->integral);
         --c->depth;
@@ -1207,6 +1224,8 @@ static int prepare_sampler(Compiler *c) {
     return 1;
 }
 
+#include "compiler/compact.h"
+
 static int general(Lexer *l, Image *im) {
     Compiler state = {0};
     Compiler *c = &state;
@@ -1271,7 +1290,7 @@ static int general(Lexer *l, Image *im) {
     NEED(!l->bad && !l->token.n && !c->failed);
     if (im->fp) {
         NEED(!im->iterator || !c->sampler.n || im->query);
-        if (im->query) im->params[im->num++] = (Parameter){c->sampler,im->dependent ? 0x20402u : 0x10402u,1,0};
+        if (im->query) im->params[im->num++] = (Parameter){c->sampler,0x10402u,1,0};
         im->pa = im->dependent || !im->query ? (im->iterator || im->dependent ? 2 : 0) : im->iterator ? 8 : 4;
         instruction(c,UINT64_C(0x40c40d7e00198002));
     } else {
@@ -1376,7 +1395,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         put(p,vary+16,4);
         if (im->query) {
             put(p,0x98,queries-0x98);
-            put(p,queries,dependent || im->packed ? 0x302 : 0x301);
+            put(p,queries,im->packed ? 0x302 : 0x301);
         }
         if (im->query && !dependent) {
             put(p,vary+12,0x10001+im->iterator);
@@ -1441,6 +1460,7 @@ static GxpResult compile_source(int extended_only, int is_glsl, GxpStage stage, 
             return GXP_UNSUPPORTED_SOURCE;
         }
     }
+    if (im.fp && im.dependent) compact_fragment(&im);
     if (extended_only && !im.extended && !im.dependent) return GXP_UNSUPPORTED_SOURCE;
     return emit(&im,output,capacity,size);
 }
