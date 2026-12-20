@@ -181,7 +181,7 @@ struct Poly {
         m.grid(1,1,0,0,1,1,[](float u,float v){return V{2*u-1,1-2*v,0};});
         for (unsigned i=0;i<4;++i) {
             auto& v=m.vertices[m.nv-4+i];
-            v.uv[0]=float(i%2)*width/pitch;
+            v.uv[0]=float(i%2);
             v.uv[1]=float(i/2);
         }
     }
@@ -320,7 +320,7 @@ struct Effects {
     Camera camera;
     float relief=1,roughness=0;
     int view=0;
-    bool metal=false, focus=false, bend=true;
+    bool metal=false, focus=false, bend=true, transmission=true;
     void focusGlass(bool enabled) {
         focus=enabled;
         camera=focus ? Camera{-1.89f,.12f,4.f} : Camera{};
@@ -334,7 +334,7 @@ struct Effects {
     }
     static V heroCenter(float t) { return {0,1.7f+.08f*std::sin(t*1.2f),0}; }
     bool needsGlass(float t) const {
-        if (view) return false;
+        if (view || !transmission) return false;
         // The hero contains a radius 1.55 disk perpendicular to the sightline.
         // If the whole lens lies behind that disk's cone, skip the second pass.
         V eye=originFor(turn(camera.yaw,-camera.elevation));
@@ -450,7 +450,7 @@ struct Effects {
         }
         if (!drawObject(Ball,warm,{},white*.14f,{},V{8,.67f,.19f}) ||
             !drawObject(Ball,cool,{},white*.14f,{},V{.18f,.91f,8})) return false;
-        if (!view && !needsGlass(t)) return true;
+        if (transmission && !view && !needsGlass(t)) return true;
         return drawObject(Glass,samples[4],turn(.62f*t,.248f*t),white,palette[4],{.03f,.06f,.09f},.47f);
     }
 };

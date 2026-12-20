@@ -10,7 +10,7 @@ def main():
     root = parser.parse_args().folder
     check_profiles(root / "prism.txt", "Prism")
     views = ("start", "height", "normal", "metallic", "roughness", "specular",
-             "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight")
+             "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight", "single")
 
     def rgb(frame, x, y):
         i = (960*y+x)*4
@@ -35,6 +35,10 @@ def main():
             continue
         if moment == "glass":
             refracted = frame
+        if moment == "single":
+            changed = sum(abs(a-b)>10 for a,b in zip(refracted[1::4],frame[1::4]))
+            if not 2000 < changed < 50000:
+                raise ValueError(f"Unexpected single-pass glass difference ({changed} pixels)")
         if moment == "straight":
             # Same camera, lighting, normals and Fresnel. Only eta changes.
             moved = 0

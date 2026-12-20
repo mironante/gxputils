@@ -116,14 +116,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 400
+    assert 0 < field(0x3c) <= 346
     # A scalarized Y write must still see one when reading the X selector.
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     assert listing.count("SMP 2D.sample") == listing.count("SMP_SPEC") == 6
     assert "partial 0, unknown 0" in listing
     assert ".y, #0.11xx, c1.yyyy" in listing
     assert ".y, #0.x1xx, c1.yyyy" not in listing
-    assert listing.count("VMAD2") >= 80 and listing.count("VMAX") >= 10
+    assert listing.count("VMAD2") >= 55 and listing.count("VMAX") >= 10
+    assert "VMAD2.F32" in listing and ".xy, " in listing
+    assert "VDUAL F32 VDP " in listing and "|| VMOV i2.xyz" in listing
+    assert "VDP3 " in listing and ".yzw, i2.xyz" in listing
+    assert "coord=pa0.F32 sampler=sa2" in listing
+    assert "40800d7e00198002" in listing
+    assert field(0x18) == 0x20000000 and field(0x44) == 28
+    assert field(0x78) == 1 and field(0x7c + field(0x7c)) == 14
+    assert listing.count("LDA 32") == 21 and listing.count("WDF drc=0") == 6
+    assert "offset=#80" in listing and "NOP end" in listing
     glass = parity(prism / "glass_f.cg", "fragment")
     assert glass == parity(prism / "glass.frag", "fragment")
     lens = subprocess.check_output([desktop, "disasm", folder / "glass_f.cg.gxp"], text=True)

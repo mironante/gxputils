@@ -65,6 +65,8 @@ static int scalar_op(ScalarOp *op, uint64_t w, unsigned pc, unsigned count) {
     return op->dst + op->width <= 120 && op->a.word < 120 && op->b.word < 120;
 }
 
+#include "vector.h"
+
 static void compact_fragment(Image *im) {
     ScalarOp ops[MAX_CODE] = {0};
     unsigned char label[MAX_CODE] = {0}, group[120] = {0};
@@ -274,8 +276,24 @@ static void compact_fragment(Image *im) {
         start = end;
     }
 
+    unsigned base = (6+im->literal_count+3u)&~3u;
+    if (im->uniforms >= 64 && !(im->uniforms%4) && im->uniforms+base <= 120) {
+        im->uniform_base = base;
+        for (unsigned i = 0; i < im->count; ++i) {
+            ScalarOp *op = ops+i;
+            Reg *src[] = {&op->a,&op->b,&op->addend};
+            for (unsigned j = 0; j < 3; ++j) {
+                Reg *r = src[j];
+                if (r->bank == SA)
+                    r->word = r->word < im->uniforms ? base+r->word : 2+r->word-im->uniforms;
+            }
+            if (op->kind == 's')
+                im->code[i] = (im->code[i] & ~(UINT64_C(63)<<7)) | (1u<<7);
+        }
+    }
     Compiler c = {0};
     c.image = im;
+    ScalarOp issued[MAX_CODE];
     unsigned count = im->count, pc[MAX_CODE+1];
     im->count = 0;
     im->temps = peak > limit ? high : peak;
@@ -290,6 +308,8 @@ static void compact_fragment(Image *im) {
         if (op.addend.bank == TEMP) op.addend.word = current[op.addend.word];
         Reg d = {TEMP,peak <= limit && op.width ? dst[i] : reg[op.dst]};
         for (unsigned j = 0; j < op.width; ++j) current[op.dst+j] = d.word+j;
+        issued[im->count] = op;
+        issued[im->count].dst = d.word;
         switch (op.kind) {
         case 'm':
             if (op.a.bank != TEMP || op.a.word != d.word) move(&c,d,op.a);
@@ -323,6 +343,7 @@ static void compact_fragment(Image *im) {
     }
     for (unsigned i = 0; i < count; ++i) if (ops[i].target) {
         im->code[pc[i]] &= ~UINT64_C(0xfffff);
-        patch(&c,pc[i],pc[ops[i].target]);
+        issued[pc[i]].target = pc[ops[i].target];
     }
+    schedule_vectors(im,issued,pc,label);
 }

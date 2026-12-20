@@ -3,6 +3,7 @@ compile_stage(vertex prism_v ../cube/cube_v.cg)
 compile_stage(vertex prism_glsl_v ../cube/cube.vert)
 compile_stage(fragment prism_f)
 compile_stage(fragment prism_glsl_f prism.frag)
+compile_stage(fragment copy_f ../cube/cube_f.cg)
 compile_stage(fragment glass_f)
 compile_stage(fragment glass_glsl_f glass.frag)
 add_executable(gxp_prism ../cube/main.cpp)
@@ -20,14 +21,20 @@ else()
     set(prism_name "GXP Prism")
 endif()
 set(GXP_PRISM_REFERENCE_GXP "" CACHE FILEPATH "Optional locally compiled SDK fragment for hardware comparison")
+set(GXP_PRISM_REFERENCE_GLASS "" CACHE FILEPATH "Optional local SDK glass fragment")
 if(GXP_PRISM_REFERENCE_GXP AND NOT GXP_PRISM_CAPTURE)
     target_compile_definitions(gxp_prism PRIVATE GXP_PRISM_REFERENCE)
     set(reference_asset FILE "${GXP_PRISM_REFERENCE_GXP}" reference.gxp)
+    if(GXP_PRISM_REFERENCE_GLASS)
+        target_compile_definitions(gxp_prism PRIVATE GXP_REFERENCE_GLASS)
+        list(APPEND reference_asset FILE "${GXP_PRISM_REFERENCE_GLASS}" reference_glass.gxp)
+    endif()
 endif()
 vita_create_self(prism.self gxp_prism)
 # Use the common renderer's asset slots so both programs share its reflection checks.
-vita_create_vpk(gxp-prism.vpk ${prism_id} prism.self NAME "${prism_name}" VERSION "01.40"
+vita_create_vpk(gxp-prism.vpk ${prism_id} prism.self NAME "${prism_name}" VERSION "01.50"
     ${reference_asset}
+    FILE "${CMAKE_CURRENT_BINARY_DIR}/copy_f.gxp" copy_f.gxp
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/glass_f.cg" glass_f.cg
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/glass.frag" glass.frag
     FILE "${CMAKE_CURRENT_BINARY_DIR}/glass_f.gxp" glass_f.gxp

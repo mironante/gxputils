@@ -103,10 +103,12 @@ These priorities describe the order of work. Each milestone below retains its ow
 ## Vita integration
 
 - [x] Build [GXP Prism](examples/vita/prism/) with native 960 x 544 GPU shading, perspective mesh rendering, analog orbit and zoom, projected shadows and six lights.
-- [x] Correct F32 sampler metadata and compact forward-branch fragment programs. Check packaged and runtime Cg and GLSL with 56 Vita3K frames.
+- [x] Correct F32 sampler metadata and compact forward-branch fragment programs. Check packaged and runtime Cg and GLSL with 60 Vita3K frames.
 - [x] Add scalar reciprocal square root, VMAD2 contraction and zero-clamp folding for the Prism shaders. Compare refracted and straight rays in a glass close-up.
-- [ ] Match the SDK GGX instruction streams, including secondary uniform loads, vector operations and dual issue.
-- [ ] Verify the new GPU programs, controls and frame rate on physical Vita. Compare the same scene against the optional SDK fragment if the black screen returns.
+- [x] Emit secondary default-buffer loads, paired XY arithmetic, VDP3 and dual-issue VDP with VMOV in the embedded fragment compiler.
+- [ ] Match the SDK GGX streams. Compare the remaining scalar arithmetic, secondary predicate setup, internal registers and instruction ordering.
+- [x] Confirm that 01.50 renders on physical Vita.
+- [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.
 
 - [x] Cross-build the [C++ inspector](examples/vita/inspect/) as a VPK using the same C API as the desktop CLI.
 - [ ] Verify the inspection report on a physical Vita.

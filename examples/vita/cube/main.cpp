@@ -29,7 +29,7 @@ namespace {
 #ifdef GXP_PRISM
 using namespace prism;
 constexpr auto logPath = "ux0:data/gxputils/prism.txt";
-constexpr auto appName = "PRISM GPU 01.40";
+constexpr auto appName = "PRISM GPU 01.50";
 constexpr auto capturePath = "ux0:data/gxputils/prism-%s-%s.rgba";
 #else
 using namespace cube;
@@ -258,6 +258,9 @@ struct Programs {
     }
 };
 
+#ifdef GXP_REFERENCE_GLASS
+bool sdkGlass=false;
+#endif
 Programs cgPair, glslPair, runtimePair, liveGlslPair;
 std::atomic<int> displayError{};
 
@@ -277,12 +280,12 @@ struct Buffer {
     SceGxmColorSurface color{};
     SceGxmSyncObject* sync = nullptr;
 
-    bool create() {
-        constexpr unsigned bytes = pitch * height * sizeof(Pixel);
+    bool create(unsigned stride=pitch) {
+        const unsigned bytes = stride * height * sizeof(Pixel);
         if (!pixels.allocate(bytes, true) || !pixels.map("pixels", bytes)) return false;
         TRY(sceGxmColorSurfaceInit(&color, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
             SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-            width, height, pitch, pixels.base));
+            width, height, stride, pixels.base));
         TRY(sceGxmSyncObjectCreate(&sync));
         return true;
     }
@@ -295,7 +298,10 @@ struct Buffer {
 #ifdef GXP_PRISM
 void adjust(Effects& effects, float& angle, unsigned buttons, unsigned previous) {
     if (buttons & ~previous & SCE_CTRL_SQUARE) effects.view = (effects.view+1)%6;
-    if (buttons & ~previous & SCE_CTRL_SELECT) {
+    if ((buttons & SCE_CTRL_LTRIGGER) && (buttons & ~previous & SCE_CTRL_SELECT)) {
+        effects.transmission=!effects.transmission;
+        checkpoint(effects.transmission ? "Refraction enabled" : "Single pass glass");
+    } else if (buttons & ~previous & SCE_CTRL_SELECT) {
         effects.focusGlass(!effects.focus);
         if (effects.focus) angle=.32f;
     }
@@ -328,7 +334,9 @@ struct Renderer {
 #ifdef GXP_PRISM
     Block depth;
     Buffer opaque;
-    Shader glass;
+    Shader glass, copyShader;
+    SceGxmFragmentProgram* copyFP=nullptr;
+    const SceGxmProgramParameter* copyTint=nullptr;
     SceGxmFragmentProgram *glassFP=nullptr, *maskFP=nullptr;
     const SceGxmProgramParameter* optics=nullptr;
     SceGxmTexture sceneTexture{};
@@ -416,7 +424,16 @@ struct Renderer {
         constexpr unsigned tw=atlasWidth, th=atlasHeight;
         bool glsl=&shaders==&glslPair || &shaders==&liveGlslPair;
         bool live=&shaders==&runtimePair || &shaders==&liveGlslPair;
-        bool loaded=live ? glass.compile(glsl?"app0:glass.frag":"app0:glass_f.cg",GXP_STAGE_FRAGMENT,glsl,"glass")
+        if (!copyShader.load("app0:copy_f.gxp",GXP_STAGE_FRAGMENT) || !copyShader.attach(patcher)) return false;
+        copyTint=sceGxmProgramFindParameterByName(copyShader.program(),"tint");
+        if (!copyTint) return check(-1,"copy uniforms");
+        TRY(sceGxmShaderPatcherCreateFragmentProgram(patcher,copyShader.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE,nullptr,vertex.program(),&copyFP));
+        bool loaded=
+#ifdef GXP_REFERENCE_GLASS
+            sdkGlass ? glass.load("app0:reference_glass.gxp",GXP_STAGE_FRAGMENT) :
+#endif
+            live ? glass.compile(glsl?"app0:glass.frag":"app0:glass_f.cg",GXP_STAGE_FRAGMENT,glsl,"glass")
                          : glass.load(glsl?"app0:glass_glsl_f.gxp":"app0:glass_f.gxp",GXP_STAGE_FRAGMENT);
         if (!loaded || !glass.attach(patcher)) return false;
         optics=sceGxmProgramFindParameterByName(glass.program(),"tint");
@@ -429,8 +446,8 @@ struct Renderer {
         mask.alphaFunc=mask.colorFunc=SCE_GXM_BLEND_FUNC_NONE;
         TRY(sceGxmShaderPatcherCreateFragmentProgram(patcher,fragment.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
             SCE_GXM_MULTISAMPLE_NONE,&mask,vertex.program(),&maskFP));
-        if (!opaque.create()) return false;
-        TRY(sceGxmTextureInitLinear(&sceneTexture,opaque.pixels.base,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,pitch,height,1));
+        if (!opaque.create(width)) return false;
+        TRY(sceGxmTextureInitLinear(&sceneTexture,opaque.pixels.base,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,width,height,1));
         TRY(sceGxmTextureSetMinFilter(&sceneTexture,SCE_GXM_TEXTURE_FILTER_LINEAR));
         TRY(sceGxmTextureSetMagFilter(&sceneTexture,SCE_GXM_TEXTURE_FILTER_LINEAR));
         if (!depth.map("depth",width*height*4)) return false;
@@ -463,12 +480,12 @@ struct Renderer {
     }
 
     bool drawTile(unsigned index, const float* matrix, const float* rgba, unsigned count,
-                  const SceGxmProgramParameter* settings=nullptr) {
+                  const SceGxmProgramParameter* settings=nullptr, unsigned words=16) {
         void* data = nullptr;
         TRY(sceGxmReserveVertexDefaultUniformBuffer(context, &data));
         TRY(sceGxmSetUniformDataF(data, transform, 0, 16, matrix));
         TRY(sceGxmReserveFragmentDefaultUniformBuffer(context, &data));
-        TRY(sceGxmSetUniformDataF(data, settings ? settings : color, 0, settings ? 16 : uniformWords, rgba));
+        TRY(sceGxmSetUniformDataF(data, settings ? settings : color, 0, settings ? words : uniformWords, rgba));
         auto* mesh = static_cast<Mesh*>(geometry.base);
         TRY(sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                        mesh->indices + index, count));
@@ -477,6 +494,7 @@ struct Renderer {
 
 #ifdef GXP_PRISM
     Effects effects;
+    bool loggedGlass=false;
 
     bool drawGlass() {
         const auto& mesh=*static_cast<const Mesh*>(geometry.base);
@@ -487,12 +505,13 @@ struct Renderer {
         sceGxmSetFrontStencilFunc(context,SCE_GXM_STENCIL_FUNC_ALWAYS,SCE_GXM_STENCIL_OP_KEEP,
             SCE_GXM_STENCIL_OP_KEEP,SCE_GXM_STENCIL_OP_KEEP,0xff,0xff);
         sceGxmSetVertexProgram(context,vp);
-        sceGxmSetFragmentProgram(context,glassFP);
+        sceGxmSetFragmentProgram(context,copyFP);
         TRY(sceGxmSetVertexStream(context,0,geometry.base));
         TRY(sceGxmSetFragmentTexture(context,0,&sceneTexture));
         constexpr float identity[]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-        float params[16]={0,0,0,-1};
-        if (!drawTile(mesh.screen.first,identity,params,mesh.screen.count,optics)) return false;
+        constexpr float whiteTint[]={1,1,1,1};
+        if (!drawTile(mesh.screen.first,identity,whiteTint,mesh.screen.count,copyTint,4)) return false;
+        sceGxmSetFragmentProgram(context,glassFP);
         const float* m=glassMatrix;
         auto view=[&](V p) {
             auto row=[&](int i){return m[i]*p.x+m[i+1]*p.y+m[i+2]*p.z+m[i+3];};
@@ -532,7 +551,7 @@ struct Renderer {
         TRY(sceGxmSetFragmentTexture(context, shaders.sampler.resource_index, &texture));
 #ifdef GXP_PRISM
         return effects.draw(angle, [this](Shape shape, const float* matrix, const float* rgba) {
-            if (shape==Glass && !effects.view) {
+            if (shape==Glass && !effects.view && effects.transmission) {
                 std::memcpy(glassMatrix,matrix,sizeof glassMatrix);
                 auto range=static_cast<const Mesh*>(geometry.base)->ranges[Glass];
                 float mask[uniformWords]={0,0,0,-2};
@@ -602,7 +621,7 @@ struct Renderer {
 #if defined(GXP_PRISM) && defined(GXP_CUBE_CAPTURE)
             static constexpr const char* views[] = {
                 "start", "height", "normal", "metallic", "roughness", "specular",
-                "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight"
+                "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight", "single"
             };
             effects.view = frame <= 5 ? frame : 0;
             effects.relief = frame == 6 ? 0.f : 1.f;
@@ -614,6 +633,7 @@ struct Renderer {
             if (frame>=12) {
                 effects.focusGlass(true);
                 effects.bend=frame!=13;
+                effects.transmission=frame!=14;
             }
             angle = frame>=12 ? .32f : .69f + (frame == 9 ? .012f * 89 : 0.f);
 #endif
@@ -621,6 +641,10 @@ struct Renderer {
 #ifdef GXP_PRISM
             auto* depthTarget=&depthSurface;
             bool refract=effects.needsGlass(angle);
+            if (refract && !loggedGlass) {
+                checkpoint("First glass pass");
+                loggedGlass=true;
+            }
             auto& first=refract ? opaque : buffer;
 #else
             auto& first=buffer;
@@ -633,6 +657,9 @@ struct Renderer {
             if (!ok) return false;
 #ifdef GXP_PRISM
             if (refract) {
+                // The same allocation switches from render target to sampled texture.
+                // Complete the scene before binding it as input on physical SGX.
+                sceGxmFinish(context);
                 TRY(sceGxmBeginScene(context,0,target,nullptr,nullptr,buffer.sync,&buffer.color,nullptr));
                 bool composed=drawGlass();
                 TRY(sceGxmEndScene(context,nullptr,nullptr));
@@ -700,6 +727,8 @@ struct Renderer {
         auto& vertex = shaders.vertex;
         auto& fragment = shaders.fragment;
 #ifdef GXP_PRISM
+        if (copyFP) sceGxmShaderPatcherReleaseFragmentProgram(patcher,copyFP);
+        if (copyShader.id) sceGxmShaderPatcherUnregisterProgram(patcher,copyShader.id);
         if (maskFP) sceGxmShaderPatcherReleaseFragmentProgram(patcher,maskFP);
         if (glassFP) sceGxmShaderPatcherReleaseFragmentProgram(patcher,glassFP);
         if (glass.id) sceGxmShaderPatcherUnregisterProgram(patcher,glass.id);
@@ -813,6 +842,10 @@ int main() {
                 text(pixels, 412, "REFERENCE FAIL", 0xff6060ff);
                 return 1;
             }
+#ifdef GXP_REFERENCE_GLASS
+            sdkGlass=true;
+            checkpoint("SDK reference glass selected");
+#endif
             checkpoint("SDK reference fragment selected");
             selected=&cgPair;
             break;

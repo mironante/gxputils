@@ -21,7 +21,7 @@ static const char *const opcode_names[] = {
     "ASR", "RLP", "SOP2", "SOP3", "SOP2M", "I8MAD", "I16MAD", "I32MAD",
     "I8MAD2", "I32MAD2", "SMP", "LDA", "LDL", "LDT", "LD?", "STA",
     "STL", "STT", "ST?", "PHAS", "EMIT", "LIMM", "SMLSI", "SMBO",
-    "KILL", "DEPTHF", "PCOEFF", "PTOFF", "NOP", "RET", "BR", "BA", "SMP_SPEC",
+    "KILL", "DEPTHF", "PCOEFF", "PTOFF", "NOP", "RET", "BR", "BA", "SMP_SPEC", "WDF",
 };
 
 static GxpOperand operand(GxpBank bank, uint32_t value) {
@@ -1021,6 +1021,11 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
             (w == UINT64_C(0xf920000000000000) || w == UINT64_C(0xf920080000000000))) {
             ir->opcode = GXP_OP_SMP_SPEC;
             ARGS("op=1 category=2 bit43=%u", FLAG(43));
+        } else if (stream == GXP_SECONDARY && index && code.data[index*8-1] == 0xe8 &&
+                   (code.data[index*8-4]&3) == FIELD(32,2) &&
+                   (w & ~UINT64_C(0x300000000)) == UINT64_C(0xf920000000000000)) {
+            ir->opcode = GXP_OP_WDF;
+            ARGS("drc=%u", FIELD(32,2));
         } else special(out, stream);
         break;
     default:

@@ -173,7 +173,7 @@ typedef struct {
     uint64_t code[MAX_CODE];
     Parameter params[18];
     uint32_t literals[120];
-    unsigned literal_count, dependent, extended;
+    unsigned literal_count, dependent, extended, uniform_base;
     unsigned count, num, fp, uniforms, temps, pa, v15, flags;
     unsigned position, uv, color, query, iterator, packed;
 } Image;
@@ -1337,6 +1337,11 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     unsigned vary = v15 ? 0x9c : 0x98;
     unsigned dependent = 4*im->dependent, extra = dependent + im->literal_count;
     unsigned primary = vary + (fp ? (im->iterator && im->query && !dependent ? 56 : 40) : 36);
+    /* Large fragment blocks are addressed through the default buffer.
+     * sa0 holds the address, sa2..5 the sampler, followed by literals. */
+    unsigned base = im->uniform_base, loads = base ? uniforms/4 : 0;
+    unsigned secondary = primary-4, secondary_count = loads ? loads+(loads+3)/4+1 : 0;
+    primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
     unsigned samplers = literals + 8*im->literal_count;
     unsigned containers = samplers + 4*dependent;
@@ -1352,19 +1357,34 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     put(p,4,v15 ? 0x03000501 : 0x01650401);
     put(p,8,end);
     put(p,0x14,im->flags);
-    if (uniforms) put(p,0x18,0x10000000);
+    if (uniforms) put(p,0x18,base ? 0x20000000 : 0x10000000);
     put(p,0x1c,dependent ? 2 : im->query);
     put(p,0x24,num);
     put(p,0x28,parameters-0x28);
     put(p,0x2c,vary-0x2c);
-    put(p,0x30,im->pa | ((uniforms+extra) << 16));
+    put(p,0x30,im->pa | ((uniforms+(base ? base : extra)) << 16));
     put(p,0x34,(im->temps+1u) & ~1u);
     put(p,0x38,1u << 16);
     put(p,0x3c,count);
     put(p,0x40,primary-0x40);
-    put(p,0x48,primary-4-0x48);
+    put(p,0x44,secondary_count);
+    put(p,0x48,secondary-0x48);
+    unsigned cursor = secondary;
+    for (unsigned i = 0; i < loads; ++i) {
+        /* Four F32 words per LDA. Drain DRC0 before the next batch. */
+        uint64_t load = UINT64_C(0xe8833084a0000000) | ((uint64_t)(base+4*i)<<21) |
+                        ((uint64_t)i<<9) | ((uint64_t)(i+1 == loads)<<54);
+        put(p,cursor,(uint32_t)load);
+        put(p,cursor+4,(uint32_t)(load>>32));
+        cursor += 8;
+        if (i%4 == 3 || i+1 == loads) {
+            put(p,cursor+4,0xf9200000);
+            cursor += 8;
+        }
+    }
+    if (loads) put(p,cursor+4,0xf8040140); /* NOP end */
     put(p,0x4c,primary-4-0x4c);
-    put(p,0x5c,extra);
+    put(p,0x5c,base ? base : extra);
     put(p,0x64,uniforms);
     put(p,0x6c,v15 ? 0x33a90 : 0x2df30);
     const unsigned empty[] = {0x68,0x74,0x84,0x8c,0x94};
@@ -1372,21 +1392,26 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         put(p,empty[i],containers-empty[i]);
     put(p,0x7c,parameters-0x7c);
     if (extra) {
-        unsigned row = containers + (uniforms ? 8 : 0);
+        unsigned row = containers + (uniforms && !base ? 8 : 0);
         put(p,row,19);
-        put(p,row+4,uniforms | (extra << 16));
+        put(p,row+4,base ? base << 16 : uniforms | (extra << 16));
         put(p,0x70,im->literal_count);
         put(p,0x74,literals-0x74);
         for (unsigned i = 0; i < im->literal_count; ++i) {
-            put(p,literals+8*i,dependent+i);
+            put(p,literals+8*i,(base ? 2 : 0)+dependent+i);
             put(p,literals+8*i+4,im->literals[i]);
         }
         put(p,0x80,dependent);
         put(p,0x84,samplers-0x84);
-        for (unsigned i = 0; i < dependent; ++i) put(p,samplers+4*i,i | (i << 16));
+        for (unsigned i = 0; i < dependent; ++i) put(p,samplers+4*i,i | ((i+(base ? 2 : 0)) << 16));
     }
-    put(p,0x90,(unsigned)!!uniforms + (unsigned)!!extra);
-    if (uniforms) {
+    put(p,0x90,(unsigned)(uniforms && !base) + (unsigned)!!extra);
+    if (base) {
+        put(p,0x78,1);
+        put(p,0x7c,parameters-8-0x7c);
+        put(p,parameters-8,14);
+        put(p,parameters-4,0xfffffffcu);
+    } else if (uniforms) {
         put(p,containers,14);
         put(p,containers+4,uniforms << 16);
     }
@@ -1460,7 +1485,13 @@ static GxpResult compile_source(int extended_only, int is_glsl, GxpStage stage, 
             return GXP_UNSUPPORTED_SOURCE;
         }
     }
-    if (im.fp && im.dependent) compact_fragment(&im);
+    if (im.fp && im.dependent) {
+        compact_fragment(&im);
+        /* Leave the primary output open for the GXM fragment patcher,
+         * as in the SDK's F32-to-F16 output pack. */
+        if (im.count && im.code[im.count-1] == UINT64_C(0x40c40d7e00198002))
+            im.code[im.count-1] = UINT64_C(0x40800d7e00198002);
+    }
     if (extended_only && !im.extended && !im.dependent) return GXP_UNSUPPORTED_SOURCE;
     return emit(&im,output,capacity,size);
 }

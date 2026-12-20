@@ -19,6 +19,13 @@ int main() {
     if (effects.needsGlass(.69f) || mesh->lens.count!=24 || mesh->screen.count!=6) return 8;
     effects.focusGlass(true);
     if (!effects.needsGlass(.69f)) return 9;
+    effects.transmission=false;
+    bool fallback=false;
+    if (effects.needsGlass(.69f) || !effects.draw(.69f,[&](Shape s,const float*,const float*){
+        fallback |= s==Glass;
+        return true;
+    }) || !fallback) return 11;
+    effects.transmission=true;
     effects.focusGlass(false);
     for (int i=0;i<32;++i) {
         effects.camera.orbit(255,100,.13f);
