@@ -758,6 +758,29 @@ static void special(GxpInstruction *out, GxpStream stream) {
     }
 }
 
+/* Two outstanding load batches can interleave. Never infer a wait
+ * across an unknown operation, a branch or a previous drain of the
+ * same counter. Bound the scan for random-access disassembly. */
+static int pending_load(GxpBytes code, size_t index, unsigned drc) {
+    if (drc > 1) return 0;
+    for (unsigned n = 0; index && n < 32; ++n) {
+        const uint8_t *p = code.data + (--index)*8;
+        if (p[7] == 0xe8) {
+            if ((p[4]&1) == drc) return 1;
+            continue;
+        }
+        if (p[7] == 0xf9 && p[6] == 0x20 && !p[5] && p[4] < 2 &&
+            !(p[3]|p[2]|p[1]|p[0])) {
+            if (p[4] == drc) return 0;
+            continue;
+        }
+        /* SDK secondary code can compute masks before the final wait. */
+        if (p[7] != 0x38 && p[7] != 0x78 && p[7] != 0x40) return 0;
+        if (p[6]&4) return 0;
+    }
+    return 0;
+}
+
 GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstruction *out) {
     if (!out) return GXP_INVALID_ARGUMENT;
     *out = (GxpInstruction){0};
@@ -1014,17 +1037,28 @@ GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstructi
         memory(out, stream, op == 30);
         break;
     case 31:
-        /* Only the two SPEC forms observed immediately after a DRC0 SMP.
-         * Keep standalone SPEC words unknown. */
+        /* Match the counter of the preceding sample. */
         if (stream == GXP_PRIMARY && index && code.data[index*8-1] == 0xe0 &&
-            !(code.data[index*8-4] & 3) &&
-            (w == UINT64_C(0xf920000000000000) || w == UINT64_C(0xf920080000000000))) {
+            (code.data[index*8-4]&3) == FIELD(32,2) && FIELD(32,2) <= 1 &&
+            (w & ~UINT64_C(0x80100000000)) == UINT64_C(0xf920000000000000)) {
             ir->opcode = GXP_OP_SMP_SPEC;
             ARGS("op=1 category=2 bit43=%u", FLAG(43));
-        } else if (stream == GXP_SECONDARY && index && code.data[index*8-1] == 0xe8 &&
-                   (code.data[index*8-4]&3) == FIELD(32,2) &&
-                   (w & ~UINT64_C(0x300000000)) == UINT64_C(0xf920000000000000)) {
+            ir->details.sample.drc = FIELD(32,2);
+        } else if (stream == GXP_PRIMARY && index && code.data[index*8-1] == 0xe8 &&
+                   (code.data[index*8-4]&1) == FIELD(32,2) &&
+                   ((w & ~UINT64_C(0x100000000)) == UINT64_C(0xf920000000000000) ||
+                    (w == UINT64_C(0xf920080000000000) && index >= 2 &&
+                     code.data[index*8-9] == 0xe0 && !(code.data[index*8-12]&3)))) {
+            /* An SDK short return can issue an SMP and an LDA on
+             * DRC0, then wait once for both with bit 43 set. */
             ir->opcode = GXP_OP_WDF;
+            ir->details.memory.drc = FIELD(32,2);
+            ARGS("drc=%u", FIELD(32,2));
+        } else if (stream == GXP_SECONDARY &&
+                   (w & ~UINT64_C(0x100000000)) == UINT64_C(0xf920000000000000) &&
+                   pending_load(code,index,FIELD(32,2))) {
+            ir->opcode = GXP_OP_WDF;
+            ir->details.memory.drc = FIELD(32,2);
             ARGS("drc=%u", FIELD(32,2));
         } else special(out, stream);
         break;

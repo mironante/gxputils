@@ -51,7 +51,7 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The 02.10 GGX shader has 197 primary and 42 secondary instructions, down from 207 and 42 in 02.00. It still uses 48 temporary words. Aligning the indirect buffer loads at SA32 increases secondary storage from 100 to 104 words. The indirect uniform loads fetch 66 of 84 words.
+The 02.20 GGX shader has 195 primary and 39 secondary instructions, down from 197 and 42 in 02.10. It uses 48 temporary and 104 secondary words. The 21 loads alternate between DRC0 and DRC1 in groups of seven, with three waits. The indirect uniform loads fetch 66 of 84 words.
 
 For a sequence of weighted uniform RGB additions, the scheduler checks whether it can delay the additions until the last weight is ready. The weights must survive in free registers, and no intervening instruction may observe an intermediate sum. The compiler renames clamped weights and their arithmetic uses, then packs the weights in i2 and keeps the accumulator in i1. Each VMAD4 uses the original light order. The last term writes the consumer's XY pair and Z component directly. If the checks fail, the original arithmetic remains in place.
 
@@ -61,11 +61,11 @@ The reflection path interpolates sharp and soft samples as RGB, squares the resu
 
 The six GGX texture samples use four waits. The two normal sources share a wait, as do the two reflection reads. The compiler verifies separate aligned destinations and independent coordinate calculations before combining waits.
 
-The normal reconstruction path keeps the encoded color for the diagnostic view, remaps it to a signed vector in i0 and computes its squared length with VDP3. The correction factor uses i1.x. Each source and destination must match the original data dependencies. Mixed products and additional live intermediate values prevent this optimization.
+The normal reconstruction path keeps the encoded color for the diagnostic view, remaps it to a signed vector in i0 and computes its squared length with VDP3. The correction factor uses i1.x. For an adjacent roughness interpolation `x + (1 - x) * t`, the scheduler uses the SDK grouping `(t - x * t) + x`. This can change floating-point rounding. A dual-issue instruction combines the last add with normal scaling. The scaled normal can stay in i0 for later dots across up to 20 protected instructions, provided no source changes or incoming branches intervene. Each source and destination must match the original data dependencies. Mixed products and additional live intermediate values prevent this optimization.
 
-For nested terminal conditionals with two short arms and a shared final pack, the scheduler can put the longer lighting path first. It reverses the two predicates and recalculates the four branch offsets. This changes which path takes an unconditional jump. Actual performance depends on the scene and GPU.
+For nested terminal conditionals with two short arms and a shared final pack, the scheduler can put the longer lighting path first. It reverses the two predicates and recalculates the four branch offsets. When the final selected color is already in i0, the lighting block writes alpha to i0.w and packs all four lanes directly to PA0. Only the short arms need the shared output pack. This changes which path takes an unconditional jump. Actual performance depends on the scene and GPU.
 
-The allocator retains common binary expressions across short-lived uses and keeps RGB components together at control-flow joins. The scheduler combines texture coordinate offsets into vector additions and can move an independent dot product alongside a reciprocal. GGX uses six dual-issue instructions, up from five in 01.80. The SDK emits eight.
+The allocator retains common binary expressions across short-lived uses and keeps RGB components together at control-flow joins. The scheduler combines texture coordinate offsets into vector additions and can move an independent dot product alongside a reciprocal. GGX uses seven dual-issue instructions, up from six in 02.10. The SDK emits eight.
 
 The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when neither depends on a new result, selects direct PA texture coordinates and VTST sources, and lowers three-term dot products. Two consecutive dots sharing a normal can issue a VDP alongside a VMOV of the second uniform vector. The compiler also redirects single-use arithmetic results to their final destinations, batches up to three independent reciprocals and reuses an internal XYZ register across short sequences with scheduling protection. A write to any source component or an incoming branch prevents reuse. Branch offsets are patched after scheduling.
 

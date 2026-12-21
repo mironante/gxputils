@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 197
+    assert 0 < field(0x3c) <= 195
     # The indirect layout shares F32 one at SA1 across the lighting equations.
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     requests = [line for line in listing.splitlines() if "SMP " in line or "SMP_SPEC" in line]
@@ -170,13 +170,18 @@ with tempfile.TemporaryDirectory() as tmp:
     outer, lit_exit, inner, sample_exit = branches
     assert outer == (2, 0xf9, inner[0]-1) and primary[outer[2]] >> 56 == 0x48
     assert inner[1:] == (0xf9, sample_exit[0]+1)
-    assert lit_exit[1:] == sample_exit[1:] == (0xf8, len(primary)-1)
+    assert lit_exit[1:] == (0xf8, len(primary))
+    assert sample_exit[1:] == (0xf8, len(primary)-1)
+    assert primary[lit_exit[0]-1] == 0x40810d7e2019bc00
+    assert "VMOV F32 i0.w, sa34.yyyy" in listing
     assert primary[3] >> 56 == primary[inner[0]+1] >> 56 == 0xe0
     assert "SMP 2D.sample r4, coord=pa0.F32" in listing
     assert "SMP 2D.sample r0, coord=r0.F32" in listing
     assert "VMAD3 i0.xyz, i0.111, -r0.xyz, i0.xyz" in listing
     assert "VMAD2.F32 r16.xy, i0.xyzw, sa36.xxxx, r0.xyzw" in listing
     assert "VDP3 i1.x, i0.xyz, i0.xyz" in listing
+    assert "VDUAL F32 VMUL i0.xyz, i0.xyz, i1.xxx || FADD r22.x, i2.x, r27.x" in listing
+    assert "VPCK F32 i0.xyz" not in listing.split("VDUAL F32 VMUL",1)[1].split("VDP3 ",1)[0]
     assert "VDP3 r32.y, r18.yzw, i2.xyz" in listing
     assert "VTST VSUB.F32 p0 channel=1 dst=c0, sa34, c0.xxxx" in listing
     assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r6.x") == 3
@@ -185,9 +190,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VDP3 " in listing and ".yzw, i2.xyz" in listing
     assert "coord=pa0.F32 sampler=sa2" in listing
     assert "40800d7e00198002" in listing
-    assert field(0x18) == 0x20000000 and field(0x44) == 42
+    assert field(0x18) == 0x20000000 and field(0x44) == 39
     assert field(0x78) == 1 and field(0x7c + field(0x7c)) == 14
-    assert listing.count("LDA 32") == 21 and listing.count("WDF drc=0") == 6
+    assert listing.count("LDA 32") == 21 and listing.count("WDF drc=0") == 2
+    assert listing.count("WDF drc=1") == 1
     assert listing.count("VTSTMSK ") == listing.count("VMOVC F32") == 5
     assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")+listing.count("|| VDP ")
     assert field(0x32, 2) == 104 and field(0x64) == 84
@@ -196,13 +202,25 @@ with tempfile.TemporaryDirectory() as tmp:
     # LDA order may change, but every original float4 offset must be
     # loaded once into contiguous, non-overlapping secondary registers.
     offsets = []
+    outstanding = [0, 0]
+    waits = []
     dst = field(0x5c)
     for i in range(field(0x44)):
         w = field(0x48 + field(0x48) + i*8, 8)
+        drc = (w >> 32) & 1
         if w >> 56 == 0xe8:
+            outstanding[drc] += 1
+            assert outstanding[drc] <= 7
             assert (w >> 21) & 127 == dst
             offsets.append((w >> 7) & 127)
             dst += 1 + ((w >> 44) & 15)
+        elif (w & ~(1 << 32)) == 0xf920000000000000:
+            assert outstanding[drc] == 7
+            waits.append((len(offsets), drc))
+            outstanding[drc] = 0
+        else:
+            assert not any(outstanding)
+    assert waits == [(14, 0), (21, 1), (21, 0)]
     assert field(0x5c) == 32 and offsets[:3] == [0, 20, 12]
     assert sorted(offsets) == list(range(0,84,4)) and dst == 98
     assert "VMAD3 i0.xyz, i0.xyz, i0.xyz, i0.000" in listing
@@ -237,6 +255,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VDP3 i1.x, i0.xyz, i0.xyz" not in mixed_code
     assert "SMP 2D.sample r4, coord=pa0.F32" not in mixed_code
     assert "partial 0, unknown 0" in mixed_code
+    # The dual-issue rewrite relies on a unit interpolation endpoint.
+    limited = folder / "limited_f.cg"
+    limited.write_text(source.replace("(1.0-paint.w)", "(0.5-paint.w)"))
+    parity(limited, "fragment")
+    limited_code = subprocess.check_output([desktop, "disasm", folder / "limited_f.cg.gxp"], text=True)
+    assert "VDUAL F32 VMUL i0.xyz, i0.xyz, i1.xxx || FADD" not in limited_code
+    assert "VDP3 i1.x, i0.xyz, i0.xyz" in limited_code
     # A nonzero vertical offset cannot reuse the (0, dx) swizzle.
     shifted = folder / "shifted_f.cg"
     shifted.write_text(source.replace("st+float2(0.25,0.0)", "st+float2(0.25,0.125)"))

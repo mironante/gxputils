@@ -239,6 +239,19 @@ static int check_ir(void) {
 }
 
 int main(void) {
+    {
+        uint8_t stream[24];
+        GxpBasicBlock blocks[3];
+        size_t n;
+        put(stream,0,UINT64_C(0x40810d7e2019bc00));
+        put(stream,1,BR | 2);
+        put(stream,2,UINT64_C(0x40800d7e00198002));
+        CHECK(gxp_control_flow((GxpBytes){stream,24},GXP_PRIMARY,blocks,3,&n) == GXP_SUCCESS);
+        CHECK(n == 2 && blocks[0].exit_kind == GXP_FLOW_END && !blocks[0].incomplete);
+        put(stream,0,NOP);
+        CHECK(gxp_control_flow((GxpBytes){stream,24},GXP_PRIMARY,blocks,3,&n) == GXP_SUCCESS);
+        CHECK(blocks[0].incomplete);
+    }
     CHECK(check_ir() == 0);
     CHECK(!components());
     CHECK(!dependencies());

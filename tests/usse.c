@@ -255,7 +255,41 @@ static int check_operations(void) {
     return 0;
 }
 
+static int check_waits(void) {
+    uint8_t bytes[40];
+    GxpBytes code = {bytes, sizeof bytes};
+    GxpInstruction inst;
+    encode(bytes, MAJOR(29));
+    encode(bytes+8, MAJOR(29) | F(1,32));
+    encode(bytes+16, SPECIAL(1,2));
+    encode(bytes+24, SPECIAL(1,2) | F(1,32));
+    encode(bytes+32, SPECIAL(1,2));
+    for (unsigned j = 0; j < 2; ++j) {
+        CHECK(gxp_disasm(code,GXP_SECONDARY,2+j,&inst) == GXP_SUCCESS);
+        CHECK(inst.operations[0].opcode == GXP_OP_WDF && inst.operations[0].details.memory.drc == j);
+    }
+    CHECK(gxp_disasm(code,GXP_SECONDARY,4,&inst) == GXP_SUCCESS && inst.status == GXP_USSE_UNKNOWN);
+    encode(bytes, MAJOR(28));
+    encode(bytes+8, MAJOR(29));
+    CHECK(gxp_disasm(code,GXP_PRIMARY,2,&inst) == GXP_SUCCESS && inst.operations[0].opcode == GXP_OP_WDF);
+    encode(bytes+16, SPECIAL(1,2) | F(1,43));
+    CHECK(gxp_disasm(code,GXP_PRIMARY,2,&inst) == GXP_SUCCESS && inst.operations[0].opcode == GXP_OP_WDF);
+    encode(bytes, MAJOR(29));
+    CHECK(gxp_disasm(code,GXP_PRIMARY,2,&inst) == GXP_SUCCESS && inst.status == GXP_USSE_UNKNOWN);
+    encode(bytes+16, SPECIAL(1,2));
+    encode(bytes+8, SPECIAL(0,0) | F(1,38) | 1);
+    CHECK(gxp_disasm(code,GXP_SECONDARY,2,&inst) == GXP_SUCCESS && inst.status == GXP_USSE_UNKNOWN);
+    encode(bytes, MAJOR(28) | F(1,32));
+    encode(bytes+8, SPECIAL(1,2) | F(1,43) | F(1,32));
+    CHECK(gxp_disasm(code,GXP_PRIMARY,1,&inst) == GXP_SUCCESS);
+    CHECK(inst.operations[0].opcode == GXP_OP_SMP_SPEC && inst.operations[0].details.sample.drc == 1);
+    encode(bytes+8, SPECIAL(1,2));
+    CHECK(gxp_disasm(code,GXP_PRIMARY,1,&inst) == GXP_SUCCESS && inst.status == GXP_USSE_UNKNOWN);
+    return 0;
+}
+
 int main(void) {
+    CHECK(!check_waits());
     CHECK(check_operations() == 0);
     CHECK(check_dual() == 0);
     CHECK(check_formats() == 0);

@@ -224,10 +224,10 @@ static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
 /* Reuse the last packed normal only over a short straight-line span of
  * scalar instructions. A new definition of any component invalidates it. */
 static int reuse_xyz(Image *im, const ScalarOp *ops, const unsigned char *label,
-                     unsigned start, unsigned i, unsigned first, unsigned out) {
-    if (start >= i || out-first > 8 || ops[start+1].a.word != ops[i+1].a.word) return 0;
+                     unsigned start, unsigned i, unsigned first, unsigned out, unsigned word) {
+    if (start > i || out-first > 20 || word != ops[i+1].a.word) return 0;
     unsigned r = ops[i+1].a.word;
-    for (unsigned j = start+3; j < i; ++j) {
+    for (unsigned j = start; j < i; ++j) {
         if (label[j]) return 0;
         if (ops[j].kind == 'x') continue;
         if (ops[j].width != 1 || (ops[j].dst >= r && ops[j].dst < r+3)) return 0;
@@ -575,6 +575,29 @@ static int normal_rgb(const ScalarOp *q, const TempSet *live, uint64_t *code) {
     return 1;
 }
 
+/* The SDK groups lerp(x,1,t) as (t - x*t) + x. Put its MAD in
+ * i2 and issue the final add alongside the normal scale in i0. Only
+ * accept the literal one and a dead subtraction result. */
+static int pair_normal_scale(const Image *im, const ScalarOp *q, unsigned next, const TempSet *live,
+                             uint64_t *code) {
+    const ScalarOp *sub = q+next, *mad = sub+1;
+    unsigned dst = q[19].dst, x = sub->a.word, t = mad->b.word;
+    if (!im->literal_one || sub->kind != '-' || sub->b.bank != SA || sub->b.word != 1 ||
+        sub->a.bank != TEMP || x < 8 || sub->dst == x || mad->kind != 'F' ||
+        mad->a.bank != TEMP || mad->a.word != sub->dst || mad->b.bank != SA ||
+        !same_source(sub->a,mad->addend) || mad->dst < 8 ||
+        (sub->dst != mad->dst && live_word(live[next+2],sub->dst)) ||
+        (x >= dst && x < dst+3) || (mad->dst >= dst && mad->dst < dst+3)) return 0;
+    code[7] = UINT64_C(0x000008a0ff800000) | ((uint64_t)(t&1)<<45) |
+              ((t&1)<<20) | ((x&1)<<18) | (x/2<<12) | (t/2<<6) | t/2;
+    code[8] = UINT64_C(0x2000390000069380) | (mad->dst<<21) | x;
+    /* Materialize the three lanes for later blocks. Leave i0 intact
+     * for following dot products on the same vector. */
+    code[9] = UINT64_C(0x38800d0002000f00) | (dst/2<<18);
+    code[10] = UINT64_C(0x38800d2803000f00) | ((dst+1)/2<<18);
+    return 1;
+}
+
 /* Form a vector product and accumulate it into an existing RGB value.
  * Support both the interpolated color times two scales and the product
  * of two vectors times a scalar product. Preserve multiplication order. */
@@ -856,12 +879,28 @@ static void layout_returns(Image *im, const ScalarOp *ops, const unsigned *pc, u
     memmove(w+first,w+big,(pack-big)*sizeof *w);
     w[br[0]] = pos | (next+1-br[0]);
     w[next] = jump | (pack-next);
+    unsigned lit_exit = next;
     memcpy(w+next+1,saved,test*sizeof *w);
     next += 1+test;
     w[next] = pos | (b+2);
     memcpy(w+next+1,saved+br[2]+1-first,b*sizeof *w);
     w[next+b+1] = jump | (a+1);
     memcpy(w+pack-a,saved+test+1,a*sizeof *w);
+
+    /* The selected RGB is still in i0. Put the uniform alpha in W and
+     * pack straight to PA0. As in the SDK, this arm skips the shared
+     * pack and branches to the fragment patch point after the stream. */
+    unsigned p = lit_exit;
+    if (p < first+4 || w[p-4] != UINT64_C(0x38804da007f3dfbc) ||
+        w[p-3] != UINT64_C(0x38800d2003000f00) ||
+        w[p-2] != UINT64_C(0x3880051001040f00) ||
+        (w[p-1]&~UINT64_C(0x800000fc0)) != UINT64_C(0x38800500c2040000)) return;
+    w[p-3] = UINT64_C(0x38800500c8f00000) | (w[p-1]&UINT64_C(0x800000fc0));
+    w[p-2] = UINT64_C(0x40810d7e2019bc00);
+    w[p-1] = jump | (pack-p+1);
+    memmove(w+p,w+p+1,(pack-p)*sizeof *w);
+    w[br[0]] = pos | (p-br[0]);
+    --im->count;
 }
 
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
@@ -877,7 +916,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     ColorSum colors = delay_colors(im,ops,tail,label,live);
     share_products(im,ops,colors.count ? colors.at : tail,label,live,colors.weights);
     int mask_ready = 0;
-    unsigned block = 0, out = 0, folded = count, cached = count, first = 0;
+    unsigned block = 0, out = 0, folded = count, cached = count, first = 0, cached_word = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
         pc[i] = out;
@@ -899,7 +938,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             continue;
         }
         unsigned span = 1;
-        while (span < 22 && i+span < count && !label[i+span]) ++span;
+        while (span < 27 && i+span < count && !label[i+span]) ++span;
         if (tail < count && (i+35 == tail || i+12 == tail) && out) {
             unsigned len = tail-i, j = 0;
             while (j < len && !label[i+j] && q[j].width == 1 &&
@@ -920,7 +959,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             }
         }
         if (span >= 22 && q->kind == '-' && out && !label[i]) {
-            uint64_t code[9];
+            uint64_t code[11];
             if (normal_rgb(q,live+i,code)) {
                 if (out >= block+9 && place_samples(im->code+out-9,q->a,q->b,live[i+22])) {
                     code[0] = pack_xyz((Reg){TEMP,4},0);
@@ -929,10 +968,18 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                     code[3] = (code[3]&~UINT64_C(63)) | 1u;
                 }
                 if (protect_internal(&im->code[out-1])) {
-                    memcpy(im->code+out,code,sizeof code);
-                    out += 9;
-                    cached = count;
-                    i += 22;
+                    unsigned next = 22;
+                    while (next < span && q[next].kind == 'x') ++next;
+                    int paired = next+2 <= span && pair_normal_scale(im,q,next,live+i,code);
+                    unsigned size = paired ? 11 : 9;
+                    memcpy(im->code+out,code,size*sizeof *code);
+                    out += size;
+                    i += paired ? next+2 : 22;
+                    cached = paired ? i : count;
+                    if (paired) {
+                        first = out-2;
+                        cached_word = q[19].dst;
+                    }
                     continue;
                 }
             }
@@ -1075,10 +1122,11 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             i += 3;
         } else if (span >= 3 && dot_chain(q) && out && !label[i] && protect_internal(&im->code[out-1])) {
             Reg normal = q[1].a;
-            if (!reuse_xyz(im,ops,label,cached,i,first,out)) {
+            if (!reuse_xyz(im,ops,label,cached,i,first,out,cached_word)) {
                 first = out;
                 im->code[out++] = pack_xyz(normal,0);
-                cached = i;
+                cached = i+3;
+                cached_word = normal.word;
             }
             if (span >= 6 && dot_chain(q+3) && normal.word == q[4].a.word) {
                 /* Issue the first dot alongside the next uniform vector

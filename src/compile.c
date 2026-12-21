@@ -1344,7 +1344,9 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
     unsigned base = im->uniform_base, loads = im->load_count;
-    unsigned secondary = primary-4, secondary_count = loads ? loads+(loads+3)/4+im->predicate_count+1 : 0;
+    enum { LOAD_BATCH = 7 };
+    unsigned batches = (loads+LOAD_BATCH-1)/LOAD_BATCH;
+    unsigned secondary = primary-4, secondary_count = loads ? loads+batches+im->predicate_count+1 : 0;
     primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
     unsigned literal_count = im->literal_count+im->literal_one;
@@ -1376,18 +1378,25 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     put(p,0x48,secondary-0x48);
     unsigned cursor = secondary;
     for (unsigned i = 0; i < loads; ++i) {
-        /* The buffer offset stays in API words. SA destinations are packed. */
-        uint64_t load = UINT64_C(0xe8830084a0000000) |
+        /* Alternate independent batches between DRC0 and DRC1. Drain
+         * the older batch before reusing its counter. The SA ranges
+         * are disjoint and no predicate may read them until both drain. */
+        unsigned batch = i/LOAD_BATCH;
+        if (batch >= 2 && i%LOAD_BATCH == 0) {
+            put(p,cursor+4,0xf9200000u | (batch&1));
+            cursor += 8;
+        }
+        uint64_t load = UINT64_C(0xe8830084a0000000) | ((uint64_t)(batch&1)<<32) |
                         ((uint64_t)(im->loads[i].width-1)<<44) |
                         ((uint64_t)im->loads[i].dst<<21) |
                         ((uint64_t)im->loads[i].offset<<7) | ((uint64_t)(i+1 == loads)<<54);
         put(p,cursor,(uint32_t)load);
         put(p,cursor+4,(uint32_t)(load>>32));
         cursor += 8;
-        if (i%4 == 3 || i+1 == loads) {
-            put(p,cursor+4,0xf9200000);
-            cursor += 8;
-        }
+    }
+    for (unsigned i = batches > 1 ? batches-2 : 0; i < batches; ++i) {
+        put(p,cursor+4,0xf9200000u | (i&1));
+        cursor += 8;
     }
     for (unsigned i = 0; i < im->predicate_count; ++i) {
         put(p,cursor,(uint32_t)im->predicates[i]);

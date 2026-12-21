@@ -84,6 +84,16 @@ GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *block
             if (target >= 0 && (uint64_t)target < words) {
                 b->target = (uint32_t)target;
                 blocks[b->target].first = 1;
+            } else if (target == (int64_t)words && pc && stream == GXP_PRIMARY &&
+                       op->opcode == GXP_OP_BR && inst.condition == GXP_PRED_ALWAYS &&
+                       b->exit_kind == GXP_FLOW_BRANCH) {
+                /* The SDK can skip the shared output pack after writing
+                 * PA0 directly. Only recognize the verified pack form. */
+                GxpInstruction prev;
+                if (gxp_disasm(code,stream,pc-1,&prev) == GXP_SUCCESS &&
+                    prev.word == UINT64_C(0x40810d7e2019bc00))
+                    b->exit_kind = GXP_FLOW_END;
+                else b->incomplete = 1;
             } else b->incomplete = 1;
         }
         if (pc + 1 < words) {
