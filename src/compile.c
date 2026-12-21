@@ -171,8 +171,10 @@ enum { MAX_CODE = 768 };
 
 typedef struct {
     uint64_t code[MAX_CODE];
-    uint64_t predicates[20];
-    unsigned predicate_count, mask_words, literal_one;
+    uint64_t predicates[26]; /* setup plus six four-instruction comparisons */
+    unsigned predicate_count, mask_words, mask_offset, literal_one, one_word;
+    uint32_t head_literal;
+    unsigned project_slots;
     unsigned load_count, loaded_words;
     struct { unsigned offset, width, dst; } loads[30];
     Parameter params[18];
@@ -1420,7 +1422,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         put(p,0x74,literals-0x74);
         if (im->literal_one) {
             put(p,literals,1);
-            put(p,literals+4,0x3f800000u);
+            put(p,literals+4,im->head_literal);
             literals += 8;
         }
         for (unsigned i = 0; i < im->literal_count; ++i) {

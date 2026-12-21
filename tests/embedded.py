@@ -1,5 +1,6 @@
 """Compare complete embedded GXP output to independent desktop compilation."""
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -129,15 +130,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 195
-    # The indirect layout shares F32 one at SA1 across the lighting equations.
+    assert 0 < field(0x3c) <= 190
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     requests = [line for line in listing.splitlines() if "SMP " in line or "SMP_SPEC" in line]
     assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SSWSWSSWSW"
-    assert "VPCK F32 r4.xy, F32 r12+r14.yzxx" in listing
-    assert "VADD F32 r4.xy, sa24.yxxx, r4.xyzw" in listing
+    for offset in (8, 6):
+        assert f"VMAD2.F32 r0.xy, r4.xyzw, sa28.xxxx, sa{offset}.xyzw" in listing
+    assert "VPCK F32 r4.xy, F32 r12+r14.yzxx" not in listing
+    assert "VMOV F32 i2.xyz, r2.yyyy" in listing and "VMOV F32 i1.xyz, r6.yyyy" in listing
+    assert "VMOV F32 r30.y, r2.yyyy" not in listing
     assert "partial 0, unknown 0" in listing
-    assert field(0x74 + field(0x74), 8) == 0x3f80000000000001
+    start = 0x74 + field(0x74)
+    literals = dict(struct.iter_unpack("<If", ggx[start:start+8*field(0x70)]))
+    assert len(literals) == field(0x70) == 27
+    assert abs(literals[1]-0.39) < 1e-7 and literals[31] == 1
+    assert [literals[i] for i in range(6,14)] == [0.375,0.875,0.125,0.875,0,0.25,0,0.5]
+    assert [literals[i] for i in range(14,24,2)] == [4.5,3.5,2.5,-1.5,1.5]
     assert "#0.11xx" not in listing
     assert ".y, #0.x1xx, c1.yyyy" not in listing
     # Count active arithmetic lanes, so packing two channels does not
@@ -152,8 +160,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMUL F32 i1.xyz, r8.xyzw, sa64.yzww" in listing
     assert "VMUL F32 i1.xyz, r8.xyzw, sa74.xyzw" in listing
     # All three specular evaluations share the scale and roughness offset.
-    assert listing.count(", -sa0.yyyy, r34.xxxx") == 1
-    assert listing.count(", r34.xxxx, sa12.yyyy") == 1
+    assert listing.count(", -sa30.yyyy, r34.xxxx") == 1
+    assert listing.count(", r34.xxxx, sa20.yyyy") == 1
     assert all("VMAD4 i1.xyz, i2." in line for line in rgb[7:12])
     assert ".xy, i2.yyyy" in rgb[12] and "i1.xyzw" in rgb[12]
     assert ".x, i2.yyyy" in rgb[13] and "i1.zzzz" in rgb[13]
@@ -190,15 +198,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VDP3 " in listing and ".yzw, i2.xyz" in listing
     assert "coord=pa0.F32 sampler=sa2" in listing
     assert "40800d7e00198002" in listing
-    assert field(0x18) == 0x20000000 and field(0x44) == 39
+    assert field(0x18) == 0x20000000 and field(0x44) == 42
     assert field(0x78) == 1 and field(0x7c + field(0x7c)) == 14
     assert listing.count("LDA 32") == 21 and listing.count("WDF drc=0") == 2
     assert listing.count("WDF drc=1") == 1
     assert listing.count("VTSTMSK ") == listing.count("VMOVC F32") == 5
     assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")+listing.count("|| VDP ")
-    assert field(0x32, 2) == 104 and field(0x64) == 84
+    assert field(0x32, 2) == 118 and field(0x64) == 84
     assert listing.count("fetch=3 ") == 18 and listing.count("fetch=4 ") == 3
-    assert "VMOV F32 sa98.x" in listing and "VMOV F32 sa98.y" in listing
+    for base in range(98,118,4):
+        assert f"VMOV F32 sa{base}.xy," in listing and f"VMOV F32 sa{base+2}.x," in listing
+    assert "VPCK F32 i1.xyz, F32 sa110+sa112.xyzx" in listing
     # LDA order may change, but every original float4 offset must be
     # loaded once into contiguous, non-overlapping secondary registers.
     offsets = []
@@ -224,8 +234,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x5c) == 32 and offsets[:3] == [0, 20, 12]
     assert sorted(offsets) == list(range(0,84,4)) and dst == 98
     assert "VMAD3 i0.xyz, i0.xyz, i0.xyz, i0.000" in listing
-    assert "VMAD3 i2.xyz, i0.111, sa20.xxx, i0.xyz" in listing
-    assert "VDUAL F32 FRCP r0.x, i2.x || VMOV i1.xyz, sa98.xxx" in listing
+    assert "VMAD3 i2.xyz, i0.111, sa0.yyy, i0.xyz" in listing
+    assert "VDUAL F32 FRCP r0.x, i2.x || VMOV i1.xyz, sa114.xyz" in listing
     assert "VRCP F32 r0.y, F32 i2.y" in listing and "VRCP F32 r2.x, F32 i2.z" in listing
     assert "VMAD3 i0.xyz, i0.xyz, r0.xyz, i0.000" in listing
     assert "VMOV F32 i1.xyz, sa98.xxxx" not in listing
@@ -233,6 +243,14 @@ with tempfile.TemporaryDirectory() as tmp:
     # Reading the running sum before the next light prevents deferral.
     observed = folder / "observed_f.cg"
     source = (prism / "prism_f.cg").read_text()
+    # Extra uniforms leave too little room for five four-word masks.
+    tight = folder / "tight_f.cg"
+    tight.write_text(source.replace("tint[21]", "tint[22]").replace(
+        "float3 radiance = tint[6].rgb;", "float3 radiance = tint[6].rgb + tint[21].rgb;"))
+    compact = parity(tight, "fragment")
+    compact_code = subprocess.check_output([desktop, "disasm", folder / "tight_f.cg.gxp"], text=True)
+    assert int.from_bytes(compact[0x32:0x34], "little") <= 120
+    assert compact_code.count("VTSTMSK ") == 5 and "VMOV F32 sa102.y," in compact_code
     observed.write_text(source.replace("diffuse += tint[10].rgb*v;",
                                        "radiance += diffuse*tint[10].w; diffuse += tint[10].rgb*v;"))
     parity(observed, "fragment")
@@ -268,7 +286,7 @@ with tempfile.TemporaryDirectory() as tmp:
     parity(shifted, "fragment")
     other = subprocess.check_output([desktop, "disasm", folder / "shifted_f.cg.gxp"], text=True)
     assert other.count("SMP 2D.sample") == 6 and other.count("SMP_SPEC") == 5
-    assert "VADD F32 r4.xy, sa24.yxxx" not in other
+    assert "VMAD2.F32 r0.xy, r4.xyzw, sa28.xxxx" not in other
     glass = parity(prism / "glass_f.cg", "fragment")
     assert glass == parity(prism / "glass.frag", "fragment")
     lens = subprocess.check_output([desktop, "disasm", folder / "glass_f.cg.gxp"], text=True)

@@ -67,6 +67,87 @@ static int scalar_op(ScalarOp *op, uint64_t w, unsigned pc, unsigned count) {
 
 #include "vector.h"
 
+/* Plan aligned literal pairs before encoding any scalar sources. Keep
+ * the initial table if the indirect buffer leaves insufficient space. */
+static void arrange_literals(Image *im, ScalarOp *ops) {
+    unsigned limit = im->uniform_base;
+    if (!im->literal_one || limit < 16 || limit > 120) return;
+    unsigned bias = 0, scale = 0, offsets[2], n = 0;
+    unsigned char compare[120] = {0}, arithmetic[120] = {0};
+    for (unsigned i = 0; i < im->count; ++i) {
+        const ScalarOp *q = ops+i;
+        if (q->kind == 'm' && q->dst == 6 && pool_word(im,q->a)) compare[q->a.word] = 1;
+        if (q->kind == 'F' || q->kind == 'N' || q->kind == 'D' || q->kind == '*' ||
+            q->kind == '+' || q->kind == '-') {
+            if (pool_word(im,q->a)) arithmetic[q->a.word] = 1;
+            if (pool_word(im,q->b)) arithmetic[q->b.word] = 1;
+            if (pool_word(im,q->addend)) arithmetic[q->addend.word] = 1;
+        }
+        if (q->kind == '+' && q->a.bank == PA && q->a.word == 1 &&
+            pool_word(im,q->b) && n < 2) offsets[n++] = q->b.word;
+        if (i+3 <= im->count && q->kind == '+' && q[1].kind == '+' && q[2].kind == '+' &&
+            pool_word(im,q->b) && splat_b(q)) bias = q->b.word;
+        if (i+6 <= im->count && q->kind == '*' && q[1].kind == 'F' &&
+            same_source(q->b,q[1].b) && pool_word(im,q->b) && pool_word(im,q[1].addend) &&
+            q[2].kind == '+' && pool_word(im,q[2].b) && q[5].kind == 's') scale = q->b.word;
+    }
+    if (!bias || !n || !scale || scale == bias) return;
+    /* Reserve the low pairs for the shifted and unshifted projection,
+     * followed by interpolator offsets. Keep the unit literal at the
+     * top of the range and move the common RGB bias into SA1. */
+    unsigned begin = 10+2*n;
+    if (begin+im->literal_count > limit) return;
+    uint32_t table[120] = {0};
+    unsigned char map[120] = {0}, taken[120] = {0};
+    map[bias] = 1;
+    map[1] = limit-1;
+    table[limit-1] = im->head_literal;
+    taken[limit-1] = 1;
+    for (unsigned j = 0; j < n; ++j) {
+        unsigned id = offsets[j], pos = 11+2*j;
+        table[pos] = im->literals[id-6];
+        if (!map[id] && !compare[id]) map[id] = pos;
+    }
+    unsigned even = begin;
+    /* Test-only thresholds precede shared constants. VTSTMSK can
+     * consume the even lane directly, without an internal broadcast. */
+    for (unsigned shared = 0; shared < 2; ++shared) {
+        for (unsigned j = im->literal_count+6; j-- > 6 && even+1 < limit;) {
+            if (!map[j] && compare[j] && arithmetic[j] == shared) {
+                map[j] = even;
+                taken[even] = 1;
+                even += 2;
+            }
+        }
+    }
+    if (!map[scale] && limit >= begin+4 && !taken[limit-4]) {
+        map[scale] = limit-4;
+        taken[limit-4] = 1;
+    }
+    unsigned free_slot = begin;
+    for (unsigned j = 6; j < im->literal_count+6; ++j) {
+        if (!map[j]) {
+            while (free_slot < limit && taken[free_slot]) ++free_slot;
+            if (free_slot == limit) return;
+            map[j] = free_slot++;
+        }
+        table[map[j]] = im->literals[j-6];
+    }
+    for (unsigned i = 0; i < im->count; ++i) {
+        ScalarOp *q = ops+i;
+        Reg *sources[] = {&q->a,&q->b,&q->addend};
+        for (unsigned k = 0; k < 3; ++k) {
+            Reg *r = sources[k];
+            if (r->bank == SA && r->word < limit && map[r->word]) r->word = map[r->word];
+        }
+    }
+    im->project_slots = 1;
+    im->one_word = map[1];
+    im->head_literal = table[1];
+    im->literal_count = limit-6;
+    memcpy(im->literals,table+6,im->literal_count*sizeof *table);
+}
+
 static void compact_fragment(Image *im) {
     ScalarOp ops[MAX_CODE] = {0};
     unsigned char label[MAX_CODE] = {0}, group[120] = {0};
@@ -381,6 +462,8 @@ static void compact_fragment(Image *im) {
         }
         if (!used) return;
         im->literal_one = ones >= 2;
+        im->one_word = 1;
+        im->head_literal = 0x3f800000u;
         /* Reserve up to two aligned XY offset literals for dependent
          * samples. Leave room for the largest secondary mask chain. */
         unsigned words = 0, offsets = 0;
@@ -468,11 +551,21 @@ static void compact_fragment(Image *im) {
         Reg d = {TEMP,peak <= limit && op.width ? dst[i] : reg[op.dst]};
         for (unsigned j = 0; j < op.width; ++j) current[op.dst+j] = d.word+j;
         if (peak <= limit && reused[i]) continue;
+        if (op.kind == 'm' && op.a.bank == TEMP && op.a.word == d.word) continue;
         issued[im->count] = op;
         issued[im->count].dst = d.word;
+        im->code[im->count++] = w;
+    }
+    if (indirect) arrange_literals(im,issued);
+    unsigned remaining = im->count;
+    im->count = 0;
+    for (unsigned i = 0; i < remaining; ++i) {
+        ScalarOp op = issued[i];
+        Reg d = {TEMP,op.dst};
+        uint64_t w = im->code[i];
         switch (op.kind) {
         case 'm':
-            if (op.a.bank != TEMP || op.a.word != d.word) move(&c,d,op.a);
+            move(&c,d,op.a);
             break;
         case '+': case '-': case '*': alu(&c,d,op.kind,op.a,op.b); break;
         case 'M':
