@@ -110,6 +110,7 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Compare 16 identical submissions per compiler path in Vita3K and expose the check in the interactive build.
 - [x] Pack live uniform components and predicate masks, combine texture coordinate additions and schedule independent reciprocal and dot products together in GGX.
 - [x] Schedule weighted RGB sums as VMAD4 chains with packed weights and direct final writes. Keep the scalar path for observable intermediate colors.
+- [x] Vectorize the specular RGB products, share repeated roughness terms and pair the final reciprocal with the first mask load.
 - [ ] Match the SDK GGX streams. Remaining differences include arithmetic grouping, secondary register layout, dual-issue selection and instruction ordering.
 - [x] Confirm that 01.50 renders on physical Vita.
 - [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.

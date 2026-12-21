@@ -51,11 +51,13 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The 01.80 GGX shader has 232 primary and 42 secondary instructions, down from 240 and 42 in 01.70. It still uses 48 temporary and 100 secondary words. The indirect uniform loads fetch 66 of 84 words.
+The 01.90 GGX shader has 222 primary and 42 secondary instructions, down from 232 and 42 in 01.80. It still uses 48 temporary and 100 secondary words. The indirect uniform loads fetch 66 of 84 words.
 
 For a sequence of weighted uniform RGB additions, the scheduler checks whether it can delay the additions until the last weight is ready. The weights must survive in free registers, and no intervening instruction may observe an intermediate sum. The compiler renames clamped weights and their arithmetic uses, then packs the weights in i2 and keeps the accumulator in i1. Each VMAD4 uses the original light order. The last term writes the consumer's XY pair and Z component directly. If the checks fail, the original arithmetic remains in place.
 
-The allocator retains common binary expressions across short-lived uses and keeps RGB components together at control-flow joins. The scheduler combines texture coordinate offsets into vector additions and can move an independent dot product alongside a reciprocal. GGX uses five dual-issue instructions, up from four in 01.70. The SDK emits eight.
+In the specular path, the scheduler checks the producer of each lane and verifies that intermediate products are dead after the accumulation. It keeps the interpolated RGB or vector product in i1 and loads the prior radiance into i2. The last VMAD4 pair writes XY and Z directly. The three light evaluations share the roughness offset and scaled distribution numerator when unused physical words can hold them without a spill. The final tone mapping reciprocal can issue together with a broadcast of the first selection mask.
+
+The allocator retains common binary expressions across short-lived uses and keeps RGB components together at control-flow joins. The scheduler combines texture coordinate offsets into vector additions and can move an independent dot product alongside a reciprocal. GGX uses six dual-issue instructions, up from five in 01.80. The SDK emits eight.
 
 The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when neither depends on a new result, selects direct PA texture coordinates and VTST sources, and lowers three-term dot products. Two consecutive dots sharing a normal can issue a VDP alongside a VMOV of the second uniform vector. The compiler also redirects single-use arithmetic results to their final destinations, batches up to three independent reciprocals and reuses an internal XYZ register across short sequences with scheduling protection. A write to any source component or an incoming branch prevents reuse. Branch offsets are patched after scheduling.
 

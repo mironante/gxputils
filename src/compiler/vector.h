@@ -138,7 +138,7 @@ static unsigned load_rgb(uint64_t *code, const ScalarOp *m, unsigned dst) {
     return 3;
 }
 
-static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigned n) {
+static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigned n, int mask_ready) {
     unsigned base = im->uniform_base+im->loaded_words;
     uint64_t *sec = im->predicates;
     /* Secondary PA reads address the loaded SA block. Reuse the same
@@ -154,7 +154,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
         } else *sec++ = UINT64_C(0x78c0caa02fb3be00) | rhs/2;
         /* Store only the first predicate lane and broadcast on use. */
         *sec++ = UINT64_C(0x38800d0000000f40) | (1u<<(24+(mask&1))) | (mask/2<<18);
-        im->code[out++] = broadcast(1,SA,mask,7);
+        if (k || !mask_ready) im->code[out++] = broadcast(1,SA,mask,7);
         out += load_rgb(im->code+out,q+7*(k+1),2);
         im->code[out++] = UINT64_C(0x38804da007f3dfbc); /* i0 = i1 ? i2 : i0 */
     }
@@ -241,7 +241,7 @@ static int reuse_xyz(Image *im, const ScalarOp *ops, const unsigned char *label,
  * emitter reserves r4..r7. No operand may consume a prior product. */
 static unsigned divisions(const ScalarOp *q, unsigned span) {
     unsigned n = 0;
-    while (2*n+1 < span) {
+    while (n < 3 && 2*n+1 < span) {
         const ScalarOp *a = q+2*n, *m = a+1;
         if (a->kind != 'r' || m->kind != '*' || m->b.bank != TEMP || m->b.word != 4 ||
             m->dst < 8 || (a->a.bank == TEMP && a->a.word < 8) ||
@@ -315,6 +315,7 @@ static unsigned offset_literal(Image *im, const ScalarOp *q, const TempSet *live
  * Rename them into unused words, preserving the other uses of each clamp. */
 typedef struct {
     unsigned at, count;
+    TempSet weights;
     uint64_t code[20];
 } ColorSum;
 
@@ -423,6 +424,8 @@ static ColorSum delay_colors(Image *im, ScalarOp *ops, unsigned end,
                 k += pair;
             }
         }
+        mark_word(&result.weights,first);
+        for (unsigned t = 1; t < n; ++t) mark_word(&result.weights,base+t-1);
         result.at = last;
         result.count = (unsigned)(code-result.code);
         if (result.count > 3*n) return (ColorSum){0};
@@ -449,6 +452,160 @@ static ColorSum delay_colors(Image *im, ScalarOp *ops, unsigned end,
     return result;
 }
 
+/* A straight-line RGB expression can stay in internal registers if all
+ * intermediate values die here. Verify each edge against the original
+ * physical writes, including sources reused by later lanes. */
+static int input_from(const ScalarOp *q, unsigned use, Reg src, int def) {
+    if (src.bank == TEMP)
+        for (int j = (int)use-1; j >= 0; --j)
+            if (q[j].dst == src.word) return j == def;
+    return def < 0;
+}
+
+static int triplet(const ScalarOp *q, unsigned i, char kind, int a, int b) {
+    for (unsigned k = 0; k < 3; ++k) {
+        const ScalarOp *s = q+i+k;
+        if (s->kind != kind || !input_from(q,i+k,s->a,a < 0 ? -1 : a+(int)k) ||
+            !input_from(q,i+k,s->b,b)) return 0;
+    }
+    return 1;
+}
+
+static int same_source(Reg x, Reg y) {
+    return x.bank == y.bank && x.word == y.word;
+}
+
+static int splat_b(const ScalarOp *q) {
+    return same_source(q->b,q[1].b) && same_source(q->b,q[2].b);
+}
+
+/* Form a vector product and accumulate it into an existing RGB value.
+ * Support both the interpolated color times two scales and the product
+ * of two vectors times a scalar product. Preserve multiplication order. */
+static unsigned specular_rgb(const ScalarOp *q, unsigned span, const TempSet *live,
+                             const uint64_t *words, uint64_t *code, unsigned *size) {
+    int blend = q->kind == '-';
+    unsigned end = blend ? 12 : 4;
+    if (span < end+3 || q->a.bank != TEMP || (q->a.word&1) ||
+        !adjacent(q->a,q[1].a) || !adjacent(q[1].a,q[2].a) ||
+        !triplet(q,end,'F',blend ? 9 : 0,blend ? -1 : 3)) return 0;
+    const ScalarOp *sum = q+end;
+    unsigned dst = sum->dst;
+    if ((dst&1) || sum[1].dst != dst+1 || sum[2].dst != dst+2) return 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        if (sum[k].addend.bank != TEMP || sum[k].addend.word != dst+k ||
+            !input_from(q,end+k,sum[k].addend,-1)) return 0;
+    }
+    for (unsigned j = 0; j < end; ++j)
+        if (live_word(live[end+3],q[j].dst)) return 0;
+    uint64_t *p = code;
+    if (blend) {
+        if (!triplet(q,0,'-',-1,-1) || !triplet(q,3,'F',0,-1) ||
+            !triplet(q,6,'*',3,-1) || !triplet(q,9,'*',6,-1) ||
+            !splat_b(q) || !splat_b(q+3) || !splat_b(q+6) || !splat_b(q+9) ||
+            q[3].b.bank != SA || sum->b.bank != SA ||
+            !adjacent(sum->b,sum[1].b) || !adjacent(sum[1].b,sum[2].b)) return 0;
+        for (unsigned j = 0; j < 3; ++j)
+            if (!same_source(q[3+j].addend,q[j].a) ||
+                !input_from(q,3+j,q[3+j].addend,-1)) return 0;
+        *p++ = pack_xyz(q->a,2);
+        *p++ = UINT64_C(0x08a40ba40f441000) | (q->a.word/2<<6) |
+               ((uint64_t)q->b.bank<<28) | ((uint64_t)(q->b.word&1)<<44) | q->b.word/2;
+        unsigned factor = q[3].b.word;
+        *p++ = UINT64_C(0x18b18b80df512000) | ((factor&1)<<6) | factor/2;
+        for (unsigned j = 6; j <= 9; j += 3) {
+            Reg r = q[j].b;
+            *p++ = UINT64_C(0x08a40b840f440000) | (61u<<6) |
+                   ((uint64_t)r.bank<<28) | ((uint64_t)(r.word&1)<<44) | r.word/2;
+        }
+    } else {
+        if (!triplet(q,0,'*',-1,-1) || q->b.bank != SA ||
+            !adjacent(q->b,q[1].b) || !adjacent(q[1].b,q[2].b) ||
+            q[3].kind != '*' || !input_from(q,3,q[3].a,-1) ||
+            !input_from(q,3,q[3].b,-1)) return 0;
+        *p++ = UINT64_C(0x08a44b843f440000) | (q->a.word/2<<6) |
+               ((uint64_t)(q->b.word&1)<<44) | q->b.word/2;
+        *p++ = words[3] | (UINT64_C(1)<<43);
+    }
+    *p++ = pack_xyz(sum->addend,2);
+    for (unsigned k = 0; k < 3; k += 2) {
+        Reg r = sum[k].b;
+        unsigned sw = (r.word&1) + (!k && blend ? 4u : 0u);
+        *p++ = UINT64_C(0x18b1880010002000) | ((uint64_t)r.bank<<30) |
+               ((uint64_t)(k ? 1 : 3)<<39) | ((dst+k)/2<<22) |
+               ((k ? 2u : 4u)<<18) | ((k ? 2u : 4u)<<14) | (sw<<6) | r.word/2;
+    }
+    *size = (unsigned)(p-code);
+    return end+3;
+}
+
+/* A local producer with a single multiply or MAD consumer can share
+ * a longer-lived result even when the allocator reused its old word.
+ * Keep the value in an unused physical word, never across control flow. */
+static unsigned product_use(const ScalarOp *ops, const unsigned char *label,
+                            const TempSet *live, unsigned i, unsigned end) {
+    unsigned d = ops[i].dst;
+    for (unsigned j = i+1; j < end && j <= i+6; ++j) {
+        const ScalarOp *q = ops+j;
+        if (label[j] || q->target || q->width != 1 || q->kind == 'x') break;
+        if (reads_temp(q,d)) {
+            if (q->dst != d && live_word(live[j+1],d)) break;
+            int a = q->a.bank == TEMP && q->a.word == d;
+            int b = q->b.bank == TEMP && q->b.word == d;
+            if (q->kind == '*' && a && !b) return j;
+            if (q->kind == 'F' && b && !a &&
+                !(q->addend.bank == TEMP && q->addend.word == d)) return j;
+            break;
+        }
+        if (q->dst == d) break;
+    }
+    return 0;
+}
+
+static void share_products(Image *im, ScalarOp *ops, unsigned end,
+                           const unsigned char *label, const TempSet *live, TempSet claimed) {
+    for (unsigned i = 0; i < end; ++i) {
+        ScalarOp *q = ops+i;
+        if ((q->kind != '-' && q->kind != '*') || q->dst < 8 ||
+            (q->a.bank != SA && q->b.bank != SA) || reads_temp(q,q->dst)) continue;
+        unsigned def[8] = {i}, use[8], n = 1;
+        use[0] = product_use(ops,label,live,i,end);
+        if (!use[0]) continue;
+        TempSet occupied = live[i];
+        merge_words(&occupied,claimed);
+        for (unsigned j = i; j < end && n < 8; ++j) {
+            const ScalarOp *s = ops+j;
+            if ((j > i && label[j]) || s->target || s->width != 1 || reads_temp(q,s->dst)) break;
+            mark_word(&occupied,s->dst);
+            if (j <= use[n-1] || s->kind != q->kind || s->dst < 8 ||
+                !same_source(q->a,s->a) || !same_source(q->b,s->b)) continue;
+            use[n] = product_use(ops,label,live,j,end);
+            if (use[n]) def[n++] = j;
+        }
+        if (n < 2) continue;
+        for (unsigned j = def[n-1]; j <= use[n-1]; ++j) mark_word(&occupied,ops[j].dst);
+        unsigned r = 8;
+        while (r < im->temps && live_word(occupied,r)) ++r;
+        if (r >= im->temps) continue;
+        mark_word(&claimed,r);
+        q->dst = r;
+        im->code[i] = (im->code[i] & ~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) |
+                      (r/2<<22) | (UINT64_C(1)<<(39+(r&1)));
+        for (unsigned t = 0; t < n; ++t) {
+            unsigned j = use[t];
+            if (t) ops[def[t]].kind = 'x';
+            if (ops[j].kind == 'F') {
+                ops[j].b.word = r;
+                im->code[j] = (im->code[j] & ~UINT64_C(0x100fc0)) | (r/2<<6) | ((r&1)<<20);
+            } else {
+                ops[j].a.word = r;
+                im->code[j] = (im->code[j] & ~UINT64_C(0x0004000000248fc0)) |
+                              (r/2<<6) | (r&1 ? UINT64_C(0x0004000000248000) : 0);
+            }
+        }
+    }
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -460,6 +617,8 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     forward_destinations(im,ops,tail,label,live);
     physical_liveness(im,ops,live);
     ColorSum colors = delay_colors(im,ops,tail,label,live);
+    share_products(im,ops,colors.count ? colors.at : tail,label,live,colors.weights);
+    int mask_ready = 0;
     unsigned out = 0, folded = count, cached = count, first = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
@@ -476,18 +635,30 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         unsigned selects = i == tail ? select_chain(im,ops,i) : 0;
         if (selects && out && protect_internal(&im->code[out-1])) {
             folded = i;
-            out = emit_selects(im,out,q,selects);
+            out = emit_selects(im,out,q,selects,mask_ready);
             i = count-2; /* Keep the alpha move and the common output pack. */
             continue;
         }
         unsigned span = 1;
-        while (span < 6 && i+span < count && !label[i+span]) ++span;
+        while (span < 15 && i+span < count && !label[i+span]) ++span;
         if (span >= 6 && q->kind == 'c' && ((im->code[i]>>15)&7) == 4) {
             unsigned xy = offset_literal(im,q,live+i+5);
             if (xy) {
                 im->code[out++] = UINT64_C(0x08244184b0841000) | xy/2;
                 im->code[out++] = im->code[i+5];
                 i += 6;
+                continue;
+            }
+        }
+        if (out && !label[i] && i < tail && (q->kind == '-' || q->kind == '*')) {
+            uint64_t code[8];
+            unsigned size = 0;
+            unsigned len = specular_rgb(q,span < tail-i ? span : tail-i,live+i,im->code+i,code,&size);
+            if (len && protect_internal(&im->code[out-1])) {
+                memcpy(im->code+out,code,size*sizeof(uint64_t));
+                out += size;
+                cached = count;
+                i += len;
                 continue;
             }
         }
@@ -507,6 +678,36 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             cached = count;
             i += 3;
             continue;
+        }
+        /* The last reciprocal can fetch the first selection mask in
+         * parallel. Move the other two reciprocals above the final add
+         * only when neither uses its result or clobbers an input. */
+        if (i+7 == tail && tail < count && span >= 7 && !label[i] &&
+            q->kind == '+' && q->dst >= 8 && !reads_temp(q,4) && !reads_temp(q,5) &&
+            divisions(q+1,6) == 3 && !reads_temp(q+1,q->dst) && !reads_temp(q+2,q->dst) &&
+            !reads_temp(q+3,q->dst) && !reads_temp(q+4,q->dst) &&
+            q[5].a.bank == TEMP && q[5].a.word == q->dst &&
+            !(im->code[i+5] & (UINT64_C(1)<<41)) && !reads_temp(q+6,q->dst) &&
+            !live_word(live[tail],q->dst) && !(live[tail].bits[0]&0x70u) &&
+            q[2].dst != q->dst && q[4].dst != q->dst &&
+            !((im->uniform_base+im->loaded_words)&1)) {
+            uint64_t add = im->code[i], mul = im->code[i+2];
+            ScalarOp pair[] = {q[2],q[4]};
+            pair[1].b.word = 5;
+            if (pack_xy(pair,&mul)) {
+                uint64_t last = im->code[i+6] + 1;
+                im->code[out++] = im->code[i+1];
+                im->code[out++] = (im->code[i+3]+1) | (UINT64_C(1)<<43);
+                im->code[out++] = (add & ~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) |
+                                  (62u<<22) | (UINT64_C(1)<<39) | (UINT64_C(1)<<43);
+                im->code[out++] = UINT64_C(0x20807400d0150b80) | (6u<<21) |
+                                  (im->uniform_base+im->loaded_words)/2;
+                im->code[out++] = mul | (UINT64_C(1)<<43);
+                im->code[out++] = last | (UINT64_C(1)<<43);
+                mask_ready = 1;
+                i += 7;
+                continue;
+            }
         }
         unsigned batch = divisions(q,span);
         if (batch >= 2 && !(live[i+2*batch].bits[0] & 0x70u)) {
@@ -549,7 +750,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 im->code[out++] = pack_xyz(normal,0);
                 cached = i;
             }
-            if (span == 6 && dot_chain(q+3) && normal.word == q[4].a.word) {
+            if (span >= 6 && dot_chain(q+3) && normal.word == q[4].a.word) {
                 /* Issue the first dot alongside the next uniform vector
                  * load. Slots 0/1 read i0/i1, U reads SA, i2 gets XYZ. */
                 im->code[out++] = pack_xyz(q[1].b,1);

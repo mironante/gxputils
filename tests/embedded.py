@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 232
+    assert 0 < field(0x3c) <= 222
     # The indirect layout shares F32 one at SA1 across the lighting equations.
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     assert listing.count("SMP 2D.sample") == listing.count("SMP_SPEC") == 6
@@ -142,10 +142,19 @@ with tempfile.TemporaryDirectory() as tmp:
     mads = [line for line in listing.splitlines() if "VMAD2.F32" in line]
     pairs = sum(".xy," in line for line in mads)
     rgb = [line for line in listing.splitlines() if "VMAD4 " in line]
-    assert len(rgb) == 7 and all("VMAD4 i1.xyz, i2." in line for line in rgb[:5])
+    assert len(rgb) == 14
+    assert "VMAD4 i1.xyz, i1.xyzw" in rgb[0]
+    assert all(".xy, i1.xyzw" in line and "i2.xyzw" in line for line in rgb[1:7:2])
+    assert all(".x, i1.zzzz" in line and "i2.zzzz" in line for line in rgb[2:7:2])
+    assert "VMUL F32 i1.xyz, r8.xyzw, sa60.yzww" in listing
+    assert "VMUL F32 i1.xyz, r8.xyzw, sa70.xyzw" in listing
+    # All three specular evaluations share the scale and roughness offset.
+    assert listing.count(", -sa0.yyyy, r34.xxxx") == 1
+    assert listing.count(", r34.xxxx, sa12.yyyy") == 1
+    assert all("VMAD4 i1.xyz, i2." in line for line in rgb[7:12])
     assert ".xy, i2.yyyy" in rgb[-2] and "i1.xyzw" in rgb[-2]
     assert ".x, i2.yyyy" in rgb[-1] and "i1.zzzz" in rgb[-1]
-    assert len(mads)+pairs+6*3 >= 65 and pairs >= 8 and listing.count("VMAX") >= 10
+    assert len(mads)+pairs+10*3 >= 65 and pairs >= 5 and listing.count("VMAX") >= 10
     assert listing.count("VADD F32 r4.xy, pa0.xyzw") == 2
     assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r6.x") == 3
     assert "VMAD2.F32" in listing and ".xy, " in listing
@@ -172,7 +181,9 @@ with tempfile.TemporaryDirectory() as tmp:
             offsets.append((w >> 7) & 127)
             dst += 1 + ((w >> 44) & 15)
     assert sorted(offsets) == list(range(0,84,4)) and dst == 94
-    assert "VRCP F32 r4.y" in listing and "VRCP F32 r6.x" in listing
+    assert "VRCP F32 r4.y" in listing
+    assert "VDUAL F32 FRCP r6.x, i2.x || VMOV i1.xyz, sa94.xxx" in listing
+    assert "VMOV F32 i1.xyz, sa94.xxxx" not in listing
     assert "offset=#80" in listing and "NOP end" in listing
     # Reading the running sum before the next light prevents deferral.
     observed = folder / "observed_f.cg"
@@ -181,7 +192,15 @@ with tempfile.TemporaryDirectory() as tmp:
                                        "radiance += diffuse*tint[10].w; diffuse += tint[10].rgb*v;"))
     parity(observed, "fragment")
     fallback = subprocess.check_output([desktop, "disasm", folder / "observed_f.cg.gxp"], text=True)
-    assert "VMAD4 i1.xyz" not in fallback and "VMAD2.F32" in fallback
+    assert "VMAD4 i1.xyz, i2." not in fallback and "VMAD2.F32" in fallback
+    # A second consumer of the interpolated Fresnel color needs its
+    # original temporary. Do not discard the value into internal registers.
+    retained = folder / "retained_f.cg"
+    retained.write_text(source.replace("float3 diffuse =", "radiance += f; float3 diffuse ="))
+    parity(retained, "fragment")
+    retained_code = subprocess.check_output([desktop, "disasm", folder / "retained_f.cg.gxp"], text=True)
+    assert "VMAD4 i1.xyz, i1.xyzw" not in retained_code
+    assert "VMAD2.F32" in retained_code and "partial 0, unknown 0" in retained_code
     glass = parity(prism / "glass_f.cg", "fragment")
     assert glass == parity(prism / "glass.frag", "fragment")
     lens = subprocess.check_output([desktop, "disasm", folder / "glass_f.cg.gxp"], text=True)
