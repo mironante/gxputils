@@ -119,7 +119,8 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Fuse the Fresnel metal blend, retain the base color through diffuse accumulation and reuse the packed normal for later light and projection dots.
 - [x] Group shared-reflectance specular terms, load the initial color directly, lower eligible clamps to VMOVC and overlap independent masks with lighting loads.
 - [x] Lower all Prism clamps to conditional moves, schedule projection XY dots early and gather Z coefficients after the secondary masks.
-- [ ] Match the SDK GGX streams. Remaining differences include arithmetic grouping, secondary register layout, dual-issue selection and instruction ordering.
+- [x] Match all 44 secondary instructions and both short GGX returns from `psp2cgc -O3`. Reach 162 primary instructions with eight dual-issue pairs.
+- [ ] Match the remaining GGX primary instructions, including arithmetic grouping, temporary register assignments, dual-issue selection and instruction ordering.
 - [x] Confirm that 01.50 renders on physical Vita.
 - [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.
 

@@ -1,5 +1,6 @@
 """Compare complete embedded GXP output to independent desktop compilation."""
 from pathlib import Path
+import hashlib
 import struct
 import subprocess
 import sys
@@ -130,10 +131,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 168
+    assert 0 < field(0x3c) <= 162
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     requests = [line for line in listing.splitlines() if "SMP " in line or "SMP_SPEC" in line]
-    assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SSWSWSSWSW"
+    assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SSWSWSSWS"
     for offset in (8, 6):
         assert f"VMAD2.F32 r0.xy, r4.xyzw, sa28.xxxx, sa{offset}.xyzw" in listing
     assert "VPCK F32 r4.xy, F32 r12+r14.yzxx" not in listing
@@ -184,7 +185,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMAD3 i2.xyz, i2.xxx, r0.xyz, i0.000" in listing
     assert "VMAD3 r14.xy, i1.xyz, i2.xyz, i0.000" in listing
     assert "VMUL F32 r12.x, i2.zwxx, i1.zzzz" in listing
-    assert listing.count("VPCK F32 i0.xyz, F32 r18+r20.yzwx") == 4
+    assert "VPCK F32 i0.xyz, F32 r18+r20.yzwx" not in listing
+    assert "VMOV F32 r18.y, i0.xxxx" not in listing
+    assert listing.count("VDUAL ") == 8
+    assert listing.count("VDUAL F32 FMUL r24.x, i1.x, r24.x || FMUL i1.x, i2.x, i2.x") == 2
     lanes += sum(len(line.split(",")[0].split(".")[-1]) for line in rgb)
     assert lanes >= 65 and "VMAX" not in listing
     assert listing.count(" < 0 ? c0.xxxx : ") == 10
@@ -193,7 +197,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VADD F32 r0.xy, pa0.xyzw" in listing
     assert "VADD F32 r24.xy, pa0.xyzw" in listing
     # The lighting block falls through. The two short branches still
-    # reach the shared pack from their correct conditional arms.
+    # fetch the full uniform only on their respective paths.
     primary = [field(0x40 + field(0x40) + 8*i, 8) for i in range(field(0x3c))]
     branches = [(i, w >> 56, i+(w & 0xfffff)) for i,w in enumerate(primary)
                 if (w >> 20) in (0xf9000040000, 0xf8000040000)]
@@ -202,7 +206,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert outer == (2, 0xf9, inner[0]-1) and primary[outer[2]] >> 56 == 0x48
     assert inner[1:] == (0xf9, sample_exit[0]+1)
     assert lit_exit[1:] == (0xf8, len(primary))
-    assert sample_exit[1:] == (0xf8, len(primary)-1)
+    assert sample_exit[1:] == (0xf8, len(primary))
     assert primary[lit_exit[0]-1] == 0x40810d7e2019bc00
     assert "VMOV F32 i0.w, sa34.yyyy" in listing
     assert primary[3] >> 56 == primary[inner[0]+1] >> 56 == 0xe0
@@ -222,58 +226,56 @@ with tempfile.TemporaryDirectory() as tmp:
     # Both XY dots run before lighting. Only the two Z terms wait
     # until immediately before the projected UV multiply-adds.
     projection = ["18018880c4fe4213", "18018900c4fe4216", "18a18b84cf5d1049",
-                  "18618180c009813b", "08244184008414c0", "00208180f0002384"]
+                  "18618980c009813b", "08244184008414c0", "00208180f0002384"]
     positions = [listing.index(word) for word in projection]
     assert positions == sorted(positions)
     assert "VPCK F32 sa118.xy, F32 sa40+sa46.xzxx" in listing
     assert "coord=pa0.F32 sampler=sa2" in listing
-    assert "40800d7e00198002" in listing
+    assert primary[inner[0]+2:sample_exit[0]] == [
+        0xe8873004a0000200, 0xf920080000000000, 0x40c00dbc0f998206,
+        0x40800dbc0fb98002, 0x10a4478600040f3d]
+    assert primary[sample_exit[0]+1:] == [0xe8873004a0000200, 0xf920000000000000, 0x40800d7e00198002]
     assert field(0x18) == 0x20000000 and field(0x44) == 44
     assert field(0x78) == 1 and field(0x7c + field(0x7c)) == 14
-    assert listing.count("LDA 32") == 22 and listing.count("WDF drc=0") == 2
+    assert listing.count("LDA 32") == 23 and listing.count("WDF drc=0") == 3
     assert listing.count("WDF drc=1") == 2
     assert listing.count("VTSTMSK ") == listing.count("VMOVC F32")-10 == 5
     assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")+listing.count("|| VDP ")
     assert field(0x32, 2) == 120 and field(0x64) == 84
-    assert listing.count("fetch=3 ") == 17 and listing.count("fetch=4 ") == 3
+    assert listing.count("fetch=3 ") == 18 and listing.count("fetch=4 ") == 5
     for base in range(98,118,4):
         assert f"VMOV F32 sa{base}.xy," in listing and f"VMOV F32 sa{base+2}.x," in listing
     assert "VPCK F32 i1.xyz, F32 sa110+sa112.xyzx" in listing
-    # LDA order may change, but every original float4 offset must be
-    # loaded once into contiguous, non-overlapping secondary registers.
-    offsets = []
-    loaded = []
+    # SA91..94 are staging space. Save XY before reusing SA91,92,94.
+    secondary = [field(0x48 + field(0x48) + i*8, 8) for i in range(field(0x44))]
+    # Exact SDK matches for prism_f.cg (-profile sce_fp_psp2 -O3).
+    # Check the two independent regions without requiring the SDK in CI.
+    assert hashlib.sha256(struct.pack("<44Q", *secondary)).hexdigest() == (
+        "bad729c514cc16089922deeaa9ffb86b0d4f44014851344f6807a453ed45164d")
+    assert hashlib.sha256(struct.pack("<16Q", *primary[-16:])).hexdigest() == (
+        "d63d6a2aad4bf2809db6e311702e57420c4360415b962654d86ce223d5ac165c")
+    assert secondary[2:5] == [0xf920000000000000, 0x5081000aa4a02e00, 0x5081000aa4802d80]
+    offsets, destinations, waits = [], [], []
     outstanding = [0, 0]
-    waits = []
-    destinations = []
-    selector_ready = False
-    for i in range(field(0x44)):
-        w = field(0x48 + field(0x48) + i*8, 8)
+    for w in secondary:
         drc = (w >> 32) & 1
         if w >> 56 == 0xe8:
             outstanding[drc] += 1
             assert outstanding[drc] <= 7
-            dst = (w >> 21) & 127
+            destinations.append((w >> 21) & 127)
             offsets.append((w >> 7) & 127)
             width = 1 + ((w >> 44) & 15)
-            loaded.extend(range(offsets[-1], offsets[-1]+width))
-            destinations.extend(range(dst, dst+width))
-            if offsets[-1] == 22:
-                assert (dst, width, drc, len(offsets)) == (97, 1, 0, 3)
+            assert width == (4 if offsets[-1] in (0, 20, 8) else 3)
         elif (w & ~(1 << 32)) == 0xf920000000000000:
-            assert outstanding[drc] == [4, 7, 7, 4][len(waits)]
-            waits.append((len(offsets), drc))
+            waits.append((len(offsets), drc, outstanding[drc]))
             outstanding[drc] = 0
-            if drc == 0 and len(offsets) == 4:
-                selector_ready = True
         elif w >> 56 in (0x38, 0x78, 0x40):
-            assert selector_ready and outstanding == [0, 4]
-    assert not any(outstanding) and sorted(destinations) == list(range(32,98))
-    assert waits == [(4, 0), (18, 1), (21, 0), (22, 1)]
-    assert field(0x5c) == 32 and offsets[:8] == [0, 20, 22, 36, 16, 12, 32, 8]
-    assert offsets[-2:] == [40, 24]
-    assert sorted(loaded) == [i for i in range(84) if i % 4 < 3 or i < 12]
-    assert "VMOV F32 i0.xyz, sa96.yyyy" in listing
+            assert outstanding == [7, 5]
+    assert waits == [(2, 0, 2), (16, 1, 7), (21, 1, 5)] and outstanding == [7, 0]
+    assert field(0x5c) == 32
+    assert offsets == [0,20,16,12,32,8,44,28,4,52,48,56,76,80,72,68,64,60,40,36,24]
+    assert destinations == [32,91,38,41,44,47,51,54,57,60,63,66,69,72,75,78,81,84,87,90,94]
+    assert "VMOV F32 i0.xyz, sa92.yyyy" in listing
     assert "VMAD3 i0.xyz, i0.xyz, i0.xyz, i0.000" in listing
     assert "VMAD3 i2.xyz, i0.111, sa0.yyy, i0.xyz" in listing
     assert "VDUAL F32 FRCP r0.x, i2.x || VMOV i1.xyz, sa114.xyz" in listing
@@ -282,6 +284,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMOV F32 i1.xyz, sa98.xxxx" not in listing
     assert "offset=#80" in listing and "NOP end" in listing
     source = (prism / "prism_f.cg").read_text()
+    # A fourth component read in the lighting block requires the full load.
+    alpha = folder / "alpha_f.cg"
+    alpha.write_text(source.replace("float3 radiance = tint[6].rgb;",
+                                    "float3 radiance = tint[6].rgb + tint[1].www;"))
+    parity(alpha, "fragment")
+    alpha_code = subprocess.check_output([desktop, "disasm", folder / "alpha_f.cg.gxp"], text=True)
+    assert "LDA 32 r0," not in alpha_code and "partial 0, unknown 0" in alpha_code
+    # A later consumer needs the spilled normal even after projected sampling.
+    saved = folder / "saved_f.cg"
+    saved.write_text(source.replace("radiance += env*env", "radiance += n; radiance += env*env"))
+    parity(saved, "fragment")
+    saved_code = subprocess.check_output([desktop, "disasm", folder / "saved_f.cg.gxp"], text=True)
+    assert "VMOV F32 r18.y, i0.xxxx" in saved_code and "partial 0, unknown 0" in saved_code
     # Extra uniforms leave too little room for five four-word masks.
     tight = folder / "tight_f.cg"
     tight.write_text(source.replace("tint[21]", "tint[22]").replace(

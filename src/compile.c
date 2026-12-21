@@ -177,7 +177,7 @@ typedef struct {
     uint32_t head_literal;
     unsigned project_slots;
     uint64_t projection_pack;
-    unsigned load_count, loaded_words, load_prefix, overlap_masks;
+    unsigned load_count, loaded_words, load_prefix, overlap_masks, staged_xy;
     struct { unsigned offset, width, dst; } loads[30];
     Parameter params[18];
     uint32_t literals[120];
@@ -1348,9 +1348,9 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
     unsigned base = im->uniform_base, loads = im->load_count;
-    unsigned prefix = im->projection_pack ? 4 : im->load_prefix;
+    unsigned prefix = im->projection_pack && !im->staged_xy ? 4 : im->load_prefix;
     unsigned batches = (loads-prefix+LOAD_BATCH-1)/LOAD_BATCH;
-    unsigned secondary = primary-4, secondary_count = loads ? loads+batches+(prefix != 0)+im->predicate_count+1 : 0;
+    unsigned secondary = primary-4, secondary_count = loads ? loads+batches+(prefix != 0)+im->predicate_count+1+(im->staged_xy != 0) : 0;
     primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
     unsigned literal_count = im->literal_count+im->literal_one;
@@ -1383,12 +1383,21 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     unsigned cursor = secondary;
     for (unsigned i = 0; i < loads; ++i) {
         /* Alternate independent batches between DRC0 and DRC1. Drain
-         * the older batch before reusing its counter. The SA ranges
-         * are disjoint. Only the completed selector can feed early masks. */
+         * the older batch before reusing its counter. The staged XY
+         * words are copied after the first wait and before reuse. */
         unsigned batch = i < prefix ? 0 : (i-prefix)/LOAD_BATCH + (prefix != 0);
         if (prefix && i == prefix) {
             put(p,cursor+4,0xf9200000u);
             cursor += 8;
+        }
+        if (im->staged_xy && i == prefix) {
+            for (unsigned k = 2; k-- > 0;) {
+                uint64_t copy = UINT64_C(0x5081000aa0000000) |
+                                ((im->staged_xy+k)<<21) | ((im->loads[1].dst+k)<<7);
+                put(p,cursor,(uint32_t)copy);
+                put(p,cursor+4,(uint32_t)(copy>>32));
+                cursor += 8;
+            }
         }
         if (i >= prefix && batch >= 2u+(prefix != 0) && (i-prefix)%LOAD_BATCH == 0) {
             put(p,cursor+4,0xf9200000u | (batch&1));
@@ -1398,7 +1407,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
          * batch. Drain DRC0 before the final DRC1 load, whose NoSched
          * protects the first mask producer in place of a separate NOP. */
         unsigned slot = i;
-        if (im->projection_pack) {
+        if (im->projection_pack && !im->staged_xy) {
             if (i == 2) slot = 1+LOAD_BATCH;
             else if (i == 3) slot = loads-1;
             else if (i == 3+LOAD_BATCH) slot = loads-3;
@@ -1419,7 +1428,8 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     }
     /* A selector in the first completed batch can feed all masks
      * while unrelated vectors are in flight. The split projection
-     * schedule has already drained the older of the two counters. */
+     * schedule either drains DRC0 early or leaves its primary-only
+     * loads to complete at the end of the secondary program. */
     unsigned pending = im->projection_pack || batches < 2 ? 1 : 2;
     for (unsigned i = 0; i <= im->predicate_count; ++i) {
         if (i == (im->overlap_masks ? im->predicate_count : 0)) {

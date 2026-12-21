@@ -1289,6 +1289,180 @@ static int split_projection(Image *im, const ScalarOp *ops, const unsigned char 
     return 1;
 }
 
+/* A short return reads an entire uniform, but the lighting path only
+ * needs its XYZ direction. Count the original scalar uses before
+ * scheduling so an additional reader prevents shortening either row. */
+static int local_return_inputs(const Image *im, const ScalarOp *ops, unsigned tail) {
+    unsigned n = im->load_count;
+    if (!im->load_prefix || n < 19 || n > 24 || tail >= im->count) return 0;
+    unsigned full = im->loads[n-3].dst, other = im->loads[n-1].dst;
+    unsigned selector = im->loads[1+LOAD_BATCH].dst;
+    if (im->loads[n-3].width != 4 || im->loads[n-1].width != 3 ||
+        (full&1) || !(other&1) || im->loads[1].offset+4 > im->uniforms) return 0;
+    unsigned a = 0, b = 0;
+    for (unsigned i = 0; i < im->count; ++i) {
+        const ScalarOp *q = ops+i;
+        Reg src[] = {q->a,q->b,q->addend};
+        for (unsigned k = 0; k < 3; ++k) {
+            if (src[k].bank != SA) continue;
+            unsigned u = src[k].word;
+            if (u >= full && u < full+4) ++a;
+            if (u >= other && u < other+3) ++b;
+            if (u == selector && (i < tail+3 || (i-tail-3)%7 || k)) return 0;
+        }
+    }
+    return a == 11 && b == 3;
+}
+
+/* Match both complete return arms after branch relocation. The primary
+ * load and sample use distinct registers and share one DRC0 wait.
+ * The compact secondary layout depends on these being the only full
+ * vector reads. Commit both rewrites together or keep the old layout. */
+static void stage_return_inputs(Image *im) {
+    unsigned n = im->load_count;
+    if (!im->projection_pack || !im->overlap_masks || im->count < 14 ||
+        im->count > MAX_CODE-2 || im->predicate_count < 2) return;
+    unsigned full = im->loads[n-3].dst, other = im->loads[n-1].dst;
+    unsigned selector = im->loads[1+LOAD_BATCH].dst;
+    unsigned end = im->count-11;
+    uint64_t *w = im->code+end;
+    const uint64_t jump = UINT64_C(0xf800004000000000);
+    const uint64_t branch = UINT64_C(0xf900004000000000);
+    unsigned sample = (unsigned)(w[3]>>21)&127;
+    if (w[0] != (jump|11) || (w[1]&~UINT64_C(0x1fff)) != UINT64_C(0x4808c691f0038000) ||
+        w[2] != (branch|6) ||
+        w[3] != (UINT64_C(0xe001c404e0000080) | (sample<<21)) || (sample&1) ||
+        w[4] != UINT64_C(0xf920080000000000) ||
+        w[5] != (UINT64_C(0x08a4418430040000) | (sample/2<<6) | full/2) ||
+        w[6] != (UINT64_C(0x08a4418430440000) | ((sample/2+1)<<6) | (full/2+1)) ||
+        w[7] != (jump|3) || w[8] != (UINT64_C(0x38800520c3000000) | (full/2<<6)) ||
+        w[9] != (UINT64_C(0x38800520c3040000) | ((full/2+1)<<6)) ||
+        w[10] != UINT64_C(0x40c40d7e00198002) ||
+        im->predicates[0] != broadcast(0,PA,selector,7)) return;
+
+    unsigned first = end, second = end;
+    for (unsigned i = 0; i < end; ++i) {
+        uint64_t v = im->code[i];
+        if (v == dot_xyz(122,(Reg){SA,full},0)) first = i;
+        if ((v&~(UINT64_C(127)<<21)) == (UINT64_C(0x20857010e0050880)|other/2)) second = i;
+    }
+    if (first == end || second == end) return;
+    im->code[first] = dot_xyz(122,(Reg){SA,other},0);
+    im->code[second] = (im->code[second]&~UINT64_C(0x100000000003f)) | full/2;
+    uint64_t load = UINT64_C(0xe8873004a0000000) | (im->loads[n-3].offset<<7);
+    w[0] = jump|13;
+    w[1] |= UINT64_C(5)<<53;
+    w[2] = branch|8;
+    w[3] = UINT64_C(0xe001c404e0800080);
+    w[4] = load;
+    w[5] = UINT64_C(0xf920080000000000);
+    w[6] = UINT64_C(0x40c00dbc0f998206);
+    w[7] = UINT64_C(0x40800dbc0fb98002);
+    w[8] = UINT64_C(0x10a4478600040f3d);
+    w[9] = jump|4;
+    w[10] = load;
+    w[11] = UINT64_C(0xf920000000000000);
+    w[12] = UINT64_C(0x40c40d7e00198002);
+    im->count += 2;
+
+    /* Stage XY in the high end of the uniform range. After the wait
+     * copy them down before the later direction and ambient loads
+     * overwrite them. Z stays in the gap between these two rows. */
+    im->staged_xy = im->loads[1].dst;
+    im->loads[1].dst = full+1;
+    im->loads[1].width = 4;
+    im->loads[1+LOAD_BATCH] = im->loads[n-3];
+    im->loads[1+LOAD_BATCH].dst = other;
+    im->loads[1+LOAD_BATCH].width = 3;
+    im->loads[n-3] = im->loads[n-1];
+    im->loads[n-3].dst = full;
+    im->predicates[0] = broadcast(0,PA,full+3,7);
+    --im->load_count;
+}
+
+/* Fold the square and visibility product into a single scalar VDUAL.
+ * Five scalar instructions precede the denominator MAD. The two x
+ * entries are producers already eliminated by common-value reuse. */
+static int pair_denominator(const ScalarOp *q, const unsigned char *label,
+                            const TempSet *live, uint64_t *w, uint64_t *mad) {
+    static const char kinds[] = "FxFF*x*F";
+    for (unsigned k = 0; k < 8; ++k)
+        if (label[k] || q[k].kind != kinds[k]) return 0;
+    unsigned d = q[0].dst, left = q[2].dst, right = q[3].dst, square = q[6].dst;
+    if (right >= 120 || right != q[4].dst || d == left || d == right || left == right ||
+        reads_temp(q+2,d) || reads_temp(q+3,d) || reads_temp(q+3,left) ||
+        !input_from(q,4,q[4].a,2) || !input_from(q,4,q[4].b,3) ||
+        !input_from(q,6,q[6].a,0) || !same_source(q[6].a,q[6].b) ||
+        !input_from(q,7,q[7].a,6) || !input_from(q,7,q[7].b,4) ||
+        q[7].addend.bank != SA || live_word(live[5],left) ||
+        live_word(live[7],d) || live_word(live[8],square)) return 0;
+    const uint64_t dst = (UINT64_C(63)<<22) | (UINT64_C(3)<<39);
+    static const unsigned index[] = {0,2,3,4,6};
+    for (unsigned k = 0; k < 5; ++k) {
+        unsigned r = q[index[k]].dst;
+        if ((w[k]>>59) != (unsigned)(k>=3) ||
+            (w[k]&dst) != ((r/2<<22) | (UINT64_C(1)<<(39+(r&1))))) return 0;
+    }
+    w[0] = (w[0]&~dst) | (62u<<22) | (UINT64_C(1)<<39);
+    w[1] = (w[1]&~dst) | (61u<<22) | (UINT64_C(1)<<39);
+    w[3] = UINT64_C(0x20c02c001009a480) | (right<<21) | right;
+    *mad = (*mad&~UINT64_C(0x7f000)) | (61u<<12);
+    return 1;
+}
+
+/* Keep the normalized vector in i0 through the final projected Z term.
+ * Check both the scalar uses and the scheduled internal destinations
+ * before removing either half of the spill or any reload. */
+static unsigned keep_normal(uint64_t *code, const ScalarOp *ops, const unsigned char *label,
+                            TempSet after, unsigned start, unsigned end, unsigned first,
+                            unsigned out, unsigned r) {
+    if (first+2 >= out || code[first] != (UINT64_C(0x38800d0002000f00) | (r/2<<18)) ||
+        code[first+1] != (UINT64_C(0x38800d2803000f00) | ((r+1)/2<<18))) return out;
+    for (unsigned k = 0; k < 3; ++k)
+        if (live_word(after,r+k)) return out;
+    for (unsigned j = start; j < end; ++j) {
+        const ScalarOp *q = ops+j;
+        if (label[j] || q->target) return out;
+        if (q->kind == 'x') continue;
+        if (j+3 <= end && dot_chain(q) && q[1].a.word == r &&
+            !label[j+1] && !label[j+2]) {
+            j += 2;
+            continue;
+        }
+        if (q->width != 1 || (q->dst >= r && q->dst < r+3)) return out;
+        for (unsigned k = 0; k < 3; ++k)
+            if (reads_temp(q,r+k)) return out;
+    }
+    uint64_t reload = pack_xyz((Reg){TEMP,r},0);
+    for (unsigned j = first+2; j+1 < out; ++j) {
+        uint64_t v = code[j];
+        if (v == reload) continue;
+        switch (v>>59) {
+        case 0: case 1: case 3:
+            if (((v>>22)&63) == 60) return out;
+            break;
+        case 7: if (((v>>18)&63) == 60) return out; break;
+        case 8: if (((v>>21)&127) == 124) return out; break;
+        case 4:
+            /* Only the scalar product/square and reciprocal/dot pairs.
+             * VDUAL has no standalone no-schedule bit. */
+            if (((v>>21)&127) >= 120 ||
+                ((v & ~((UINT64_C(127)<<21)|127|(UINT64_C(3)<<30))) != UINT64_C(0x20c02c001009a480) &&
+                 (v & ~((UINT64_C(127)<<21)|63|(UINT64_C(1)<<48))) != UINT64_C(0x20847010e0050880)))
+                return out;
+            break;
+        default: return out;
+        }
+    }
+    unsigned next = first;
+    for (unsigned j = first+2; j < out; ++j) {
+        if (code[j] == reload) continue;
+        if (j+1 < out) protect_internal(code+j);
+        code[next++] = code[j];
+    }
+    return next;
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -1302,6 +1476,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         unsigned n = selections;
         if (im->uniform_base+im->loaded_words+4*n <= 120) im->mask_offset = 4*(n-1);
     }
+    int local = selections && local_return_inputs(im,ops,tail);
     forward_destinations(im,ops,tail,label,live);
     physical_liveness(im,ops,live,0,NULL);
     ColorSum colors = delay_colors(im,ops,tail,label,live);
@@ -1310,6 +1485,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     int mask_ready = 0;
     unsigned seed = count, previous = count;
     unsigned pair = 0, from = count, at = 0, axis = 0;
+    unsigned normal_pc = 0, normal_start = 0, normal_word = 0;
     unsigned block = 0, out = 0, folded = count, cached = count, first = 0, cached_word = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
@@ -1389,6 +1565,9 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                     if (paired) {
                         first = out-2;
                         cached_word = q[19].dst;
+                        normal_pc = first;
+                        normal_start = i;
+                        normal_word = cached_word;
                     }
                     continue;
                 }
@@ -1494,6 +1673,9 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             Reg uniform = ops[dot+1].b;
             if (!reuse_xyz(im,ops,label,cached,i,first,out,cached_word,ops[dot+1].a.word))
                 im->code[out++] = pack_xyz(ops[dot+1].a,0);
+            else if (i >= 7 && out >= block+6 && first <= out-5 &&
+                     pair_denominator(ops+i-7,label+i-7,live+i-7,im->code+out-5,&mad))
+                --out;
             im->code[out++] = (mad & ~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) |
                               (UINT64_C(62)<<22) | (UINT64_C(1)<<39) | (UINT64_C(1)<<43);
             im->code[out++] = UINT64_C(0x20847010e0050880) | (6u<<21) |
@@ -1595,6 +1777,8 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 if (projected && axis == normal.word && at >= block &&
                     split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail)) {
                     out += 4;
+                    if (normal_pc && normal_pc >= block && normal_pc+2 <= at && normal_word == normal.word)
+                        out = keep_normal(im->code,ops,label,live[i+6],normal_start,i,normal_pc,out,normal_word);
                     memcpy(im->code+out,samples,sizeof samples);
                     out += 5;
                     cached = count;
@@ -1628,6 +1812,8 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                                   (dx<<21) | q[4].b.word/2;
                 if (projected) {
                     im->code[out++] = dot_xyz(5,normal,2);
+                    if (normal_pc && normal_pc >= block && normal_pc+2 <= at && normal_word == normal.word)
+                        out = keep_normal(im->code,ops,label,live[i+6],normal_start,i,normal_pc,out,normal_word);
                     memcpy(im->code+out,samples,sizeof samples);
                     out += 5;
                     cached = count;
@@ -1667,4 +1853,5 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         if (ops[i].target) im->code[pc[i]] |= pc[ops[i].target]-pc[i];
     im->count = out;
     layout_returns(im,ops,pc,folded);
+    if (local) stage_return_inputs(im);
 }
