@@ -104,6 +104,19 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out.read_bytes() == expected, path
         return expected
 
+    # Sparse indirect arrays keep API offsets even when unused float4s
+    # disappear and the scheduler loads a wider vector before a scalar.
+    sparse = folder / "sparse_f.cg"
+    sparse.write_text("float4 main(float2 uv:TEXCOORD0, uniform sampler2D surface:TEXUNIT0,"
+                      "uniform float4 data[16]):COLOR{float2 p=uv+data[8].xy;"
+                      "return tex2D(surface,p)*data[15].x;}")
+    sparse_image = parity(sparse, "fragment")
+    assert int.from_bytes(sparse_image[0x64:0x68], "little") == 64
+    sparse_code = subprocess.check_output([desktop, "disasm", folder / "sparse_f.cg.gxp"], text=True)
+    assert sparse_code.count("LDA 32 ") == 2
+    assert "offset=#32 extra=#0 mode=0 fetch=2" in sparse_code
+    assert "offset=#60 extra=#0 mode=0 fetch=1" in sparse_code
+
     prism = root / "examples/vita/prism"
     ggx = parity(prism / "prism_f.cg", "fragment")
     assert ggx == parity(prism / "prism.frag", "fragment")
@@ -116,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 275
+    assert 0 < field(0x3c) <= 245
     # The indirect layout shares F32 one at SA1 across the lighting equations.
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     assert listing.count("SMP 2D.sample") == listing.count("SMP_SPEC") == 6
@@ -124,7 +137,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x74 + field(0x74), 8) == 0x3f80000000000001
     assert "#0.11xx" not in listing
     assert ".y, #0.x1xx, c1.yyyy" not in listing
-    assert listing.count("VMAD2") >= 55 and listing.count("VMAX") >= 10
+    # Count active arithmetic lanes, so packing two channels does not
+    # look like a loss of multiply-add coverage.
+    mads = [line for line in listing.splitlines() if "VMAD2.F32" in line]
+    pairs = sum(".xy," in line for line in mads)
+    assert len(mads)+pairs >= 55 and pairs >= 8 and listing.count("VMAX") >= 10
+    assert listing.count("VADD F32 r4.xy, pa0.xyzw") == 2
+    assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r6.x") == 2
     assert "VMAD2.F32" in listing and ".xy, " in listing
     assert "VDUAL F32 VDP " in listing and "|| VMOV i2.xyz" in listing
     assert "VDP3 " in listing and ".yzw, i2.xyz" in listing
@@ -134,7 +153,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x78) == 1 and field(0x7c + field(0x7c)) == 14
     assert listing.count("LDA 32") == 21 and listing.count("WDF drc=0") == 6
     assert listing.count("VTSTMSK ") == listing.count("VMOVC F32") == 5
-    assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")
+    assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")+listing.count("|| VDP ")
+    assert field(0x32, 2) == 100 and field(0x64) == 84
+    assert listing.count("fetch=3 ") == 18 and listing.count("fetch=4 ") == 3
+    assert "VMOV F32 sa94.x" in listing and "VMOV F32 sa94.y" in listing
+    # LDA order may change, but every original float4 offset must be
+    # loaded once into contiguous, non-overlapping secondary registers.
+    offsets = []
+    dst = field(0x5c)
+    for i in range(field(0x44)):
+        w = field(0x48 + field(0x48) + i*8, 8)
+        if w >> 56 == 0xe8:
+            assert (w >> 21) & 127 == dst
+            offsets.append((w >> 7) & 127)
+            dst += 1 + ((w >> 44) & 15)
+    assert sorted(offsets) == list(range(0,84,4)) and dst == 94
     assert "VRCP F32 r4.y" in listing and "VRCP F32 r6.x" in listing
     assert "offset=#80" in listing and "NOP end" in listing
     glass = parity(prism / "glass_f.cg", "fragment")

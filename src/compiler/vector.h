@@ -44,7 +44,7 @@ static int pack_xy(const ScalarOp *x, uint64_t *word) {
 static int dot_chain(const ScalarOp *q) {
     if (q[0].kind != '*' || q[1].kind != 'F' || q[2].kind != 'F' ||
         q[0].dst != q[1].dst || q[0].dst != q[2].dst ||
-        q[1].a.bank != TEMP || q[1].b.bank != SA || (q[1].b.word&1) ||
+        q[1].a.bank != TEMP || q[1].b.bank != SA ||
         !adjacent(q[1].a,q[0].a) || !adjacent(q[0].a,q[2].a) ||
         !adjacent(q[1].b,q[0].b) || !adjacent(q[0].b,q[2].b)) return 0;
     for (unsigned j = 1; j < 3; ++j)
@@ -85,8 +85,8 @@ static int protect_internal(uint64_t *w) {
 static unsigned select_chain(const Image *im, const ScalarOp *ops, unsigned i) {
     unsigned left = im->count-i;
     if (!im->uniform_base || left < 22 || (left-8)%7) return 0;
-    unsigned n = (left-8)/7, base = im->uniform_base+im->uniforms;
-    if (n > 6 || base+2*n > 120) return 0;
+    unsigned n = (left-8)/7, base = im->uniform_base+im->loaded_words;
+    if (n > 6 || base+n > 120) return 0;
     const ScalarOp *q = ops+i, *ret = q+3+7*n;
     if (ret[3].kind != 'm' || ret[3].dst != 3 || ret[3].a.bank != SA ||
         im->code[im->count-1] != UINT64_C(0x40c40d7e00198002)) return 0;
@@ -124,6 +124,11 @@ static unsigned load_rgb(uint64_t *code, const ScalarOp *m, unsigned dst) {
         code[0] = broadcast(dst,TEMP,x,7);
         return 1;
     }
+    /* VPCK can read two disjoint register pairs for RGB. */
+    if (!(x&1) && m[1].a.word == x+1 && !(m[2].a.word&1)) {
+        code[0] = UINT64_C(0x40c00d9c0f818000) | (dst<<21) | (x<<7) | m[2].a.word;
+        return 1;
+    }
     if (adjacent(m[0].a,m[1].a) && adjacent(m[1].a,m[2].a)) {
         code[0] = pack_xyz(m[0].a,dst);
         return 1;
@@ -134,7 +139,7 @@ static unsigned load_rgb(uint64_t *code, const ScalarOp *m, unsigned dst) {
 }
 
 static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigned n) {
-    unsigned base = im->uniform_base+im->uniforms;
+    unsigned base = im->uniform_base+im->loaded_words;
     uint64_t *sec = im->predicates;
     /* Secondary PA reads address the loaded SA block. Reuse the same
      * left operand and issue comparisons in source order after WDF. */
@@ -142,18 +147,19 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
     *sec++ = broadcast(0,PA,q[3].a.word,7);
     out += load_rgb(im->code+out,q,0);
     for (unsigned k = 0; k < n; ++k) {
-        unsigned rhs = q[4+7*k].a.word, mask = base+2*k;
+        unsigned rhs = q[4+7*k].a.word, mask = base+k;
         if (rhs&1) {
             *sec++ = broadcast(2,PA,rhs,7);
             *sec++ = UINT64_C(0x78c0caa00fb3be7e);
         } else *sec++ = UINT64_C(0x78c0caa02fb3be00) | rhs/2;
-        *sec++ = UINT64_C(0x38800d2003000f40) | (mask/2<<18);
+        /* Store only the first predicate lane and broadcast on use. */
+        *sec++ = UINT64_C(0x38800d0000000f40) | (1u<<(24+(mask&1))) | (mask/2<<18);
         im->code[out++] = broadcast(1,SA,mask,7);
         out += load_rgb(im->code+out,q+7*(k+1),2);
         im->code[out++] = UINT64_C(0x38804da007f3dfbc); /* i0 = i1 ? i2 : i0 */
     }
     im->predicate_count = (unsigned)(sec-im->predicates);
-    im->mask_words = 2*n;
+    im->mask_words = (n+1u)&~1u;
     im->code[out++] = UINT64_C(0x38800d2003000f00); /* r0.xy = i0.xy */
     im->code[out++] = UINT64_C(0x3880051001040f00); /* r2.x = i0.z */
     return out;
@@ -241,6 +247,62 @@ static unsigned divisions(const ScalarOp *q, unsigned span) {
     return n;
 }
 
+/* Issue an independent dot beside a reciprocal. Keep the denominator
+ * and its reciprocal in i2.x, the vector in i0, and the early dot in
+ * r6 until its clamp. Never move a read above a definition or a label. */
+static unsigned reciprocal_dot(const Image *im, const ScalarOp *ops, unsigned i,
+                               unsigned end, const unsigned char *label, const TempSet *live) {
+    const ScalarOp *q = ops+i;
+    if (i+7 > end || label[i] || q->kind != 'F' || q->dst < 8 ||
+        q[1].kind != 'r' || (im->code[i+1] & (UINT64_C(1)<<41)) ||
+        q[1].a.bank != TEMP || q[1].a.word != q->dst ||
+        q[2].kind != '*' || q[2].dst != q->dst || q[2].b.bank != TEMP ||
+        q[2].b.word != 4 || (q[2].a.bank == TEMP && q[2].a.word < 8) ||
+        reads_temp(q+2,q->dst) || live_word(live[i+3],4)) return 0;
+    TempSet changed = {0};
+    for (unsigned j = i; j+3 < end && j-i <= 24; ++j) {
+        const ScalarOp *d = ops+j;
+        if (label[j] || d->target || reads_temp(d,6)) break;
+        if (j >= i+3 && dot_chain(d)) {
+            unsigned v = d[1].a.word;
+            if (label[j+1] || label[j+2] || label[j+3] ||
+                d[3].kind != 'M' || d[3].a.bank != TEMP || d[3].a.word != d->dst ||
+                (d->dst != d[3].dst && live_word(live[j+4],d->dst)) ||
+                live_word(live[j+4],6) || v < 8 ||
+                live_word(changed,v) || live_word(changed,v+1) || live_word(changed,v+2)) break;
+            return j;
+        }
+        if (d->kind == 'x') continue;
+        if (d->width != 1 || d->dst == 6 || (j > i+2 && d->kind != '*' &&
+            d->kind != '+' && d->kind != '-' && d->kind != 'F' && d->kind != 'm')) break;
+        mark_word(&changed,d->dst);
+    }
+    return 0;
+}
+
+/* Fold the temporary UV pair into a single vector add, preserving the
+ * original SMP destination and wait. The scalar results must be dead. */
+static unsigned offset_literal(Image *im, const ScalarOp *q, const TempSet *live) {
+    if (!im->uniform_base || q[0].kind != 'c' || q[1].kind != '+' || q[2].kind != '+' ||
+        q[1].a.bank != PA || q[1].a.word || !adjacent(q[1].a,q[2].a) ||
+        q[1].b.bank != TEMP || q[1].b.word != q[0].dst ||
+        q[2].b.bank != SA || q[2].b.word < 6 || q[2].b.word-6 >= im->literal_count ||
+        q[3].kind != 'm' || q[4].kind != 'm' || q[5].kind != 's' ||
+        q[3].dst != 4 || q[4].dst != 5 || q[3].a.bank != TEMP || q[4].a.bank != TEMP ||
+        q[3].a.word != q[1].dst || q[4].a.word != q[2].dst) return 0;
+    for (unsigned j = 0; j < 3; ++j)
+        if (q[j].dst < 8 || live_word(*live,q[j].dst)) return 0;
+    uint32_t y = im->literals[q[2].b.word-6];
+    for (unsigned j = 0; j+1 < im->literal_count; j += 2)
+        if (!im->literals[j] && im->literals[j+1] == y) return 6+j;
+    unsigned j = (im->literal_count+1u)&~1u;
+    if (6+j+2 > im->uniform_base) return 0;
+    im->literals[j] = 0;
+    im->literals[j+1] = y;
+    im->literal_count = j+2;
+    return 6+j;
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -264,6 +326,32 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         }
         unsigned span = 1;
         while (span < 6 && i+span < count && !label[i+span]) ++span;
+        if (span >= 6 && q->kind == 'c' && ((im->code[i]>>15)&7) == 4) {
+            unsigned xy = offset_literal(im,q,live+i+5);
+            if (xy) {
+                im->code[out++] = UINT64_C(0x08244184b0841000) | xy/2;
+                im->code[out++] = im->code[i+5];
+                i += 6;
+                continue;
+            }
+        }
+        unsigned dot = reciprocal_dot(im,ops,i,tail,label,live);
+        if (dot && out && protect_internal(&im->code[out-1])) {
+            uint64_t mad = im->code[i], mul = im->code[i+2];
+            Reg uniform = ops[dot+1].b;
+            im->code[out++] = pack_xyz(ops[dot+1].a,0);
+            im->code[out++] = (mad & ~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) |
+                              (UINT64_C(62)<<22) | (UINT64_C(1)<<39) | (UINT64_C(1)<<43);
+            im->code[out++] = UINT64_C(0x20847010e0050880) | (6u<<21) |
+                              ((uint64_t)(uniform.word&1)<<48) | uniform.word/2;
+            im->code[out++] = (mul & ~UINT64_C(63)) | 62u;
+            for (unsigned j = dot; j < dot+3; ++j) ops[j].kind = 'x';
+            ops[dot+3].a.word = 6;
+            im->code[dot+3] = (im->code[dot+3] & ~((UINT64_C(1)<<44)|63u)) | 3u;
+            cached = count;
+            i += 3;
+            continue;
+        }
         unsigned batch = divisions(q,span);
         if (batch >= 2 && !(live[i+2*batch].bits[0] & 0x70u)) {
             uint64_t mul[3];
@@ -271,7 +359,12 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 mul[j] = im->code[i+2*j+1] + j/2 + ((uint64_t)(j&1)<<44);
                 im->code[out++] = im->code[i+2*j] + (j/2<<21) + (j&1);
             }
-            for (unsigned j = 0; j < batch; ++j) im->code[out++] = mul[j];
+            ScalarOp pair[] = {q[1],q[3]};
+            pair[1].b.word = 5;
+            int merged = pack_xy(pair,mul);
+            im->code[out++] = mul[0];
+            if (!merged) im->code[out++] = mul[1];
+            if (batch == 3) im->code[out++] = mul[2];
             i += 2*batch;
         } else if (span >= 3 && q[0].kind == 'm' && q[1].kind == 'm' &&
             q[0].dst == 4 && q[1].dst == 5 && q[2].kind == 's' &&
@@ -304,7 +397,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 /* Issue the first dot alongside the next uniform vector
                  * load. Slots 0/1 read i0/i1, U reads SA, i2 gets XYZ. */
                 im->code[out++] = pack_xyz(q[1].b,1);
-                im->code[out++] = UINT64_C(0x20841510e0161380) |
+                im->code[out++] = UINT64_C(0x20841510e0161380) | ((uint64_t)(q[4].b.word&1)<<48) |
                                   (q->dst<<21) | q[4].b.word/2;
                 im->code[out++] = dot_xyz(q[3].dst,normal,2);
                 cached = count;

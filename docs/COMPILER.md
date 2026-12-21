@@ -51,7 +51,11 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The 01.60 shader has 267 primary and 42 secondary instructions. Version 01.50 had 334 primary and 28 secondary instructions. The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when neither depends on a new result, selects direct PA texture coordinates and VTST sources, and lowers three-term dot products. Two consecutive dots sharing a normal can issue a VDP alongside a VMOV of the second uniform vector. The compiler also redirects single-use arithmetic results to their final destinations, batches up to three independent reciprocals and reuses an internal XYZ register across short sequences with scheduling protection. A write to any source component or an incoming branch prevents reuse. Branch offsets are patched after scheduling.
+The 01.70 GGX shader has 240 primary and 42 secondary instructions, down from 267 and 42 in 01.60. Packing uniforms and masks reduces the secondary register count from 118 to 100 words and the uniform fetches from 84 to 66 words. Temporary register use rises from 44 to 48 words.
+
+The allocator keeps RGB components together at control-flow joins. The scheduler combines texture coordinate offsets into vector additions and can move an independent dot product alongside a reciprocal. This increases dual-issue instructions from two to four in GGX. The SDK emits eight.
+
+Version 01.50 had 334 primary and 28 secondary instructions. The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when neither depends on a new result, selects direct PA texture coordinates and VTST sources, and lowers three-term dot products. Two consecutive dots sharing a normal can issue a VDP alongside a VMOV of the second uniform vector. The compiler also redirects single-use arithmetic results to their final destinations, batches up to three independent reciprocals and reuses an internal XYZ register across short sequences with scheduling protection. A write to any source component or an incoming branch prevents reuse. Branch offsets are patched after scheduling.
 
 For a terminal chain of uniform greater-than tests assigning RGB, the compiler can emit VTSTMSK in secondary code and consume the masks through VMOVC in the primary stream. The accumulator stays in i0, the mask in i1 and the candidate in i2. This requires sufficient secondary space, independent RGB sources and no outside jump into the chain. Other cases keep the original branches.
 

@@ -173,6 +173,8 @@ typedef struct {
     uint64_t code[MAX_CODE];
     uint64_t predicates[20];
     unsigned predicate_count, mask_words, literal_one;
+    unsigned load_count, loaded_words;
+    struct { unsigned offset, width, dst; } loads[30];
     Parameter params[18];
     uint32_t literals[120];
     unsigned literal_count, dependent, extended, uniform_base;
@@ -1341,7 +1343,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     unsigned primary = vary + (fp ? (im->iterator && im->query && !dependent ? 56 : 40) : 36);
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
-    unsigned base = im->uniform_base, loads = base ? uniforms/4 : 0;
+    unsigned base = im->uniform_base, loads = im->load_count;
     unsigned secondary = primary-4, secondary_count = loads ? loads+(loads+3)/4+im->predicate_count+1 : 0;
     primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
@@ -1365,7 +1367,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     put(p,0x24,num);
     put(p,0x28,parameters-0x28);
     put(p,0x2c,vary-0x2c);
-    put(p,0x30,im->pa | ((uniforms+(base ? base : extra)+im->mask_words) << 16));
+    put(p,0x30,im->pa | (((base ? im->loaded_words+base : uniforms+extra)+im->mask_words) << 16));
     put(p,0x34,(im->temps+1u) & ~1u);
     put(p,0x38,1u << 16);
     put(p,0x3c,count);
@@ -1374,9 +1376,11 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     put(p,0x48,secondary-0x48);
     unsigned cursor = secondary;
     for (unsigned i = 0; i < loads; ++i) {
-        /* Four F32 words per LDA. Drain DRC0 before the next batch. */
-        uint64_t load = UINT64_C(0xe8833084a0000000) | ((uint64_t)(base+4*i)<<21) |
-                        ((uint64_t)i<<9) | ((uint64_t)(i+1 == loads)<<54);
+        /* The buffer offset stays in API words. SA destinations are packed. */
+        uint64_t load = UINT64_C(0xe8830084a0000000) |
+                        ((uint64_t)(im->loads[i].width-1)<<44) |
+                        ((uint64_t)im->loads[i].dst<<21) |
+                        ((uint64_t)im->loads[i].offset<<7) | ((uint64_t)(i+1 == loads)<<54);
         put(p,cursor,(uint32_t)load);
         put(p,cursor+4,(uint32_t)(load>>32));
         cursor += 8;

@@ -213,11 +213,21 @@ static void compact_fragment(Image *im) {
      * per SMP before placing ordinary scalars into the gaps. */
     unsigned reg[120], high = 8;
     for (unsigned i = 0; i < 120; ++i) reg[i] = i < 8 ? i : 120;
-    for (unsigned pass = 0; pass < 2; ++pass) {
+    /* Prefer aligned RGB assignments at control-flow joins. These names
+     * remain fixed across blocks, so individual lane coloring loses pairs. */
+    unsigned char rgb[120] = {0};
+    for (unsigned i = 0; i+2 < im->count; ++i) {
+        ScalarOp *q = ops+i;
+        if (q[0].kind == 'm' && q[1].kind == 'm' && q[2].kind == 'm' &&
+            q[0].dst >= 8 && q[1].dst == q[0].dst+1 && q[2].dst == q[0].dst+2 &&
+            !label[i+1] && !label[i+2]) rgb[q[0].dst] = 1;
+    }
+    for (unsigned pass = 0; pass < 3; ++pass) {
         for (unsigned i = 8; i < im->temps; ++i) {
             if (reg[i] != 120 || (!pass && !group[i])) continue;
-            unsigned width = pass ? 1 : 4;
-            for (unsigned base = 8; base+width <= 120; base += width) {
+            if (pass == 1 && (!rgb[i] || reg[i+1] != 120 || reg[i+2] != 120)) continue;
+            unsigned width = pass == 0 ? 4 : pass == 1 ? 3 : 1;
+            for (unsigned base = 8; base+width <= im->temps; base += pass == 1 ? 2 : width) {
                 int free_range = 1;
                 for (unsigned j = 8; j < im->temps; ++j) {
                     if (reg[j] < base || reg[j] >= base+width) continue;
@@ -232,7 +242,7 @@ static void compact_fragment(Image *im) {
                 if (high < base+width) high = base+width;
                 break;
             }
-            if (reg[i] == 120 || high > im->temps) return;
+            if (pass != 1 && (reg[i] == 120 || high > im->temps)) return;
         }
     }
 
@@ -242,7 +252,15 @@ static void compact_fragment(Image *im) {
      * so all incoming edges agree, even across nested conditionals. */
     unsigned dst[MAX_CODE], current[120], peak = 8;
     unsigned limit = im->temps;
+    unsigned char reused[MAX_CODE] = {0};
+    /* Physical words that still hold a previously evaluated expression
+     * can be shared by local definitions. Never elide pinned writes. */
+    typedef struct { unsigned a,b,c; char kind; } Expression;
+    Expression expr[120];
     for (unsigned start = 0; start < im->count;) {
+        unsigned value[120];
+        memset(expr,0,sizeof expr);
+        for (unsigned j = 0; j < 120; ++j) value[j] = j;
         unsigned end = start+1;
         while (end < im->count && !label[end] && !ops[end-1].target) ++end;
         TempSet reserved = {{255,0,0,0}};
@@ -270,20 +288,55 @@ static void compact_fragment(Image *im) {
             for (unsigned j = n; j < n+w; ++j)
                 if (live_word(out,j) && last[j] == i) pinned = 1;
             unsigned base = reg[n];
-            if (!pinned) {
+            Reg inputs[] = {op->a,op->b,op->addend};
+            unsigned ids[3];
+            for (unsigned k = 0; k < 3; ++k) {
+                Reg r = inputs[k];
+                ids[k] = r.bank == TEMP ? value[current[r.word]] : r.bank*128+r.word;
+            }
+            int pure = op->kind == '+' || op->kind == '-' || op->kind == '*' ||
+                       op->kind == 'F' || op->kind == 'D' || op->kind == 'N';
+            Expression key = {ids[0],ids[1],ids[2],pure ? op->kind : 0};
+            if (!pinned && pure) {
+                for (unsigned j = 8; j < peak; ++j) {
+                    if (expr[j].kind == key.kind && expr[j].a == key.a &&
+                        expr[j].b == key.b && expr[j].c == key.c && !live_word(reserved,j)) {
+                        base = j;
+                        reused[i] = 1;
+                        break;
+                    }
+                }
+            }
+            if (!pinned && !reused[i]) {
                 TempSet taken = reserved;
                 for (unsigned j = 8; j < im->temps; ++j)
                     if ((j < n || j >= n+w) && live_word(live[i+1],j))
                         mark_word(&taken,current[j]);
                 if (op->kind == 'm' && op->a.bank == TEMP &&
                     !live_word(reserved,current[op->a.word])) base = current[op->a.word];
-                else for (base = 8; base+w <= limit; base += w) {
+                else if (pure && i > start && op->kind == ops[i-1].kind &&
+                         op->dst == ops[i-1].dst+1 && !(dst[i-1]&1) &&
+                         dst[i-1]+1 < limit && !live_word(taken,dst[i-1]+1)) {
+                    base = dst[i-1]+1;
+                } else if (pure && i+1 < end && op->kind == ops[i+1].kind &&
+                           op->dst+1 == ops[i+1].dst) {
+                    for (base = 8; base+1 < limit; base += 2)
+                        if (!live_word(taken,base) && !live_word(taken,base+1)) break;
+                    if (base+1 >= limit)
+                        for (base = 8; base < limit && live_word(taken,base); ++base) {}
+                } else for (base = 8; base+w <= limit; base += w) {
                     unsigned j = 0;
                     while (j < w && !live_word(taken,base+j)) ++j;
                     if (j == w) break;
                 }
             }
             if (base+w > limit) { peak = 121; break; }
+            if (!reused[i]) {
+                for (unsigned j = 0; j < w; ++j) {
+                    value[base+j] = op->kind == 'm' ? ids[0] : 512+4*i+j;
+                    expr[base+j] = key;
+                }
+            }
             dst[i] = base;
             for (unsigned j = 0; j < w; ++j) current[n+j] = base+j;
             if (base+w > peak) peak = base+w;
@@ -293,15 +346,56 @@ static void compact_fragment(Image *im) {
     }
 
     if (indirect) {
+        /* Gather live lanes in first-use order, then place full vectors
+         * before short vectors so XY pairs stay aligned where possible. */
+        unsigned widths[30] = {0}, order[30], slots[30] = {0}, used = 0;
+        for (unsigned i = 0; i < im->count; ++i) {
+            const ScalarOp *op = ops+i;
+            if (op->kind == 'x') continue;
+            Reg src[] = {op->a,op->b,op->addend};
+            unsigned inputs = op->kind == 'F' || op->kind == 'N' || op->kind == 'D' ? 3 :
+                op->kind == '+' || op->kind == '-' || op->kind == '*' ? 2 :
+                op->kind == 'm' || op->kind == 'r' || op->kind == 'M' ? 1 : 0;
+            for (unsigned j = 0; j < inputs; ++j) {
+                if (src[j].bank != SA || src[j].word >= im->uniforms) continue;
+                unsigned id = src[j].word/4, width = src[j].word%4+1;
+                if (!widths[id]) order[used++] = id;
+                if (widths[id] < width) widths[id] = width;
+            }
+        }
+        if (!used) return;
         im->literal_one = ones >= 2;
+        /* Reserve up to two aligned XY offset literals for dependent
+         * samples. Leave room for the largest secondary mask chain. */
+        unsigned words = 0, offsets = 0;
+        for (unsigned j = 0; j < used; ++j) words += widths[order[j]];
+        for (unsigned i = 0; i < im->count && offsets < 2; ++i)
+            if (ops[i].kind == '+' && ops[i].a.bank == PA && ops[i].a.word == 1 &&
+                ops[i].b.bank == SA && ops[i].b.word >= im->uniforms+4) ++offsets;
+        unsigned expanded = (6+im->literal_count+1u)&~1u;
+        expanded = (expanded+2*offsets+3u)&~3u;
+        if (expanded+words+12 <= 120) base = expanded;
         im->uniform_base = base;
+        for (unsigned width = 4; width; --width) {
+            for (unsigned k = 0; k < used; ++k) {
+                unsigned id = order[k];
+                if (widths[id] != width) continue;
+                unsigned index = im->load_count++;
+                slots[id] = base+im->loaded_words;
+                im->loads[index].offset = id*4;
+                im->loads[index].width = width;
+                im->loads[index].dst = slots[id];
+                im->loaded_words += width;
+            }
+        }
+        im->loaded_words = (im->loaded_words+1u)&~1u;
         for (unsigned i = 0; i < im->count; ++i) {
             ScalarOp *op = ops+i;
             Reg *src[] = {&op->a,&op->b,&op->addend};
             for (unsigned j = 0; j < 3; ++j) {
                 Reg *r = src[j];
                 if (r->bank == SA)
-                    r->word = r->word < im->uniforms ? base+r->word :
+                    r->word = r->word < im->uniforms ? slots[r->word/4]+r->word%4 :
                               r->word == im->uniforms+3 ? 1 : 2+r->word-im->uniforms;
             }
             if (op->kind == 's')
@@ -325,6 +419,7 @@ static void compact_fragment(Image *im) {
         if (op.addend.bank == TEMP) op.addend.word = current[op.addend.word];
         Reg d = {TEMP,peak <= limit && op.width ? dst[i] : reg[op.dst]};
         for (unsigned j = 0; j < op.width; ++j) current[op.dst+j] = d.word+j;
+        if (peak <= limit && reused[i]) continue;
         issued[im->count] = op;
         issued[im->count].dst = d.word;
         switch (op.kind) {
