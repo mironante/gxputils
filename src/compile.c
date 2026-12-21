@@ -171,6 +171,8 @@ enum { MAX_CODE = 768 };
 
 typedef struct {
     uint64_t code[MAX_CODE];
+    uint64_t predicates[20];
+    unsigned predicate_count, mask_words, literal_one;
     Parameter params[18];
     uint32_t literals[120];
     unsigned literal_count, dependent, extended, uniform_base;
@@ -1340,10 +1342,11 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
     unsigned base = im->uniform_base, loads = base ? uniforms/4 : 0;
-    unsigned secondary = primary-4, secondary_count = loads ? loads+(loads+3)/4+1 : 0;
+    unsigned secondary = primary-4, secondary_count = loads ? loads+(loads+3)/4+im->predicate_count+1 : 0;
     primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
-    unsigned samplers = literals + 8*im->literal_count;
+    unsigned literal_count = im->literal_count+im->literal_one;
+    unsigned samplers = literals + 8*literal_count;
     unsigned containers = samplers + 4*dependent;
     unsigned parameters = containers + (uniforms ? 8 : 0) + (extra ? 8 : 0);
     unsigned queries = parameters + 16*num;
@@ -1362,7 +1365,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     put(p,0x24,num);
     put(p,0x28,parameters-0x28);
     put(p,0x2c,vary-0x2c);
-    put(p,0x30,im->pa | ((uniforms+(base ? base : extra)) << 16));
+    put(p,0x30,im->pa | ((uniforms+(base ? base : extra)+im->mask_words) << 16));
     put(p,0x34,(im->temps+1u) & ~1u);
     put(p,0x38,1u << 16);
     put(p,0x3c,count);
@@ -1382,6 +1385,11 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
             cursor += 8;
         }
     }
+    for (unsigned i = 0; i < im->predicate_count; ++i) {
+        put(p,cursor,(uint32_t)im->predicates[i]);
+        put(p,cursor+4,(uint32_t)(im->predicates[i]>>32));
+        cursor += 8;
+    }
     if (loads) put(p,cursor+4,0xf8040140); /* NOP end */
     put(p,0x4c,primary-4-0x4c);
     put(p,0x5c,base ? base : extra);
@@ -1395,8 +1403,13 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         unsigned row = containers + (uniforms && !base ? 8 : 0);
         put(p,row,19);
         put(p,row+4,base ? base << 16 : uniforms | (extra << 16));
-        put(p,0x70,im->literal_count);
+        put(p,0x70,literal_count);
         put(p,0x74,literals-0x74);
+        if (im->literal_one) {
+            put(p,literals,1);
+            put(p,literals+4,0x3f800000u);
+            literals += 8;
+        }
         for (unsigned i = 0; i < im->literal_count; ++i) {
             put(p,literals+8*i,(base ? 2 : 0)+dependent+i);
             put(p,literals+8*i+4,im->literals[i]);

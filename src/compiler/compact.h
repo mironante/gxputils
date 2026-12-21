@@ -111,6 +111,22 @@ static void compact_fragment(Image *im) {
         }
     }
 
+    /* In the indirect layout SA1 is free between the default buffer
+     * address and the sampler. Pool repeated F32 one constants there.
+     * Use the last descriptor slot as a marker until SA remapping. */
+    unsigned base = (6+im->literal_count+3u)&~3u;
+    int indirect = im->uniforms >= 64 && !(im->uniforms%4) && im->uniforms+base <= 120;
+    unsigned ones = 0;
+    if (indirect) {
+        for (unsigned i = 0; i < im->count; ++i)
+            if (ops[i].kind == 'c' && ((im->code[i]>>15)&7) == 5) ++ones;
+        if (ones >= 2) for (unsigned i = 0; i < im->count; ++i) {
+            if (ops[i].kind != 'c' || ((im->code[i]>>15)&7) != 5) continue;
+            ops[i].kind = 'm';
+            ops[i].a = (Reg){SA,im->uniforms+3};
+        }
+    }
+
     /* Forward copies only inside a basic block. A write invalidates all
      * aliases of that word, including staged swizzled assignments. */
     Reg copy[120];
@@ -276,8 +292,8 @@ static void compact_fragment(Image *im) {
         start = end;
     }
 
-    unsigned base = (6+im->literal_count+3u)&~3u;
-    if (im->uniforms >= 64 && !(im->uniforms%4) && im->uniforms+base <= 120) {
+    if (indirect) {
+        im->literal_one = ones >= 2;
         im->uniform_base = base;
         for (unsigned i = 0; i < im->count; ++i) {
             ScalarOp *op = ops+i;
@@ -285,7 +301,8 @@ static void compact_fragment(Image *im) {
             for (unsigned j = 0; j < 3; ++j) {
                 Reg *r = src[j];
                 if (r->bank == SA)
-                    r->word = r->word < im->uniforms ? base+r->word : 2+r->word-im->uniforms;
+                    r->word = r->word < im->uniforms ? base+r->word :
+                              r->word == im->uniforms+3 ? 1 : 2+r->word-im->uniforms;
             }
             if (op->kind == 's')
                 im->code[i] = (im->code[i] & ~(UINT64_C(63)<<7)) | (1u<<7);
@@ -345,5 +362,5 @@ static void compact_fragment(Image *im) {
         im->code[pc[i]] &= ~UINT64_C(0xfffff);
         issued[pc[i]].target = pc[ops[i].target];
     }
-    schedule_vectors(im,issued,pc,label);
+    schedule_vectors(im,issued,pc,label,live);
 }

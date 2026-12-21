@@ -29,7 +29,7 @@ namespace {
 #ifdef GXP_PRISM
 using namespace prism;
 constexpr auto logPath = "ux0:data/gxputils/prism.txt";
-constexpr auto appName = "PRISM GPU 01.50";
+constexpr auto appName = "PRISM GPU 01.60";
 constexpr auto capturePath = "ux0:data/gxputils/prism-%s-%s.rgba";
 #else
 using namespace cube;
@@ -495,6 +495,37 @@ struct Renderer {
 #ifdef GXP_PRISM
     Effects effects;
     bool loggedGlass=false;
+    // A frozen camera distinguishes changes in identical submissions from
+    // animated highlights. Only read completed display buffers in this mode.
+    Pixel* baseline=nullptr;
+    unsigned frozen=0, peakChanges=0;
+    bool stabilityFrame(const Buffer& buffer) {
+        sceGxmDisplayQueueFinish();
+        sceGxmFinish(context);
+        const auto* data=static_cast<const Pixel*>(buffer.pixels.base);
+        if (!baseline) {
+            baseline=static_cast<Pixel*>(std::malloc(width*height*sizeof(Pixel)));
+            if (!baseline) return check(-1,"stability buffer");
+            peakChanges=0;
+        }
+        unsigned changed=0;
+        for (unsigned y=0;y<height;++y) {
+            auto* row=baseline+y*width;
+            if (frozen==16) std::memcpy(row,data+y*pitch,width*sizeof(Pixel));
+            else for (unsigned x=0;x<width;++x)
+                changed+=((row[x]^data[y*pitch+x])&0xffffffu)!=0;
+        }
+        peakChanges=std::max(peakChanges,changed);
+        if (!--frozen) {
+            char msg[128];
+            std::snprintf(msg,sizeof msg,"stability frames=16 max_changed_rgb_pixels=%u glass=%u",
+                          peakChanges,unsigned(effects.transmission));
+            checkpoint(msg);
+            std::free(baseline);
+            baseline=nullptr;
+        }
+        return true;
+    }
 
     bool drawGlass() {
         const auto& mesh=*static_cast<const Mesh*>(geometry.base);
@@ -606,6 +637,16 @@ struct Renderer {
             SceCtrlData pad{};
             if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
                 if (pad.buttons & SCE_CTRL_START) return true;
+#ifdef GXP_PRISM
+#ifndef GXP_CUBE_CAPTURE
+                if (!frozen && (pad.buttons & SCE_CTRL_RTRIGGER) && (pad.buttons & ~previous & SCE_CTRL_SELECT)) {
+                    frozen=16;
+                    paused=true;
+                    checkpoint("Stability check started");
+                }
+#endif
+                if (!frozen) {
+#endif
                 if (pad.buttons & ~previous & SCE_CTRL_CROSS) paused = !paused;
 #ifdef GXP_PRISM
                 adjust(effects, angle, pad.buttons, previous);
@@ -615,6 +656,7 @@ struct Renderer {
                 effects.camera.orbit(pad.lx,pad.ly,delta,pad.ry);
                 previousTick=now;
 #endif
+                }
 #endif
                 previous = pad.buttons;
             }
@@ -623,6 +665,8 @@ struct Renderer {
                 "start", "height", "normal", "metallic", "roughness", "specular",
                 "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight", "single"
             };
+            constexpr unsigned captureCount=sizeof views/sizeof *views;
+            if (frame==captureCount) frozen=16;
             effects.view = frame <= 5 ? frame : 0;
             effects.relief = frame == 6 ? 0.f : 1.f;
             effects.roughness = frame == 7 ? .8f : 0.f;
@@ -670,6 +714,14 @@ struct Renderer {
             TRY(sceGxmDisplayQueueAddEntry(buffers[1-back].sync, buffer.sync, &buffer.pixels.base));
             if (!frame) checkpoint("First scene queued");
 #ifdef GXP_PRISM
+            if (frozen) {
+                if (!stabilityFrame(buffer)) return false;
+#ifdef GXP_CUBE_CAPTURE
+                if (!frozen) return true;
+                back=1-back;
+                continue;
+#endif
+            }
             if (frame==0 || frame==59 || frame==299) {
                 sceGxmDisplayQueueFinish();
                 sceGxmFinish(context);
@@ -684,8 +736,9 @@ struct Renderer {
 #endif
 #ifdef GXP_CUBE_CAPTURE
 #ifdef GXP_PRISM
+            if (frame>=captureCount) return check(-1,"capture index");
             const char* snapshot = views[frame];
-            constexpr unsigned last = sizeof views/sizeof *views-1;
+
 #else
             const char* snapshot = frame == 0 ? "start" : frame == 89 ? "end" : nullptr;
             constexpr unsigned last = 89;
@@ -710,7 +763,9 @@ struct Renderer {
                     }
                 }
                 sceIoClose(fd);
+#ifndef GXP_PRISM
                 if (frame == last) return true;
+#endif
             }
 #endif
             back = 1-back;
@@ -727,6 +782,7 @@ struct Renderer {
         auto& vertex = shaders.vertex;
         auto& fragment = shaders.fragment;
 #ifdef GXP_PRISM
+        std::free(baseline);
         if (copyFP) sceGxmShaderPatcherReleaseFragmentProgram(patcher,copyFP);
         if (copyShader.id) sceGxmShaderPatcherUnregisterProgram(patcher,copyShader.id);
         if (maskFP) sceGxmShaderPatcherReleaseFragmentProgram(patcher,maskFP);

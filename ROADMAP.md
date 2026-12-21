@@ -106,7 +106,9 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Correct F32 sampler metadata and compact forward-branch fragment programs. Check packaged and runtime Cg and GLSL with 60 Vita3K frames.
 - [x] Add scalar reciprocal square root, VMAD2 contraction and zero-clamp folding for the Prism shaders. Compare refracted and straight rays in a glass close-up.
 - [x] Emit secondary default-buffer loads, paired XY arithmetic, VDP3 and dual-issue VDP with VMOV in the embedded fragment compiler.
-- [ ] Match the SDK GGX streams. Compare the remaining scalar arithmetic, secondary predicate setup, internal registers and instruction ordering.
+- [x] Hoist uniform RGB selection masks into secondary code, reuse packed normals, remove redundant moves and schedule independent reciprocals together.
+- [x] Compare 16 identical submissions per compiler path in Vita3K and expose the check in the interactive build.
+- [ ] Match the SDK GGX streams. Remaining differences include arithmetic grouping, secondary register layout, dual-issue selection and instruction ordering.
 - [x] Confirm that 01.50 renders on physical Vita.
 - [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.
 

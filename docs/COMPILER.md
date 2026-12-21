@@ -51,7 +51,11 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The optimized shader has 334 primary and 28 secondary instructions. Version 01.40 had 384 primary instructions and no secondary stream. The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when neither depends on a new result, selects direct PA texture coordinates and VTST sources, and lowers three-term dot products. Two consecutive dots sharing a normal can issue a VDP alongside a VMOV of the second uniform vector. Branch offsets are patched after scheduling. The SDK emits 162 primary and 44 secondary instructions. The files differ. Static counts alone cannot predict GPU time.
+The 01.60 shader has 267 primary and 42 secondary instructions. Version 01.50 had 334 primary and 28 secondary instructions. The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when neither depends on a new result, selects direct PA texture coordinates and VTST sources, and lowers three-term dot products. Two consecutive dots sharing a normal can issue a VDP alongside a VMOV of the second uniform vector. The compiler also redirects single-use arithmetic results to their final destinations, batches up to three independent reciprocals and reuses an internal XYZ register across short sequences with scheduling protection. A write to any source component or an incoming branch prevents reuse. Branch offsets are patched after scheduling.
+
+For a terminal chain of uniform greater-than tests assigning RGB, the compiler can emit VTSTMSK in secondary code and consume the masks through VMOVC in the primary stream. The accumulator stays in i0, the mask in i1 and the candidate in i2. This requires sufficient secondary space, independent RGB sources and no outside jump into the chain. Other cases keep the original branches.
+
+The [Prism capture check](../tools/check_prism.py) includes frozen-frame comparisons. The SDK emits 162 primary and 44 secondary instructions. The files differ. Static counts alone cannot predict GPU time.
 
 The [indexed fragment pair](../tests/extended/) checks the high bit of a wrapping 32-bit product along with signed arithmetic, array stores, loop updates and dependent sampling. The [Prism example](../examples/vita/prism/) uses a 21-element float4 uniform array and dependent texture reads for GGX shading. The embedded compiler replicates zero and one across both XY swizzle selectors for scalar VMUL writes so a Y-only destination also reads the correct constant in Vita3K OpenGL.
 

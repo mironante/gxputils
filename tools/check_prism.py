@@ -9,6 +9,11 @@ def main():
     parser.add_argument("folder", type=Path, help="Vita3K storage/ux0/data/gxputils")
     root = parser.parse_args().folder
     check_profiles(root / "prism.txt", "Prism")
+    run = (root / "prism.txt").read_text(errors="replace").rpartition("GXP Prism CPU check")[2]
+    stable = [line for line in run.splitlines() if line.startswith("stability frames=")]
+    if len(stable) != 4 or any("frames=16 max_changed_rgb_pixels=0 " not in line for line in stable):
+        raise ValueError(f"Missing or unstable repeated frames: {stable}")
+    print("16 identical frozen frames per compiler path")
     views = ("start", "height", "normal", "metallic", "roughness", "specular",
              "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight", "single")
 

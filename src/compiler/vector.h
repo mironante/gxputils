@@ -65,18 +65,215 @@ static uint64_t dot_xyz(unsigned dst, Reg a, unsigned internal) {
            (UINT64_C(1)<<(39+(dst&1))) | a.word/2;
 }
 
-static void schedule_vectors(Image *im, const ScalarOp *ops, unsigned *pc, unsigned char *label) {
+/* The instruction preceding an internal-register producer protects the
+ * producer/consumer boundary. Do not change the opcode bits of other forms. */
+static int protect_internal(uint64_t *w) {
+    switch (*w >> 59) {
+    case 0: case 1: case 3: case 6: case 7:
+        *w |= UINT64_C(1)<<43;
+        return 1;
+    case 8:
+        *w |= UINT64_C(1)<<54;
+        return 1;
+    default: return 0;
+    }
+}
+
+/* A terminal chain of uniform-controlled RGB replacements can keep the
+ * result in i0. i1 holds a replicated mask and i2 the candidate color.
+ * Preserve the original code if any other edge enters the chain. */
+static unsigned select_chain(const Image *im, const ScalarOp *ops, unsigned i) {
+    unsigned left = im->count-i;
+    if (!im->uniform_base || left < 22 || (left-8)%7) return 0;
+    unsigned n = (left-8)/7, base = im->uniform_base+im->uniforms;
+    if (n > 6 || base+2*n > 120) return 0;
+    const ScalarOp *q = ops+i, *ret = q+3+7*n;
+    if (ret[3].kind != 'm' || ret[3].dst != 3 || ret[3].a.bank != SA ||
+        im->code[im->count-1] != UINT64_C(0x40c40d7e00198002)) return 0;
+    for (unsigned j = 0; j < i; ++j)
+        if (ops[j].target >= i && ops[j].target < im->count-1) return 0;
+    for (unsigned j = 0; j < 3; ++j) {
+        if (q[j].dst < 8 || ret[j].kind != 'm' || ret[j].dst != j ||
+            ret[j].a.bank != TEMP || ret[j].a.word != q[j].dst) return 0;
+        for (unsigned k = 0; k < j; ++k) if (q[k].dst == q[j].dst) return 0;
+    }
+    for (unsigned k = 0; k <= n; ++k) {
+        const ScalarOp *m = q+7*k;
+        if (k && (m[-4].kind != 'm' || m[-4].dst != 4 || m[-4].a.bank != SA ||
+                  m[-4].a.word != q[3].a.word || m[-3].kind != 'm' ||
+                  m[-3].dst != 6 || m[-3].a.bank != SA ||
+                  im->code[i+7*k-2] != UINT64_C(0x48088a8100038103) ||
+                  m[-1].kind != '?' || m[-1].target != i+7*k+3)) return 0;
+        for (unsigned j = 0; j < 3; ++j) {
+            if (m[j].kind != 'm' || m[j].dst != q[j].dst || m[j].a.bank != TEMP ||
+                m[j].a.word < 8) return 0;
+            for (unsigned t = 0; t < 3; ++t) if (m[j].a.word == q[t].dst) return 0;
+        }
+    }
+    return n;
+}
+
+static uint64_t broadcast(unsigned dst, unsigned bank, unsigned word, unsigned mask) {
+    return UINT64_C(0x38800d0000000000) | ((uint64_t)bank<<30) |
+           ((uint64_t)(word&1)<<35) | (mask<<24) | ((60+dst)<<18) | (word/2<<6);
+}
+
+static unsigned load_rgb(uint64_t *code, const ScalarOp *m, unsigned dst) {
+    unsigned x = m[0].a.word;
+    if (x == m[1].a.word && x == m[2].a.word) {
+        code[0] = broadcast(dst,TEMP,x,7);
+        return 1;
+    }
+    if (adjacent(m[0].a,m[1].a) && adjacent(m[1].a,m[2].a)) {
+        code[0] = pack_xyz(m[0].a,dst);
+        return 1;
+    }
+    for (unsigned j = 0; j < 3; ++j)
+        code[j] = broadcast(dst,TEMP,m[j].a.word,1u<<j);
+    return 3;
+}
+
+static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigned n) {
+    unsigned base = im->uniform_base+im->uniforms;
+    uint64_t *sec = im->predicates;
+    /* Secondary PA reads address the loaded SA block. Reuse the same
+     * left operand and issue comparisons in source order after WDF. */
+    *sec++ = UINT64_C(0xf800094000000000);
+    *sec++ = broadcast(0,PA,q[3].a.word,7);
+    out += load_rgb(im->code+out,q,0);
+    for (unsigned k = 0; k < n; ++k) {
+        unsigned rhs = q[4+7*k].a.word, mask = base+2*k;
+        if (rhs&1) {
+            *sec++ = broadcast(2,PA,rhs,7);
+            *sec++ = UINT64_C(0x78c0caa00fb3be7e);
+        } else *sec++ = UINT64_C(0x78c0caa02fb3be00) | rhs/2;
+        *sec++ = UINT64_C(0x38800d2003000f40) | (mask/2<<18);
+        im->code[out++] = broadcast(1,SA,mask,7);
+        out += load_rgb(im->code+out,q+7*(k+1),2);
+        im->code[out++] = UINT64_C(0x38804da007f3dfbc); /* i0 = i1 ? i2 : i0 */
+    }
+    im->predicate_count = (unsigned)(sec-im->predicates);
+    im->mask_words = 2*n;
+    im->code[out++] = UINT64_C(0x38800d2003000f00); /* r0.xy = i0.xy */
+    im->code[out++] = UINT64_C(0x3880051001040f00); /* r2.x = i0.z */
+    return out;
+}
+
+static int reads_temp(const ScalarOp *op, unsigned r) {
+    return (op->a.bank == TEMP && op->a.word == r) ||
+           (op->b.bank == TEMP && op->b.word == r) ||
+           (op->addend.bank == TEMP && op->addend.word == r);
+}
+
+/* Retarget an arithmetic result directly into the final assignment. The
+ * source must die at the move, and the destination must be untouched
+ * between the producer and the assignment. Keep the terminal select
+ * pattern intact for the secondary predicate pass. */
+static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
+                                 const unsigned char *label, TempSet *live) {
+    live[im->count] = (TempSet){{15,0,0,0}};
+    for (unsigned i = im->count; i-- > 0;) {
+        ScalarOp *op = ops+i;
+        TempSet set = live[i+1];
+        if (op->kind == 'j') set = live[op->target];
+        if (op->kind == '?') merge_words(&set,live[op->target]);
+        for (unsigned r = op->dst; r < op->dst+op->width; ++r)
+            set.bits[r/32] &= ~(1u << (r%32));
+        if (op->a.bank == TEMP) mark_word(&set,op->a.word);
+        if (op->b.bank == TEMP) mark_word(&set,op->b.word);
+        if (op->addend.bank == TEMP) mark_word(&set,op->addend.word);
+        live[i] = set;
+    }
+    for (unsigned i = 1; i < end; ++i) {
+        ScalarOp *move = ops+i;
+        unsigned d = move->dst, r = move->a.word;
+        if (move->kind != 'm' || move->a.bank != TEMP || d < 8 || r < 8 ||
+            live_word(live[i+1],r)) continue;
+        unsigned j = i;
+        while (j && !label[j]) {
+            ScalarOp *def = ops+--j;
+            if (def->kind == 'x') continue;
+            if (def->target || def->width != 1) break;
+            if (def->dst == r) {
+                if (j >= 2 && dot_chain(ops+j-2)) break;
+                if (def->kind != '+' && def->kind != '-' && def->kind != '*' &&
+                    def->kind != 'F' && def->kind != 'D' && def->kind != 'N') break;
+                im->code[j] &= ~((UINT64_C(63)<<22) | (UINT64_C(3)<<39));
+                im->code[j] |= (d/2<<22) | (UINT64_C(1)<<(39+(d&1)));
+                def->dst = d;
+                move->kind = 'x';
+                break;
+            }
+            if (def->dst == d || reads_temp(def,d) || reads_temp(def,r)) break;
+        }
+    }
+}
+
+/* Reuse the last packed normal only over a short straight-line span of
+ * scalar instructions. A new definition of any component invalidates it. */
+static int reuse_xyz(Image *im, const ScalarOp *ops, const unsigned char *label,
+                     unsigned start, unsigned i, unsigned first, unsigned out) {
+    if (start >= i || out-first > 8 || ops[start+1].a.word != ops[i+1].a.word) return 0;
+    unsigned r = ops[i+1].a.word;
+    for (unsigned j = start+3; j < i; ++j) {
+        if (label[j]) return 0;
+        if (ops[j].kind == 'x') continue;
+        if (ops[j].width != 1 || (ops[j].dst >= r && ops[j].dst < r+3)) return 0;
+    }
+    for (unsigned j = first; j < out; ++j)
+        if (!protect_internal(&im->code[j])) return 0;
+    return 1;
+}
+
+/* Overlap independent reciprocals before their multiplies. The scalar
+ * emitter reserves r4..r7. No operand may consume a prior product. */
+static unsigned divisions(const ScalarOp *q, unsigned span) {
+    unsigned n = 0;
+    while (2*n+1 < span) {
+        const ScalarOp *a = q+2*n, *m = a+1;
+        if (a->kind != 'r' || m->kind != '*' || m->b.bank != TEMP || m->b.word != 4 ||
+            m->dst < 8 || (a->a.bank == TEMP && a->a.word < 8) ||
+            (m->a.bank == TEMP && m->a.word < 8)) break;
+        for (unsigned j = 0; j < n; ++j)
+            if (reads_temp(a,q[2*j+1].dst)) return n;
+        ++n;
+    }
+    return n;
+}
+
+static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
     for (unsigned i = 0; i < count; ++i)
         if (ops[i].target) label[ops[i].target] = 1;
-    unsigned out = 0;
+    unsigned tail = count;
+    for (unsigned i = count > 50 ? count-50 : 0; i < count; ++i)
+        if (select_chain(im,ops,i)) { tail = i; break; }
+    forward_destinations(im,ops,tail,label,live);
+    unsigned out = 0, folded = count, cached = count, first = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
         pc[i] = out;
+        if (q->kind == 'x') { ++i; continue; }
+        unsigned selects = i == tail ? select_chain(im,ops,i) : 0;
+        if (selects && out && protect_internal(&im->code[out-1])) {
+            folded = i;
+            out = emit_selects(im,out,q,selects);
+            i = count-2; /* Keep the alpha move and the common output pack. */
+            continue;
+        }
         unsigned span = 1;
         while (span < 6 && i+span < count && !label[i+span]) ++span;
-        if (span >= 3 && q[0].kind == 'm' && q[1].kind == 'm' &&
+        unsigned batch = divisions(q,span);
+        if (batch >= 2 && !(live[i+2*batch].bits[0] & 0x70u)) {
+            uint64_t mul[3];
+            for (unsigned j = 0; j < batch; ++j) {
+                mul[j] = im->code[i+2*j+1] + j/2 + ((uint64_t)(j&1)<<44);
+                im->code[out++] = im->code[i+2*j] + (j/2<<21) + (j&1);
+            }
+            for (unsigned j = 0; j < batch; ++j) im->code[out++] = mul[j];
+            i += 2*batch;
+        } else if (span >= 3 && q[0].kind == 'm' && q[1].kind == 'm' &&
             q[0].dst == 4 && q[1].dst == 5 && q[2].kind == 's' &&
             q[0].a.bank == PA && q[0].a.word == 0 && adjacent(q[0].a,q[1].a)) {
             /* Use the interpolator directly instead of staging PA0.xy in r4. */
@@ -96,9 +293,13 @@ static void schedule_vectors(Image *im, const ScalarOp *ops, unsigned *pc, unsig
                 ((uint64_t)a.bank<<30) | ((uint64_t)b.bank<<28) |
                 (a.word/2<<7) | b.word/2;
             i += 3;
-        } else if (span >= 3 && dot_chain(q)) {
+        } else if (span >= 3 && dot_chain(q) && out && !label[i] && protect_internal(&im->code[out-1])) {
             Reg normal = q[1].a;
-            im->code[out++] = pack_xyz(normal,0);
+            if (!reuse_xyz(im,ops,label,cached,i,first,out)) {
+                first = out;
+                im->code[out++] = pack_xyz(normal,0);
+                cached = i;
+            }
             if (span == 6 && dot_chain(q+3) && normal.word == q[4].a.word) {
                 /* Issue the first dot alongside the next uniform vector
                  * load. Slots 0/1 read i0/i1, U reads SA, i2 gets XYZ. */
@@ -106,6 +307,7 @@ static void schedule_vectors(Image *im, const ScalarOp *ops, unsigned *pc, unsig
                 im->code[out++] = UINT64_C(0x20841510e0161380) |
                                   (q->dst<<21) | q[4].b.word/2;
                 im->code[out++] = dot_xyz(q[3].dst,normal,2);
+                cached = count;
                 i += 6;
             } else {
                 im->code[out++] = dot_xyz(q->dst,q[1].b,0);
@@ -117,7 +319,7 @@ static void schedule_vectors(Image *im, const ScalarOp *ops, unsigned *pc, unsig
             im->code[out++] = w;
         }
     }
-    for (unsigned i = 0; i < count; ++i)
+    for (unsigned i = 0; i < folded; ++i)
         if (ops[i].target) im->code[pc[i]] |= pc[ops[i].target]-pc[i];
     im->count = out;
 }
