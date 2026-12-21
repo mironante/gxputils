@@ -143,7 +143,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
     uint64_t *sec = im->predicates;
     /* Secondary PA reads address the loaded SA block. Reuse the same
      * left operand and issue comparisons in source order after WDF. */
-    *sec++ = UINT64_C(0xf800094000000000);
+    if (!im->projection_pack) *sec++ = UINT64_C(0xf800094000000000);
     *sec++ = broadcast(0,PA,q[3].a.word,7);
     if (mask_ready != 2) out += load_rgb(im->code+out,q,0);
     for (unsigned k = 0; k < n; ++k) {
@@ -177,6 +177,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
         if (!swap) out += load_rgb(im->code+out,m,2);
         im->code[out++] = swap ? UINT64_C(0x38804da007f3ef7c) : UINT64_C(0x38804da007f3dfbc);
     }
+    if (im->projection_pack) *sec++ = im->projection_pack;
     im->predicate_count = (unsigned)(sec-im->predicates);
     unsigned slot = im->load_prefix+LOAD_BATCH-1;
     if (im->load_prefix && im->load_count > im->load_prefix+2*LOAD_BATCH &&
@@ -185,7 +186,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
         for (unsigned k = 0; k < n; ++k)
             if (q[4+7*k].a.word >= im->uniform_base) im->overlap_masks = 0;
     }
-    im->mask_words = im->mask_offset ? 4*n : (n+1u)&~1u;
+    im->mask_words = im->mask_offset ? 4*n+2*(im->projection_pack != 0) : (n+1u)&~1u;
     im->code[out++] = UINT64_C(0x38800d2003000f00); /* r0.xy = i0.xy */
     im->code[out++] = UINT64_C(0x3880051001040f00); /* r2.x = i0.z */
     return out;
@@ -1236,6 +1237,58 @@ static int combine_lights(Image *im, const ScalarOp *ops, const unsigned char *l
     return 1;
 }
 
+/* With a Y destination, apply the X broadcast to the condition too.
+ * Both the comparison and the false input must read the same scalar. */
+static uint64_t clamp_x(unsigned dst, unsigned x) {
+    return UINT64_C(0x38c24d0040000000) | ((uint64_t)(dst&1)<<53) |
+           (1u<<(24+(dst&1))) | (dst/2<<18) | (x<<12) | x;
+}
+
+/* Hoist the XY terms to the first clamped dot on the same normal.
+ * The two original Z coefficients have completed in the first DRC1
+ * batch. Gather them in secondary code for a single paired multiply. */
+static int split_projection(Image *im, const ScalarOp *ops, const unsigned char *label,
+                            const TempSet *live, unsigned from, unsigned i, unsigned at,
+                            unsigned out, unsigned pair, unsigned masks, unsigned tail) {
+    unsigned x = ops[i+1].b.word, y = ops[i+4].b.word, normal = ops[i+1].a.word;
+    unsigned z = im->uniform_base+im->loaded_words+4*masks;
+    if (from >= i || at < 2 || at > out || out+2 > i || pair < 8 || pair+1 >= im->temps ||
+        !masks || !im->mask_offset || z+2 > 120 || ((x|y|z)&1) ||
+        im->load_prefix != 2 || im->load_count <= 4+2*LOAD_BATCH ||
+        im->load_count > 4+3*LOAD_BATCH || im->loads[2].dst != x || im->loads[4].dst != y ||
+        im->loads[2].width != 3 || im->loads[4].width != 3 ||
+        ops[tail+3].a.word != im->loads[1+LOAD_BATCH].dst ||
+        live_word(live[i],pair) || live_word(live[i],pair+1)) return 0;
+    unsigned cost = 2+3*masks;
+    for (unsigned k = 0; k < masks; ++k) {
+        unsigned rhs = ops[tail+4+7*k].a.word;
+        if (rhs >= im->uniform_base) return 0;
+        cost += rhs&1;
+    }
+    if (cost > 23) return 0;
+    for (unsigned j = from; j < i; ++j) {
+        const ScalarOp *s = ops+j;
+        if (label[j] || s->target) return 0;
+        if (s->kind == 'x') continue;
+        if (s->width != 1 || s->dst/2 == pair/2 ||
+            (s->dst >= normal && s->dst < normal+3)) return 0;
+    }
+    uint64_t *w = im->code;
+    if (!protect_internal(w+at-2) || !protect_internal(w+at-1)) return 0;
+    memmove(w+at+2,w+at,(out-at)*sizeof *w);
+    w[at]   = UINT64_C(0x18018880c03e4200) | (pair/2<<22) | x/2;
+    w[at+1] = UINT64_C(0x18018900c03e4200) | (pair/2<<22) | y/2;
+    w[out+2] = UINT64_C(0x18618180c0098100) | z/2;
+    w[out+3] = UINT64_C(0x0824418400841000) | (pair/2<<6);
+    /* Reserve the pair even if the selection tail later falls back
+     * to scalar branches. emit_selects replaces this standalone pack. */
+    im->projection_pack = UINT64_C(0x40800d8ea0020000) | (z<<21) | ((x+2)<<7) | (y+2);
+    im->mask_words = 4*masks+2;
+    im->predicates[0] = im->projection_pack;
+    im->predicate_count = 1;
+    return 1;
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -1256,6 +1309,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     physical_liveness(im,ops,live,colors.at,colors.count ? &colors.weights : NULL);
     int mask_ready = 0;
     unsigned seed = count, previous = count;
+    unsigned pair = 0, from = count, at = 0, axis = 0;
     unsigned block = 0, out = 0, folded = count, cached = count, first = 0, cached_word = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
@@ -1275,6 +1329,8 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             if (material_rgb(im,ops,label,live,i,&colors,code)) {
                 memcpy(im->code+out,code,sizeof code);
                 out += 5;
+                /* The folded base-color copy releases a possible XY pair. */
+                pair = q[5].dst & ~1u;
                 i += 13;
                 continue;
             }
@@ -1418,6 +1474,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 seed = count;
                 if (len == 7 && previous < i && pc[previous] >= block &&
                     pc[previous]+5 < out && combine_lights(im,ops,label,live,previous,i,pc[previous],code)) {
+                    if (((im->code[pc[previous]]>>22)&63) == pair/2) pair = 0;
                     unsigned at = pc[previous];
                     memmove(im->code+at+1,im->code+at+5,(out-at-5)*sizeof *code);
                     out -= 4;
@@ -1481,10 +1538,10 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             }
         }
         /* VMOVC preserves the original ordered test (x < 0 ? 0 : x).
-         * The X-only encoding needs even source and destination lanes. */
-        if (q->kind == 'M' && q->a.bank == TEMP && !((q->a.word|q->dst)&1)) {
+         * An even source exposes the scalar through the X swizzle. */
+        if (q->kind == 'M' && q->a.bank == TEMP && !(q->a.word&1)) {
             unsigned x = q->a.word/2;
-            im->code[out++] = UINT64_C(0x38c24d0041000000) | (q->dst/2<<18) | (x<<12) | x;
+            im->code[out++] = clamp_x(q->dst,x);
             ++i;
             continue;
         }
@@ -1535,6 +1592,36 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                  * load. Slots 0/1 read i0/i1, U reads SA, i2 gets XYZ. */
                 uint64_t samples[5];
                 int projected = span >= 20 && project_samples(im,i,q,live+i,samples);
+                if (projected && axis == normal.word && at >= block &&
+                    split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail)) {
+                    out += 4;
+                    memcpy(im->code+out,samples,sizeof samples);
+                    out += 5;
+                    cached = count;
+                    i += 20;
+                    continue;
+                }
+                unsigned d = q[3].dst;
+                int direct = span >= 7 && q[6].kind == 'm' && q[6].a.bank == TEMP &&
+                             q[6].a.word == d && q[6].dst >= 8 && !live_word(live[i+7],d);
+                /* Consume both dots immediately in i1, skipping the uniform
+                 * pack and the move of the second result. The first clamp
+                 * may move ahead of the second dot only if the normal
+                 * survives and neither raw result has another consumer. */
+                if (!projected && direct && span >= 9 && q[7].kind == 'M' && q[8].kind == 'M' &&
+                    q[7].a.bank == TEMP && q[7].a.word == q->dst &&
+                    q[8].a.bank == TEMP && q[8].a.word == q[6].dst &&
+                    q->dst != d && q->dst != q[6].dst && q[7].dst != q[6].dst &&
+                    (q->dst < normal.word || q->dst >= normal.word+3) &&
+                    (q[7].dst == q->dst || !live_word(live[i+8],q->dst)) &&
+                    (q[8].dst == q[6].dst || !live_word(live[i+9],q[6].dst))) {
+                    im->code[out++] = dot_xyz(122,q[1].b,0);
+                    im->code[out++] = clamp_x(q[7].dst,61);
+                    im->code[out++] = dot_xyz(122,q[4].b,0);
+                    im->code[out++] = clamp_x(q[8].dst,61);
+                    i += 9;
+                    continue;
+                }
                 unsigned dx = projected ? 4 : q->dst;
                 im->code[out++] = pack_xyz(q[1].b,1);
                 im->code[out++] = UINT64_C(0x20841510e0161380) | ((uint64_t)(q[4].b.word&1)<<48) |
@@ -1547,20 +1634,23 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                     i += 20;
                     continue;
                 }
-                unsigned d = q[3].dst;
-                int direct = span >= 7 && q[6].kind == 'm' && q[6].a.bank == TEMP &&
-                             q[6].a.word == d && q[6].dst >= 8 && !live_word(live[i+7],d);
                 im->code[out++] = dot_xyz(direct ? q[6].dst : d,normal,2);
                 cached = count;
                 i += direct ? 7 : 6;
             } else {
                 const ScalarOp *clamp = q+3;
-                if (span >= 4 && clamp->kind == 'M' && !(clamp->dst&1) &&
+                if (span >= 4 && clamp->kind == 'M' &&
                     clamp->a.bank == TEMP && clamp->a.word == q->dst &&
                     (clamp->dst == q->dst || !live_word(live[i+4],q->dst)) &&
                     protect_internal(&im->code[out-1])) {
                     im->code[out++] = dot_xyz(122,q[1].b,0);
-                    im->code[out++] = UINT64_C(0x38c24d004103d03d) | (clamp->dst/2<<18);
+                    im->code[out++] = clamp_x(clamp->dst,61);
+                    if (pair && from == count && (normal.word+2 < pair || normal.word > pair+1) &&
+                        clamp->dst/2 != pair/2 && (clamp->dst < normal.word || clamp->dst >= normal.word+3)) {
+                        from = i+4;
+                        at = out;
+                        axis = normal.word;
+                    }
                     i += 4;
                 } else {
                     im->code[out++] = dot_xyz(q->dst,q[1].b,0);

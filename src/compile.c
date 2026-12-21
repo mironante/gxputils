@@ -176,6 +176,7 @@ typedef struct {
     unsigned predicate_count, mask_words, mask_offset, literal_one, one_word;
     uint32_t head_literal;
     unsigned project_slots;
+    uint64_t projection_pack;
     unsigned load_count, loaded_words, load_prefix, overlap_masks;
     struct { unsigned offset, width, dst; } loads[30];
     Parameter params[18];
@@ -1347,7 +1348,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
     unsigned base = im->uniform_base, loads = im->load_count;
-    unsigned prefix = im->load_prefix;
+    unsigned prefix = im->projection_pack ? 4 : im->load_prefix;
     unsigned batches = (loads-prefix+LOAD_BATCH-1)/LOAD_BATCH;
     unsigned secondary = primary-4, secondary_count = loads ? loads+batches+(prefix != 0)+im->predicate_count+1 : 0;
     primary += 8*secondary_count;
@@ -1393,19 +1394,36 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
             put(p,cursor+4,0xf9200000u | (batch&1));
             cursor += 8;
         }
+        /* Bring the selector and a spare vector into the initial
+         * batch. Drain DRC0 before the final DRC1 load, whose NoSched
+         * protects the first mask producer in place of a separate NOP. */
+        unsigned slot = i;
+        if (im->projection_pack) {
+            if (i == 2) slot = 1+LOAD_BATCH;
+            else if (i == 3) slot = loads-1;
+            else if (i == 3+LOAD_BATCH) slot = loads-3;
+            else if (i >= 4 && i < loads-1) slot = i-2;
+            else if (i == loads-1) {
+                slot = loads-2;
+                put(p,cursor+4,0xf9200000u);
+                cursor += 8;
+            }
+        }
         uint64_t load = UINT64_C(0xe8830084a0000000) | ((uint64_t)(batch&1)<<32) |
-                        ((uint64_t)(im->loads[i].width-1)<<44) |
-                        ((uint64_t)im->loads[i].dst<<21) |
-                        ((uint64_t)im->loads[i].offset<<7) | ((uint64_t)(i+1 == loads)<<54);
+                        ((uint64_t)(im->loads[slot].width-1)<<44) |
+                        ((uint64_t)im->loads[slot].dst<<21) |
+                        ((uint64_t)im->loads[slot].offset<<7) | ((uint64_t)(i+1 == loads)<<54);
         put(p,cursor,(uint32_t)load);
         put(p,cursor+4,(uint32_t)(load>>32));
         cursor += 8;
     }
     /* A selector in the first completed batch can feed all masks
-     * while the final two batches of unrelated vectors are in flight. */
+     * while unrelated vectors are in flight. The split projection
+     * schedule has already drained the older of the two counters. */
+    unsigned pending = im->projection_pack || batches < 2 ? 1 : 2;
     for (unsigned i = 0; i <= im->predicate_count; ++i) {
         if (i == (im->overlap_masks ? im->predicate_count : 0)) {
-            for (unsigned j = batches > 1 ? batches-2 : 0; j < batches; ++j) {
+            for (unsigned j = batches >= pending ? batches-pending : 0; j < batches; ++j) {
                 put(p,cursor+4,0xf9200000u | ((j+(prefix != 0))&1));
                 cursor += 8;
             }

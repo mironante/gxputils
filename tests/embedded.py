@@ -186,8 +186,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMUL F32 r12.x, i2.zwxx, i1.zzzz" in listing
     assert listing.count("VPCK F32 i0.xyz, F32 r18+r20.yzwx") == 4
     lanes += sum(len(line.split(",")[0].split(".")[-1]) for line in rgb)
-    assert lanes >= 65 and listing.count("VMAX") == 3
-    assert listing.count(" < 0 ? c0.xxxx : ") == 7
+    assert lanes >= 65 and "VMAX" not in listing
+    assert listing.count(" < 0 ? c0.xxxx : ") == 10
     assert "18818880cf523454" in listing and "38c24d00411fd03d" in listing
     assert "VMOVC F32 r42.x, r6.xyzw < 0 ? c0.xxxx : r6.xxxx" in listing
     assert "VADD F32 r0.xy, pa0.xyzw" in listing
@@ -213,21 +213,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VDP3 i1.x, i0.xyz, i0.xyz" in listing
     assert "VDUAL F32 VMUL i0.xyz, i0.xyz, i1.xxx || FADD r22.x, i2.x, r27.x" in listing
     assert "VPCK F32 i0.xyz" not in listing.split("VDUAL F32 VMUL",1)[1].split("VDP3 ",1)[0]
-    assert "VDP3 r32.y, r18.yzw, i2.xyz" in listing
+    for dst, src in (("r32", "i1"), ("r42", "i1"), ("r44", "r6")):
+        assert f"VMOVC F32 {dst}.y, {src}.xxxx < 0 ? c0.xxxx : {src}.xxxx" in listing
+    assert "VDP3 i1.x, sa46.yzw, i0.xyz" in listing
     assert "VTST VSUB.F32 p0 channel=1 dst=c0, sa34, c0.xxxx" in listing
     assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r6.x") == 3
     assert "VMAD2.F32" in listing and ".xy, " in listing
-    assert "VDUAL F32 VDP " in listing and "|| VMOV i2.xyz" in listing
-    assert "VDP3 " in listing and ".yzw, i2.xyz" in listing
+    # Both XY dots run before lighting. Only the two Z terms wait
+    # until immediately before the projected UV multiply-adds.
+    projection = ["18018880c4fe4213", "18018900c4fe4216", "18a18b84cf5d1049",
+                  "18618180c009813b", "08244184008414c0", "00208180f0002384"]
+    positions = [listing.index(word) for word in projection]
+    assert positions == sorted(positions)
+    assert "VPCK F32 sa118.xy, F32 sa40+sa46.xzxx" in listing
     assert "coord=pa0.F32 sampler=sa2" in listing
     assert "40800d7e00198002" in listing
     assert field(0x18) == 0x20000000 and field(0x44) == 44
     assert field(0x78) == 1 and field(0x7c + field(0x7c)) == 14
     assert listing.count("LDA 32") == 22 and listing.count("WDF drc=0") == 2
     assert listing.count("WDF drc=1") == 2
-    assert listing.count("VTSTMSK ") == listing.count("VMOVC F32")-7 == 5
+    assert listing.count("VTSTMSK ") == listing.count("VMOVC F32")-10 == 5
     assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")+listing.count("|| VDP ")
-    assert field(0x32, 2) == 118 and field(0x64) == 84
+    assert field(0x32, 2) == 120 and field(0x64) == 84
     assert listing.count("fetch=3 ") == 17 and listing.count("fetch=4 ") == 3
     for base in range(98,118,4):
         assert f"VMOV F32 sa{base}.xy," in listing and f"VMOV F32 sa{base+2}.x," in listing
@@ -252,19 +259,19 @@ with tempfile.TemporaryDirectory() as tmp:
             loaded.extend(range(offsets[-1], offsets[-1]+width))
             destinations.extend(range(dst, dst+width))
             if offsets[-1] == 22:
-                assert (dst, width, drc, len(offsets)) == (97, 1, 1, 9)
+                assert (dst, width, drc, len(offsets)) == (97, 1, 0, 3)
         elif (w & ~(1 << 32)) == 0xf920000000000000:
-            assert outstanding[drc] == [2, 7, 7, 6][len(waits)]
+            assert outstanding[drc] == [4, 7, 7, 4][len(waits)]
             waits.append((len(offsets), drc))
             outstanding[drc] = 0
-            if drc == 1 and len(offsets) == 16:
+            if drc == 0 and len(offsets) == 4:
                 selector_ready = True
-        elif w >> 56 in (0x38, 0x78):
-            assert selector_ready and outstanding == [7, 6]
+        elif w >> 56 in (0x38, 0x78, 0x40):
+            assert selector_ready and outstanding == [0, 4]
     assert not any(outstanding) and sorted(destinations) == list(range(32,98))
-    assert waits == [(2, 0), (16, 1), (22, 0), (22, 1)]
-    assert field(0x5c) == 32 and offsets[:6] == [0, 20, 16, 12, 32, 8]
-    assert offsets[-2:] == [24, 36]
+    assert waits == [(4, 0), (18, 1), (21, 0), (22, 1)]
+    assert field(0x5c) == 32 and offsets[:8] == [0, 20, 22, 36, 16, 12, 32, 8]
+    assert offsets[-2:] == [40, 24]
     assert sorted(loaded) == [i for i in range(84) if i % 4 < 3 or i < 12]
     assert "VMOV F32 i0.xyz, sa96.yyyy" in listing
     assert "VMAD3 i0.xyz, i0.xyz, i0.xyz, i0.000" in listing
@@ -342,6 +349,8 @@ with tempfile.TemporaryDirectory() as tmp:
     other = subprocess.check_output([desktop, "disasm", folder / "shifted_f.cg.gxp"], text=True)
     assert other.count("SMP 2D.sample") == 6 and other.count("SMP_SPEC") == 5
     assert "VMAD2.F32 r0.xy, r4.xyzw, sa28.xxxx" not in other
+    assert "VPCK F32 sa118.xy" not in other and "sa38.xy0" not in other
+    assert "partial 0, unknown 0" in other
     glass = parity(prism / "glass_f.cg", "fragment")
     assert glass == parity(prism / "glass.frag", "fragment")
     lens = subprocess.check_output([desktop, "disasm", folder / "glass_f.cg.gxp"], text=True)
