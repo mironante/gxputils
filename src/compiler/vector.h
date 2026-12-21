@@ -171,16 +171,12 @@ static int reads_temp(const ScalarOp *op, unsigned r) {
            (op->addend.bank == TEMP && op->addend.word == r);
 }
 
-/* Retarget an arithmetic result directly into the final assignment. The
- * source must die at the move, and the destination must be untouched
- * between the producer and the assignment. Keep the terminal select
- * pattern intact for the secondary predicate pass. */
-static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
-                                 const unsigned char *label, TempSet *live) {
+static void physical_liveness(const Image *im, const ScalarOp *ops, TempSet *live) {
     live[im->count] = (TempSet){{15,0,0,0}};
     for (unsigned i = im->count; i-- > 0;) {
-        ScalarOp *op = ops+i;
+        const ScalarOp *op = ops+i;
         TempSet set = live[i+1];
+        if (op->kind == 'x') { live[i] = set; continue; }
         if (op->kind == 'j') set = live[op->target];
         if (op->kind == '?') merge_words(&set,live[op->target]);
         for (unsigned r = op->dst; r < op->dst+op->width; ++r)
@@ -190,10 +186,19 @@ static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
         if (op->addend.bank == TEMP) mark_word(&set,op->addend.word);
         live[i] = set;
     }
+}
+
+/* Retarget an arithmetic result directly into the final assignment. The
+ * source must die at the move, and the destination must be untouched
+ * between the producer and the assignment. Keep the terminal select
+ * pattern intact for the secondary predicate pass. */
+static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
+                                 const unsigned char *label, TempSet *live) {
+    physical_liveness(im,ops,live);
     for (unsigned i = 1; i < end; ++i) {
         ScalarOp *move = ops+i;
         unsigned d = move->dst, r = move->a.word;
-        if (move->kind != 'm' || move->a.bank != TEMP || d < 8 || r < 8 ||
+        if (move->kind != 'm' || move->a.bank != TEMP || (d >= 4 && d < 8) || r < 8 ||
             live_word(live[i+1],r)) continue;
         unsigned j = i;
         while (j && !label[j]) {
@@ -202,6 +207,7 @@ static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
             if (def->target || def->width != 1) break;
             if (def->dst == r) {
                 if (j >= 2 && dot_chain(ops+j-2)) break;
+                if (d < 4 && def->kind != '*') break;
                 if (def->kind != '+' && def->kind != '-' && def->kind != '*' &&
                     def->kind != 'F' && def->kind != 'D' && def->kind != 'N') break;
                 im->code[j] &= ~((UINT64_C(63)<<22) | (UINT64_C(3)<<39));
@@ -260,7 +266,7 @@ static unsigned reciprocal_dot(const Image *im, const ScalarOp *ops, unsigned i,
         q[2].b.word != 4 || (q[2].a.bank == TEMP && q[2].a.word < 8) ||
         reads_temp(q+2,q->dst) || live_word(live[i+3],4)) return 0;
     TempSet changed = {0};
-    for (unsigned j = i; j+3 < end && j-i <= 24; ++j) {
+    for (unsigned j = i; j+3 < end && j-i <= 36; ++j) {
         const ScalarOp *d = ops+j;
         if (label[j] || d->target || reads_temp(d,6)) break;
         if (j >= i+3 && dot_chain(d)) {
@@ -303,6 +309,146 @@ static unsigned offset_literal(Image *im, const ScalarOp *q, const TempSet *live
     return 6+j;
 }
 
+/* Delay a chain of weighted uniform RGB additions until all the weights
+ * are ready. Only the short final reduction needs internal registers.
+ * Intermediate weights come from clamps which reuse one physical word.
+ * Rename them into unused words, preserving the other uses of each clamp. */
+typedef struct {
+    unsigned at, count;
+    uint64_t code[20];
+} ColorSum;
+
+static int color_term(const ScalarOp *q, const ScalarOp *prev) {
+    for (unsigned k = 0; k < 3; ++k) {
+        const ScalarOp *s = q+k;
+        if (s->kind != 'F' || s->a.bank != TEMP || s->a.word != q->a.word ||
+            s->b.bank != SA || s->b.word != q->b.word+k || s->dst < 8 ||
+            (prev ? s->addend.bank != TEMP || s->addend.word != prev[k].dst :
+                    s->addend.bank != SA || s->addend.word != q->addend.word)) return 0;
+        for (unsigned j = 0; j < k; ++j)
+            if (q[j].dst == s->dst || reads_temp(s,q[j].dst)) return 0;
+    }
+    return 1;
+}
+
+static ColorSum delay_colors(Image *im, ScalarOp *ops, unsigned end,
+                             const unsigned char *label, const TempSet *live) {
+    ColorSum result = {0};
+    for (unsigned i = 1; i+3 <= end; ++i) {
+        if (!color_term(ops+i,NULL) || label[i] || label[i+1] || label[i+2]) continue;
+        unsigned term[8] = {i}, n = 1, weight = 0;
+        TempSet used = live[i];
+        unsigned first = ops[i].a.word;
+        for (unsigned j = i+3; j+3 <= end && n < 8; ++j) {
+            ScalarOp *q = ops+j, *prev = ops+term[n-1];
+            if (label[j] || q->target) break;
+            if (!label[j+1] && !label[j+2] && color_term(q,prev)) {
+                if (j == term[n-1]+3 || q[-1].kind != 'M' || q[-1].dst != q->a.word ||
+                    (n > 1 && weight != q->a.word) || q->a.word == first) break;
+                weight = q->a.word;
+                unsigned k = 0;
+                while (k < 3 && (prev[k].dst == q[k].dst ||
+                       !live_word(live[j+3],prev[k].dst) ||
+                       prev[k].dst == q[0].dst || prev[k].dst == q[1].dst ||
+                       prev[k].dst == q[2].dst)) ++k;
+                if (k < 3) break;
+                term[n++] = j;
+                j += 2;
+                continue;
+            }
+            if (q->kind == 'x') continue;
+            if (q->width != 1 || q->dst == first) break;
+            unsigned k = 0;
+            while (k < 3 && !reads_temp(q,prev[k].dst) && q->dst != prev[k].dst) ++k;
+            if (k != 3) break;
+            mark_word(&used,q->dst);
+        }
+        if (n < 4 || first < 8 || weight < 8) continue;
+        unsigned last = term[n-1];
+        if (live_word(live[last+3],weight)) continue;
+        for (unsigned t = 0; t < n; ++t)
+            for (unsigned k = 0; k < 3; ++k) mark_word(&used,ops[term[t]+k].dst);
+        unsigned base;
+        for (base = 8; base+n-1 <= im->temps; base += 2) {
+            unsigned k = 0;
+            while (k < n-1 && !live_word(used,base+k)) ++k;
+            if (k == n-1) break;
+        }
+        if (base+n-1 > im->temps) continue;
+        /* Verify the complete rename before changing the stream. */
+        int safe = 1;
+        for (unsigned t = 1; t < n; ++t) {
+            unsigned stop = t+1 < n ? term[t+1] : last+3;
+            for (unsigned j = term[t]+3; j < stop; ++j) {
+                ScalarOp *s = ops+j;
+                if (s->kind == 'x') continue;
+                if ((s->dst == weight && j+1 != stop) ||
+                    (reads_temp(s,weight) && ((s->kind != 'F' && s->kind != '*') ||
+                     s->a.bank != TEMP || s->a.word != weight ||
+                     (s->b.bank == TEMP && s->b.word == weight) ||
+                     (s->addend.bank == TEMP && s->addend.word == weight)))) safe = 0;
+            }
+        }
+        for (unsigned t = 0; t+1 < n; ++t)
+            for (unsigned k = 0; k < 3; ++k)
+                if (ops[term[t]+k].dst == first || ops[term[t]+k].dst == weight) safe = 0;
+        if (!safe) continue;
+
+        uint64_t *code = result.code;
+        *code++ = broadcast(1,SA,ops[i].addend.word,7);
+        *code++ = broadcast(2,TEMP,first,1);
+        for (unsigned t = 0; t < n; ++t) {
+            unsigned lane = t ? (t-1)%3 : 0;
+            if (t && !lane) {
+                unsigned r = base+t-1;
+                *code++ = t+1 == n ? broadcast(2,TEMP,r,1) :
+                          t+2 == n && !(r&1) ? UINT64_C(0x38800d2003f80000) | (r/2<<6) :
+                          pack_xyz((Reg){TEMP,r},2);
+            }
+            unsigned u = ops[term[t]].b.word;
+            if (t+1 < n) {
+                *code++ = UINT64_C(0x18b18b80ef411100) | (lane<<18) | ((u&1)<<6) | u/2;
+                continue;
+            }
+            /* Write the last multiply-add straight to the consumer's
+             * physical XY pair and Z word, without spilling i1 first. */
+            for (unsigned k = 0; k < 3; ++k) {
+                unsigned dst = ops[last+k].dst;
+                unsigned pair = !k && !(dst&1) && ops[last+1].dst == dst+1;
+                unsigned src = u+k;
+                unsigned mask = pair ? 3u : 1u<<(dst&1);
+                *code++ = UINT64_C(0x18b18800e0001000) | ((uint64_t)mask<<39) |
+                          (dst/2<<22) | (lane<<18) | ((pair ? 4u : k)<<14) |
+                          (((src&1)+(pair ? 4u : 0u))<<6) | src/2;
+                k += pair;
+            }
+        }
+        result.at = last;
+        result.count = (unsigned)(code-result.code);
+        if (result.count > 3*n) return (ColorSum){0};
+        for (unsigned t = 1; t < n; ++t) {
+            unsigned r = base+t-1, clamp = term[t]-1;
+            ops[clamp].dst = r;
+            im->code[clamp] = (im->code[clamp] & ~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) |
+                              (r/2<<22) | (UINT64_C(1)<<(39+(r&1)));
+            for (unsigned j = term[t]+3; t+1 < n && j < term[t+1]; ++j) {
+                ScalarOp *s = ops+j;
+                if (s->kind == 'x' || !reads_temp(s,weight)) continue;
+                s->a.word = r;
+                if (s->kind == 'F')
+                    im->code[j] = (im->code[j] & ~UINT64_C(0x7f000)) | (r/2<<12) | ((r&1)<<18);
+                else
+                    im->code[j] = (im->code[j] & ~UINT64_C(0x0004000000248fc0)) |
+                                  (r/2<<6) | (r&1 ? UINT64_C(0x0004000000248000) : 0);
+            }
+        }
+        for (unsigned t = 0; t+1 < n; ++t)
+            for (unsigned k = 0; k < 3; ++k) ops[term[t]+k].kind = 'x';
+        return result;
+    }
+    return result;
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -312,11 +458,21 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     for (unsigned i = count > 50 ? count-50 : 0; i < count; ++i)
         if (select_chain(im,ops,i)) { tail = i; break; }
     forward_destinations(im,ops,tail,label,live);
+    physical_liveness(im,ops,live);
+    ColorSum colors = delay_colors(im,ops,tail,label,live);
     unsigned out = 0, folded = count, cached = count, first = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
         pc[i] = out;
         if (q->kind == 'x') { ++i; continue; }
+        if (colors.count && i == colors.at) {
+            protect_internal(&im->code[out-1]); /* final clamp */
+            memcpy(im->code+out,colors.code,colors.count*sizeof(uint64_t));
+            out += colors.count;
+            cached = count;
+            i += 3;
+            continue;
+        }
         unsigned selects = i == tail ? select_chain(im,ops,i) : 0;
         if (selects && out && protect_internal(&im->code[out-1])) {
             folded = i;

@@ -264,7 +264,7 @@ static void compact_fragment(Image *im) {
         unsigned end = start+1;
         while (end < im->count && !label[end] && !ops[end-1].target) ++end;
         TempSet reserved = {{255,0,0,0}};
-        unsigned last[120] = {0};
+        unsigned last[120] = {0}, keep[120] = {0};
         for (unsigned i = start; i < end; ++i) {
             if (ops[i].kind == 'x') continue;
             for (unsigned j = 0; j < ops[i].width; ++j) last[ops[i].dst+j] = i;
@@ -309,6 +309,8 @@ static void compact_fragment(Image *im) {
             }
             if (!pinned && !reused[i]) {
                 TempSet taken = reserved;
+                for (unsigned j = 8; j < peak; ++j)
+                    if (keep[j] > i) mark_word(&taken,j);
                 for (unsigned j = 8; j < im->temps; ++j)
                     if ((j < n || j >= n+w) && live_word(live[i+1],j))
                         mark_word(&taken,current[j]);
@@ -335,6 +337,18 @@ static void compact_fragment(Image *im) {
                 for (unsigned j = 0; j < w; ++j) {
                     value[base+j] = op->kind == 'm' ? ids[0] : 512+4*i+j;
                     expr[base+j] = key;
+                }
+            }
+            /* Keep a repeated binary result available until its last
+             * identical use in this block. Stop at any input rewrite. */
+            if (!pinned && (op->kind == '-' || op->kind == '*' || op->kind == '+')) {
+                for (unsigned j = i+1; j < end; ++j) {
+                    ScalarOp *s = ops+j;
+                    if (s->kind == 'x') continue;
+                    if (s->kind == op->kind && s->a.bank == op->a.bank && s->b.bank == op->b.bank &&
+                        s->a.word == op->a.word && s->b.word == op->b.word) keep[base] = j;
+                    if ((op->a.bank == TEMP && op->a.word >= s->dst && op->a.word < s->dst+s->width) ||
+                        (op->b.bank == TEMP && op->b.word >= s->dst && op->b.word < s->dst+s->width)) break;
                 }
             }
             dst[i] = base;
