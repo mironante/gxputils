@@ -129,11 +129,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 207
+    assert 0 < field(0x3c) <= 197
     # The indirect layout shares F32 one at SA1 across the lighting equations.
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     requests = [line for line in listing.splitlines() if "SMP " in line or "SMP_SPEC" in line]
-    assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SWSWSSWSSW"
+    assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SSWSWSSWSW"
     assert "VPCK F32 r4.xy, F32 r12+r14.yzxx" in listing
     assert "VADD F32 r4.xy, sa24.yxxx, r4.xyzw" in listing
     assert "partial 0, unknown 0" in listing
@@ -143,22 +143,42 @@ with tempfile.TemporaryDirectory() as tmp:
     # Count active arithmetic lanes, so packing two channels does not
     # look like a loss of multiply-add coverage.
     mads = [line for line in listing.splitlines() if "VMAD2.F32" in line]
-    pairs = sum(".xy," in line for line in mads)
+    lanes = sum(len(line.split(",")[0].split(".")[-1]) for line in mads)
     rgb = [line for line in listing.splitlines() if "VMAD4 " in line]
     assert len(rgb) == 17
     assert "VMAD4 i1.xyz, i1.xyzw" in rgb[0]
     assert all(".xy, i1.xyzw" in line and "i2.xyzw" in line for line in rgb[1:7:2])
     assert all(".x, i1.zzzz" in line and "i2.zzzz" in line for line in rgb[2:7:2])
-    assert "VMUL F32 i1.xyz, r8.xyzw, sa60.yzww" in listing
-    assert "VMUL F32 i1.xyz, r8.xyzw, sa70.xyzw" in listing
+    assert "VMUL F32 i1.xyz, r8.xyzw, sa64.yzww" in listing
+    assert "VMUL F32 i1.xyz, r8.xyzw, sa74.xyzw" in listing
     # All three specular evaluations share the scale and roughness offset.
     assert listing.count(", -sa0.yyyy, r34.xxxx") == 1
     assert listing.count(", r34.xxxx, sa12.yyyy") == 1
     assert all("VMAD4 i1.xyz, i2." in line for line in rgb[7:12])
     assert ".xy, i2.yyyy" in rgb[12] and "i1.xyzw" in rgb[12]
     assert ".x, i2.yyyy" in rgb[13] and "i1.zzzz" in rgb[13]
-    assert len(mads)+pairs+13*3 >= 65 and pairs >= 3 and listing.count("VMAX") >= 10
-    assert listing.count("VADD F32 r4.xy, pa0.xyzw") == 2
+    lanes += sum(len(line.split(",")[0].split(".")[-1]) for line in rgb)
+    assert lanes >= 65 and listing.count("VMAX") >= 10
+    assert "VADD F32 r0.xy, pa0.xyzw" in listing
+    assert "VADD F32 r24.xy, pa0.xyzw" in listing
+    # The lighting block falls through. The two short branches still
+    # reach the shared pack from their correct conditional arms.
+    primary = [field(0x40 + field(0x40) + 8*i, 8) for i in range(field(0x3c))]
+    branches = [(i, w >> 56, i+(w & 0xfffff)) for i,w in enumerate(primary)
+                if (w >> 20) in (0xf9000040000, 0xf8000040000)]
+    assert len(branches) == 4
+    outer, lit_exit, inner, sample_exit = branches
+    assert outer == (2, 0xf9, inner[0]-1) and primary[outer[2]] >> 56 == 0x48
+    assert inner[1:] == (0xf9, sample_exit[0]+1)
+    assert lit_exit[1:] == sample_exit[1:] == (0xf8, len(primary)-1)
+    assert primary[3] >> 56 == primary[inner[0]+1] >> 56 == 0xe0
+    assert "SMP 2D.sample r4, coord=pa0.F32" in listing
+    assert "SMP 2D.sample r0, coord=r0.F32" in listing
+    assert "VMAD3 i0.xyz, i0.111, -r0.xyz, i0.xyz" in listing
+    assert "VMAD2.F32 r16.xy, i0.xyzw, sa36.xxxx, r0.xyzw" in listing
+    assert "VDP3 i1.x, i0.xyz, i0.xyz" in listing
+    assert "VDP3 r32.y, r18.yzw, i2.xyz" in listing
+    assert "VTST VSUB.F32 p0 channel=1 dst=c0, sa34, c0.xxxx" in listing
     assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r6.x") == 3
     assert "VMAD2.F32" in listing and ".xy, " in listing
     assert "VDUAL F32 VDP " in listing and "|| VMOV i2.xyz" in listing
@@ -170,9 +190,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert listing.count("LDA 32") == 21 and listing.count("WDF drc=0") == 6
     assert listing.count("VTSTMSK ") == listing.count("VMOVC F32") == 5
     assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")+listing.count("|| VDP ")
-    assert field(0x32, 2) == 100 and field(0x64) == 84
+    assert field(0x32, 2) == 104 and field(0x64) == 84
     assert listing.count("fetch=3 ") == 18 and listing.count("fetch=4 ") == 3
-    assert "VMOV F32 sa94.x" in listing and "VMOV F32 sa94.y" in listing
+    assert "VMOV F32 sa98.x" in listing and "VMOV F32 sa98.y" in listing
     # LDA order may change, but every original float4 offset must be
     # loaded once into contiguous, non-overlapping secondary registers.
     offsets = []
@@ -183,13 +203,14 @@ with tempfile.TemporaryDirectory() as tmp:
             assert (w >> 21) & 127 == dst
             offsets.append((w >> 7) & 127)
             dst += 1 + ((w >> 44) & 15)
-    assert sorted(offsets) == list(range(0,84,4)) and dst == 94
+    assert field(0x5c) == 32 and offsets[:3] == [0, 20, 12]
+    assert sorted(offsets) == list(range(0,84,4)) and dst == 98
     assert "VMAD3 i0.xyz, i0.xyz, i0.xyz, i0.000" in listing
     assert "VMAD3 i2.xyz, i0.111, sa20.xxx, i0.xyz" in listing
-    assert "VDUAL F32 FRCP r4.x, i2.x || VMOV i1.xyz, sa94.xxx" in listing
-    assert "VRCP F32 r4.y, F32 i2.y" in listing and "VRCP F32 r6.x, F32 i2.z" in listing
-    assert "VMAD3 i0.xyz, i0.xyz, r4.xyz, i0.000" in listing
-    assert "VMOV F32 i1.xyz, sa94.xxxx" not in listing
+    assert "VDUAL F32 FRCP r0.x, i2.x || VMOV i1.xyz, sa98.xxx" in listing
+    assert "VRCP F32 r0.y, F32 i2.y" in listing and "VRCP F32 r2.x, F32 i2.z" in listing
+    assert "VMAD3 i0.xyz, i0.xyz, r0.xyz, i0.000" in listing
+    assert "VMOV F32 i1.xyz, sa98.xxxx" not in listing
     assert "offset=#80" in listing and "NOP end" in listing
     # Reading the running sum before the next light prevents deferral.
     observed = folder / "observed_f.cg"
@@ -207,6 +228,15 @@ with tempfile.TemporaryDirectory() as tmp:
     retained_code = subprocess.check_output([desktop, "disasm", folder / "retained_f.cg.gxp"], text=True)
     assert "VMAD4 i1.xyz, i1.xyzw, sa" not in retained_code
     assert "VMAD2.F32" in retained_code and "partial 0, unknown 0" in retained_code
+    # Mixed products must not become a squared length. Keep the
+    # individual lanes even when the sample and blend structure matches.
+    mixed = folder / "mixed_f.cg"
+    mixed.write_text(source.replace("n.x*n.x", "n.x*n.y"))
+    parity(mixed, "fragment")
+    mixed_code = subprocess.check_output([desktop, "disasm", folder / "mixed_f.cg.gxp"], text=True)
+    assert "VDP3 i1.x, i0.xyz, i0.xyz" not in mixed_code
+    assert "SMP 2D.sample r4, coord=pa0.F32" not in mixed_code
+    assert "partial 0, unknown 0" in mixed_code
     # A nonzero vertical offset cannot reuse the (0, dx) swizzle.
     shifted = folder / "shifted_f.cg"
     shifted.write_text(source.replace("st+float2(0.25,0.0)", "st+float2(0.25,0.125)"))

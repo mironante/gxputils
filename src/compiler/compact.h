@@ -363,6 +363,7 @@ static void compact_fragment(Image *im) {
         /* Gather live lanes in first-use order, then place full vectors
          * before short vectors so XY pairs stay aligned where possible. */
         unsigned widths[30] = {0}, order[30], slots[30] = {0}, used = 0;
+        unsigned first_mad[30] = {0};
         for (unsigned i = 0; i < im->count; ++i) {
             const ScalarOp *op = ops+i;
             if (op->kind == 'x') continue;
@@ -374,6 +375,7 @@ static void compact_fragment(Image *im) {
                 if (src[j].bank != SA || src[j].word >= im->uniforms) continue;
                 unsigned id = src[j].word/4, width = src[j].word%4+1;
                 if (!widths[id]) order[used++] = id;
+                if (op->kind == 'F' && j == 1 && !first_mad[id]) first_mad[id] = i+1;
                 if (widths[id] < width) widths[id] = width;
             }
         }
@@ -389,19 +391,51 @@ static void compact_fragment(Image *im) {
         unsigned expanded = (6+im->literal_count+1u)&~1u;
         expanded = (expanded+2*offsets+3u)&~3u;
         if (expanded+words+12 <= 120) base = expanded;
-        im->uniform_base = base;
-        for (unsigned width = 4; width; --width) {
-            for (unsigned k = 0; k < used; ++k) {
+        /* Keep the first full input at an eight-word boundary when
+         * possible. Place the first vector MAD coefficient immediately
+         * after it, ahead of inputs used only by shorter paths. */
+        unsigned aligned = (base+7u)&~7u;
+        if (aligned+words+12 <= 120) base = aligned;
+        unsigned early = 30;
+        if (widths[order[0]] == 4) {
+            for (unsigned k = 1; k < used; ++k) {
                 unsigned id = order[k];
-                if (widths[id] != width) continue;
-                unsigned index = im->load_count++;
-                slots[id] = base+im->loaded_words;
-                im->loads[index].offset = id*4;
-                im->loads[index].width = width;
-                im->loads[index].dst = slots[id];
-                im->loaded_words += width;
+                if (widths[id] >= 3 && first_mad[id] &&
+                    (early == 30 || first_mad[id] < first_mad[early])) early = id;
             }
         }
+        /* Pair an odd-width coefficient with another short record so
+         * later four-word inputs still support aligned XY operations. */
+        unsigned mate = 30;
+        if (early < 30 && (widths[early]&1)) {
+            for (unsigned k = 1; k < used; ++k) {
+                unsigned id = order[k];
+                if (id != early && (widths[id]&1)) { mate = id; break; }
+            }
+            if (mate == 30) early = 30;
+        }
+        im->uniform_base = base;
+        unsigned sequence[30], n = 0;
+        if (early < 30) {
+            sequence[n++] = order[0];
+            sequence[n++] = early;
+            if (mate < 30) sequence[n++] = mate;
+        }
+        for (unsigned width = 4; width; --width) {
+            for (unsigned k = early < 30; k < used; ++k) {
+                unsigned id = order[k];
+                if (widths[id] == width && id != early && id != mate) sequence[n++] = id;
+            }
+        }
+        for (unsigned k = 0; k < n; ++k) {
+            unsigned id = sequence[k];
+            slots[id] = base+im->loaded_words;
+            im->loads[k].offset = id*4;
+            im->loads[k].width = widths[id];
+            im->loads[k].dst = slots[id];
+            im->loaded_words += widths[id];
+        }
+        im->load_count = n;
         im->loaded_words = (im->loaded_words+1u)&~1u;
         for (unsigned i = 0; i < im->count; ++i) {
             ScalarOp *op = ops+i;

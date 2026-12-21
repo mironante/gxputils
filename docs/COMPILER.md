@@ -51,7 +51,7 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The 02.00 GGX shader has 207 primary and 42 secondary instructions, down from 222 and 42 in 01.90. It still uses 48 temporary and 100 secondary words. The indirect uniform loads fetch 66 of 84 words.
+The 02.10 GGX shader has 197 primary and 42 secondary instructions, down from 207 and 42 in 02.00. It still uses 48 temporary words. Aligning the indirect buffer loads at SA32 increases secondary storage from 100 to 104 words. The indirect uniform loads fetch 66 of 84 words.
 
 For a sequence of weighted uniform RGB additions, the scheduler checks whether it can delay the additions until the last weight is ready. The weights must survive in free registers, and no intervening instruction may observe an intermediate sum. The compiler renames clamped weights and their arithmetic uses, then packs the weights in i2 and keeps the accumulator in i1. Each VMAD4 uses the original light order. The last term writes the consumer's XY pair and Z component directly. If the checks fail, the original arithmetic remains in place.
 
@@ -59,7 +59,11 @@ In the specular path, the scheduler checks the producer of each lane and verifie
 
 The reflection path interpolates sharp and soft samples as RGB, squares the result and multiplies by Fresnel. The scalar power retains its original multiplication order. For tone mapping, the compiler keeps radiance in i0 and adds the uniform bias into i2. It pairs the X reciprocal with the first selection mask load and multiplies all three channels by their reciprocals together. A later use of any discarded temporary prevents this transformation.
 
-The six GGX texture samples use four waits. The two material map reads with constant offsets share a wait, as do the two reflection reads. The compiler verifies separate aligned destinations and independent coordinate calculations before combining waits.
+The six GGX texture samples use four waits. The two normal sources share a wait, as do the two reflection reads. The compiler verifies separate aligned destinations and independent coordinate calculations before combining waits.
+
+The normal reconstruction path keeps the encoded color for the diagnostic view, remaps it to a signed vector in i0 and computes its squared length with VDP3. The correction factor uses i1.x. Each source and destination must match the original data dependencies. Mixed products and additional live intermediate values prevent this optimization.
+
+For nested terminal conditionals with two short arms and a shared final pack, the scheduler can put the longer lighting path first. It reverses the two predicates and recalculates the four branch offsets. This changes which path takes an unconditional jump. Actual performance depends on the scene and GPU.
 
 The allocator retains common binary expressions across short-lived uses and keeps RGB components together at control-flow joins. The scheduler combines texture coordinate offsets into vector additions and can move an independent dot product alongside a reciprocal. GGX uses six dual-issue instructions, up from five in 01.80. The SDK emits eight.
 
