@@ -987,7 +987,7 @@ static int project_samples(Image *im, unsigned i, const ScalarOp *q,
  * if / else if / else. Both short arms must join at the last pack.
  * The branch count and all three destinations are checked before
  * moving code. No other jump may enter or leave a relocated range. */
-static void layout_returns(Image *im, const ScalarOp *ops, const unsigned *pc, unsigned end) {
+static void layout_returns(Image *im, const ScalarOp *ops, const unsigned *pc, unsigned end, unsigned *anchor) {
     unsigned br[4], n = 0;
     for (unsigned j = 0; j < end; ++j) {
         if (!ops[j].target) continue;
@@ -1006,6 +1006,7 @@ static void layout_returns(Image *im, const ScalarOp *ops, const unsigned *pc, u
         w[br[0]] != (neg | (big-br[0])) || w[br[1]] != (neg | (br[2]+1-br[1])) ||
         w[br[2]] != (jump | (pack-br[2])) || w[br[3]] != (jump | (pack-br[3]))) return;
     unsigned test = br[1]-first, a = br[2]-br[1]-1, b = br[3]-br[2]-1;
+    if (*anchor >= big) *anchor -= big-first;
     unsigned next = first+pack-big;
     memcpy(saved,w+first,(big-first)*sizeof *w);
     memmove(w+first,w+big,(pack-big)*sizeof *w);
@@ -1463,6 +1464,8 @@ static unsigned keep_normal(uint64_t *code, const ScalarOp *ops, const unsigned 
     return next;
 }
 
+#include "surface.h"
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -1485,7 +1488,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     int mask_ready = 0;
     unsigned seed = count, previous = count;
     unsigned pair = 0, from = count, at = 0, axis = 0;
-    unsigned normal_pc = 0, normal_start = 0, normal_word = 0;
+    unsigned projection = 0, normal_pc = 0, normal_start = 0, normal_word = 0;
     unsigned block = 0, out = 0, folded = count, cached = count, first = 0, cached_word = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
@@ -1777,8 +1780,11 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 if (projected && axis == normal.word && at >= block &&
                     split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail)) {
                     out += 4;
-                    if (normal_pc && normal_pc >= block && normal_pc+2 <= at && normal_word == normal.word)
-                        out = keep_normal(im->code,ops,label,live[i+6],normal_start,i,normal_pc,out,normal_word);
+                    if (normal_pc && normal_pc >= block && normal_pc+2 <= at && normal_word == normal.word) {
+                        unsigned next = keep_normal(im->code,ops,label,live[i+6],normal_start,i,normal_pc,out,normal_word);
+                        if (next < out && normal_word == 19) projection = next-normal_pc+1;
+                        out = next;
+                    }
                     memcpy(im->code+out,samples,sizeof samples);
                     out += 5;
                     cached = count;
@@ -1852,6 +1858,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     for (unsigned i = 0; i < folded; ++i)
         if (ops[i].target) im->code[pc[i]] |= pc[ops[i].target]-pc[i];
     im->count = out;
-    layout_returns(im,ops,pc,folded);
+    layout_returns(im,ops,pc,folded,&normal_pc);
     if (local) stage_return_inputs(im);
+    if (projection) schedule_surface(im,ops,count,normal_start,normal_pc-1,projection);
 }

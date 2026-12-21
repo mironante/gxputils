@@ -144,6 +144,8 @@ with tempfile.TemporaryDirectory() as tmp:
     start = 0x74 + field(0x74)
     literals = dict(struct.iter_unpack("<If", ggx[start:start+8*field(0x70)]))
     assert len(literals) == field(0x70) == 27
+    assert hashlib.sha256(ggx[start:start+8*27]).hexdigest() == (
+        "1865af3305ec68b12f0125f16b0068757086d7b3143957b35b98b08ca042bb38")
     assert abs(literals[1]-0.39) < 1e-7 and literals[31] == 1
     assert [literals[i] for i in range(6,14)] == [0.375,0.875,0.125,0.875,0,0.25,0,0.5]
     assert [literals[i] for i in range(14,24,2)] == [4.5,3.5,2.5,-1.5,1.5]
@@ -160,14 +162,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMOV F32 r28.xy, sa94.xyzw" not in listing
     assert "VMUL F32 i1.xyz, r12.xxxx, sa62.yzww" in listing
     assert "VMAD4 i1.xyz, i2.xxxx, sa66.xyzw, i1.xyzw" in rgb[3]
-    assert "VMAD4 r28.xy, i1.xyzw, r8.xyzw, i2.xyzw" in rgb[4]
-    assert "VMAD4 r30.x, i1.zzzz, r8.zzzz, i2.zzzz" in rgb[5]
+    assert "VMAD4 r10.xy, i1.xyzw, r26.xyzw, i2.xyzw" in rgb[4]
+    assert "VMAD4 r30.x, i1.zzzz, r26.zzzz, i2.zzzz" in rgb[5]
     # All three specular evaluations share the scale and roughness offset.
-    assert listing.count(", -sa30.yyyy, i1.xxxx") == 1
-    assert "VDUAL F32 FMUL r37.x, i1.x, sa25.x || FMUL i1.x, i2.x, i2.x" in listing
-    assert "VMAD3 r36.x, i1.xxx, sa28.yyy, i0.000" in listing
-    assert listing.count(", -r36.xxxx, sa30.yyyy") == 1
-    assert listing.count(", r34.xxxx, r36.xxxx") == 6
+    assert literals[21] == literals[27] == -1
+    assert "VMAD2.F32 r14.y, pa0.xxxx, r18.yyyy, sa20.yyyy" in listing
+    assert "VMUL F32 r24.x, r24.xxxx, r20.xxxx" in listing
+    assert listing.count("VMAD2.F32 r20.x, r0.xxxx, r34.xxxx, r32.xxxx") == 1
+    assert "VDUAL F32 FMUL r21.x, i1.x, sa25.x || FMUL i1.x, i2.x, i2.x" in listing
+    assert "VMAD3 r32.x, i1.xxx, sa28.yyy, i0.000" in listing
+    assert listing.count(", -r32.xxxx, sa30.yyyy") == 1
+    assert listing.count(", r34.xxxx, r32.xxxx") == 4
     assert abs(literals[25]-0.07957747) < 1e-8 and literals[26] == 0.5
     assert literals[29] == 0.125 and abs(literals[30]-1e-7) < 1e-13
     assert "000008a0ff43d34b" in listing
@@ -178,24 +183,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert abs(literals[15]-0.31831) < 1e-7 and literals[17] == 6
     assert abs(literals[19]-0.46) < 1e-7
     assert "008028a0ff84330b" in listing
-    assert "VMAD2.F32 r8.xy, r6.yyyy, r0.xyzw, i2.xxxx" in listing
-    assert "VMAD2.F32 r10.x, r6.yyyy, r2.xxxx, i2.xxxx" in listing
-    assert "VMUL F32 i1.xyz, r32.xxxx, sa54.xyzw" in listing
+    assert "VMAD2.F32 r26.xy, r6.yyyy, r4.xyzw, i2.xxxx" in listing
+    assert "VMAD2.F32 r28.x, r6.yyyy, r6.xxxx, i2.xxxx" in listing
+    assert "VMUL F32 i1.xyz, r14.xxxx, sa54.xyzw" in listing
     assert listing.index(rgb[10]) < listing.index("18a18b84cf5d1049") < listing.index("088418a03fa490cf")
-    assert "VMAD3 i2.xyz, i2.xxx, r0.xyz, i0.000" in listing
+    assert "VMAD3 i2.xyz, i2.xxx, r4.xyz, i0.000" in listing
     assert "VMAD3 r14.xy, i1.xyz, i2.xyz, i0.000" in listing
     assert "VMUL F32 r12.x, i2.zwxx, i1.zzzz" in listing
     assert "VPCK F32 i0.xyz, F32 r18+r20.yzwx" not in listing
     assert "VMOV F32 r18.y, i0.xxxx" not in listing
     assert listing.count("VDUAL ") == 8
-    assert listing.count("VDUAL F32 FMUL r24.x, i1.x, r24.x || FMUL i1.x, i2.x, i2.x") == 2
+    assert listing.count("VDUAL F32 FMUL r24.x, i1.x, r20.x || FMUL i1.x, i2.x, i2.x") == 2
     lanes += sum(len(line.split(",")[0].split(".")[-1]) for line in rgb)
     assert lanes >= 65 and "VMAX" not in listing
     assert listing.count(" < 0 ? c0.xxxx : ") == 10
     assert "18818880cf523454" in listing and "38c24d00411fd03d" in listing
-    assert "VMOVC F32 r42.x, r6.xyzw < 0 ? c0.xxxx : r6.xxxx" in listing
+    assert "VMOVC F32 r42.x, r2.xyzw < 0 ? c0.xxxx : r2.xxxx" in listing
     assert "VADD F32 r0.xy, pa0.xyzw" in listing
-    assert "VADD F32 r24.xy, pa0.xyzw" in listing
+    assert "VADD F32 pa0.xy, pa0.xyzw" in listing
     # The lighting block falls through. The two short branches still
     # fetch the full uniform only on their respective paths.
     primary = [field(0x40 + field(0x40) + 8*i, 8) for i in range(field(0x3c))]
@@ -215,13 +220,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMAD3 i0.xyz, i0.111, -r0.xyz, i0.xyz" in listing
     assert "VMAD2.F32 r16.xy, i0.xyzw, sa36.xxxx, r0.xyzw" in listing
     assert "VDP3 i1.x, i0.xyz, i0.xyz" in listing
-    assert "VDUAL F32 VMUL i0.xyz, i0.xyz, i1.xxx || FADD r22.x, i2.x, r27.x" in listing
+    assert "VDUAL F32 VMUL i0.xyz, i0.xyz, i1.xxx || FADD r19.x, i2.x, r11.x" in listing
     assert "VPCK F32 i0.xyz" not in listing.split("VDUAL F32 VMUL",1)[1].split("VDP3 ",1)[0]
-    for dst, src in (("r32", "i1"), ("r42", "i1"), ("r44", "r6")):
+    for dst, src in (("r14", "i1"), ("r42", "i1"), ("r44", "r2")):
         assert f"VMOVC F32 {dst}.y, {src}.xxxx < 0 ? c0.xxxx : {src}.xxxx" in listing
     assert "VDP3 i1.x, sa46.yzw, i0.xyz" in listing
     assert "VTST VSUB.F32 p0 channel=1 dst=c0, sa34, c0.xxxx" in listing
-    assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r6.x") == 3
+    assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r2.x") == 3
     assert "VMAD2.F32" in listing and ".xy, " in listing
     # Both XY dots run before lighting. Only the two Z terms wait
     # until immediately before the projected UV multiply-adds.
@@ -249,11 +254,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # SA91..94 are staging space. Save XY before reusing SA91,92,94.
     secondary = [field(0x48 + field(0x48) + i*8, 8) for i in range(field(0x44))]
     # Exact SDK matches for prism_f.cg (-profile sce_fp_psp2 -O3).
-    # Check the two independent regions without requiring the SDK in CI.
+    # Check the independent regions without requiring the SDK in CI.
     assert hashlib.sha256(struct.pack("<44Q", *secondary)).hexdigest() == (
         "bad729c514cc16089922deeaa9ffb86b0d4f44014851344f6807a453ed45164d")
-    assert hashlib.sha256(struct.pack("<16Q", *primary[-16:])).hexdigest() == (
-        "d63d6a2aad4bf2809db6e311702e57420c4360415b962654d86ce223d5ac165c")
+    assert hashlib.sha256(struct.pack("<28Q", *primary[:28])).hexdigest() == (
+        "0170b7a13104dcd1b40e7b1e5825a79d8ebff79a583669a76733562e25d3dd2a")
+    assert hashlib.sha256(struct.pack("<34Q", *primary[-34:])).hexdigest() == (
+        "449878a0548bedffa311d3a368ef0807214ebbf307a02971b9218f81f43def33")
     assert secondary[2:5] == [0xf920000000000000, 0x5081000aa4a02e00, 0x5081000aa4802d80]
     offsets, destinations, waits = [], [], []
     outstanding = [0, 0]
@@ -297,6 +304,19 @@ with tempfile.TemporaryDirectory() as tmp:
     parity(saved, "fragment")
     saved_code = subprocess.check_output([desktop, "disasm", folder / "saved_f.cg.gxp"], text=True)
     assert "VMOV F32 r18.y, i0.xxxx" in saved_code and "partial 0, unknown 0" in saved_code
+    # A nonstandard normal scale must keep the original multiplier.
+    scaled = folder / "scaled_f.cg"
+    scaled.write_text(source.replace("enc*2.0-1.0", "enc*1.75-1.0"))
+    scaled_bytes = parity(scaled, "fragment")
+    scaled_code = subprocess.check_output([desktop, "disasm", folder / "scaled_f.cg.gxp"], text=True)
+    assert "c4.xxxx, sa26.yyyy" not in scaled_code and "partial 0, unknown 0" in scaled_code
+    assert struct.pack("<f", 1.75) in scaled_bytes
+    # A different visibility input invalidates the shared factor.
+    varied = folder / "varied_f.cg"
+    varied.write_text(source.replace("*(nv*(1.0-k)+k)", "*(nl*(1.0-k)+k)", 1))
+    parity(varied, "fragment")
+    varied_code = subprocess.check_output([desktop, "disasm", folder / "varied_f.cg.gxp"], text=True)
+    assert "FMUL r24.x, i1.x, r20.x" not in varied_code and "partial 0, unknown 0" in varied_code
     # Extra uniforms leave too little room for five four-word masks.
     tight = folder / "tight_f.cg"
     tight.write_text(source.replace("tint[21]", "tint[22]").replace(
@@ -311,6 +331,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                       "radiance += f0*tint[12].rgb*(v*gloss); diffuse += radiance;"))
     parity(exposed, "fragment")
     exposed_code = subprocess.check_output([desktop, "disasm", folder / "exposed_f.cg.gxp"], text=True)
+    assert "VMAD4 r10.xy, i1.xyzw, r26.xyzw" not in exposed_code
     assert "VMAD4 r28.xy, i1.xyzw, r8.xyzw" not in exposed_code
     assert "partial 0, unknown 0" in exposed_code
     # A different diffuse weight cannot reuse the Fresnel complement.
