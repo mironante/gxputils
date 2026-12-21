@@ -29,7 +29,7 @@ namespace {
 #ifdef GXP_PRISM
 using namespace prism;
 constexpr auto logPath = "ux0:data/gxputils/prism.txt";
-constexpr auto appName = "PRISM GPU 01.90";
+constexpr auto appName = "PRISM GPU 02.00";
 constexpr auto capturePath = "ux0:data/gxputils/prism-%s-%s.rgba";
 #else
 using namespace cube;

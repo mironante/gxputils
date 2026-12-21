@@ -51,11 +51,15 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The 01.90 GGX shader has 222 primary and 42 secondary instructions, down from 232 and 42 in 01.80. It still uses 48 temporary and 100 secondary words. The indirect uniform loads fetch 66 of 84 words.
+The 02.00 GGX shader has 207 primary and 42 secondary instructions, down from 222 and 42 in 01.90. It still uses 48 temporary and 100 secondary words. The indirect uniform loads fetch 66 of 84 words.
 
 For a sequence of weighted uniform RGB additions, the scheduler checks whether it can delay the additions until the last weight is ready. The weights must survive in free registers, and no intervening instruction may observe an intermediate sum. The compiler renames clamped weights and their arithmetic uses, then packs the weights in i2 and keeps the accumulator in i1. Each VMAD4 uses the original light order. The last term writes the consumer's XY pair and Z component directly. If the checks fail, the original arithmetic remains in place.
 
-In the specular path, the scheduler checks the producer of each lane and verifies that intermediate products are dead after the accumulation. It keeps the interpolated RGB or vector product in i1 and loads the prior radiance into i2. The last VMAD4 pair writes XY and Z directly. The three light evaluations share the roughness offset and scaled distribution numerator when unused physical words can hold them without a spill. The final tone mapping reciprocal can issue together with a broadcast of the first selection mask.
+In the specular path, the scheduler checks the producer of each lane and verifies that intermediate products are dead after the accumulation. It keeps the interpolated RGB or vector product in i1 and loads the prior radiance into i2. The last VMAD4 pair writes XY and Z directly. The three light evaluations share the roughness offset and scaled distribution numerator when unused physical words can hold them without a spill.
+
+The reflection path interpolates sharp and soft samples as RGB, squares the result and multiplies by Fresnel. The scalar power retains its original multiplication order. For tone mapping, the compiler keeps radiance in i0 and adds the uniform bias into i2. It pairs the X reciprocal with the first selection mask load and multiplies all three channels by their reciprocals together. A later use of any discarded temporary prevents this transformation.
+
+The six GGX texture samples use four waits. The two material map reads with constant offsets share a wait, as do the two reflection reads. The compiler verifies separate aligned destinations and independent coordinate calculations before combining waits.
 
 The allocator retains common binary expressions across short-lived uses and keeps RGB components together at control-flow joins. The scheduler combines texture coordinate offsets into vector additions and can move an independent dot product alongside a reciprocal. GGX uses six dual-issue instructions, up from five in 01.80. The SDK emits eight.
 

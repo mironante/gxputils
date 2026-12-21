@@ -145,7 +145,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
      * left operand and issue comparisons in source order after WDF. */
     *sec++ = UINT64_C(0xf800094000000000);
     *sec++ = broadcast(0,PA,q[3].a.word,7);
-    out += load_rgb(im->code+out,q,0);
+    if (mask_ready != 2) out += load_rgb(im->code+out,q,0);
     for (unsigned k = 0; k < n; ++k) {
         unsigned rhs = q[4+7*k].a.word, mask = base+k;
         if (rhs&1) {
@@ -606,6 +606,129 @@ static void share_products(Image *im, ScalarOp *ops, unsigned end,
     }
 }
 
+/* Keep the RGB numerator in i0 across x/(x+b) and the following
+ * selections. The reciprocal instructions still operate on single lanes.
+ * r4..r6 hold the reciprocal vector, i1 the first selection mask. */
+static int tone_rgb(const Image *im, const ScalarOp *q, const uint64_t *words,
+                    const TempSet *live, uint64_t *code, int product_ready) {
+    unsigned mask = im->uniform_base+im->loaded_words;
+    if ((mask&1) || !splat_b(q) || q->b.bank != SA ||
+        !splat_b(q+3) || q[3].b.bank != SA || !triplet(q,3,'+',0,-1) ||
+        (live[12].bits[0]&0x70u)) return 0;
+    ScalarOp product[3] = {0}, base[3] = {0};
+    for (unsigned k = 0; k < 3; ++k) {
+        unsigned j = 6+2*k;
+        if (q[k].kind != 'F' || q[k].a.bank != TEMP || q[k].addend.bank != TEMP ||
+            !input_from(q,k,q[k].a,-1) || !input_from(q,k,q[k].addend,-1) ||
+            q[j].kind != 'r' || (words[j] & (UINT64_C(1)<<41)) ||
+            !input_from(q,j,q[j].a,3+k) || q[j+1].kind != '*' ||
+            !input_from(q,j+1,q[j+1].a,k) || !input_from(q,j+1,q[j+1].b,j) ||
+            !input_from(q,12,q[12+k].a,j+1)) return 0;
+        product[k].a = q[k].a;
+        base[k].a = q[k].addend;
+    }
+    uint64_t *p = code;
+    if (!product_ready) p += load_rgb(p,product,0);
+    p += load_rgb(p,base,2);
+    unsigned factor = q->b.word, bias = q[3].b.word;
+    *p++ = UINT64_C(0x18b18b80cf112000) | ((factor&1)<<6) | factor/2;
+    *p++ = UINT64_C(0x18a18b84cf9d0000) | ((bias&1)<<6) | bias/2;
+    *p++ = UINT64_C(0x20807400d0950b80) | mask/2;
+    *p++ = UINT64_C(0x3080080800403f02);
+    *p++ = UINT64_C(0x3080081000603f01);
+    *p++ = UINT64_C(0x18e18b800f118102);
+    return (int)(p-code);
+}
+
+/* Recognize the product of a squared interpolated RGB vector and a
+ * second interpolation with a scalar power. Reuse the original scalar
+ * power sequence in order, including its rounding at every multiply. */
+static unsigned squared_mix(const ScalarOp *q, const uint64_t *words, uint64_t *code) {
+    if (q->a.bank != TEMP || (q->a.word&1) || q->b.bank != TEMP || (q->b.word&1) ||
+        !triplet(q,0,'-',-1,-1) || !triplet(q,3,'F',0,-1) || !splat_b(q+3) ||
+        q[3].b.bank != TEMP || q[6].kind != '-' ||
+        !input_from(q,6,q[6].a,-1) || !input_from(q,6,q[6].b,-1) ||
+        !triplet(q,7,'-',-1,-1) || !splat_b(q+7) || q[7].b.bank != SA ||
+        q[7].a.bank != TEMP || (q[7].a.word&1) ||
+        !triplet(q,14,'F',7,13)) return 0;
+    for (unsigned j = 10; j < 14; ++j)
+        if (q[j].kind != '*' || !input_from(q,j,q[j].a,j == 10 ? 6 : (int)j-1) ||
+            !input_from(q,j,q[j].b,6)) return 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        if (k && (!adjacent(q[k-1].a,q[k].a) || !adjacent(q[k-1].b,q[k].b) ||
+                  !adjacent(q[6+k].a,q[7+k].a))) return 0;
+        if (!same_source(q[3+k].addend,q[k].a) || !input_from(q,3+k,q[3+k].addend,-1) ||
+            !same_source(q[14+k].addend,q[7+k].a) || !input_from(q,14+k,q[14+k].addend,-1) ||
+            q[17+k].kind != '*' || !input_from(q,17+k,q[17+k].a,3+k) ||
+            !input_from(q,17+k,q[17+k].b,3+k) ||
+            q[20+k].kind != '*' || !input_from(q,20+k,q[20+k].a,17+k) ||
+            !input_from(q,20+k,q[20+k].b,14+k) ||
+            !input_from(q,23+k,q[23+k].a,20+k) || !input_from(q,23+k,q[23+k].addend,-1)) return 0;
+    }
+    uint64_t *p = code;
+    unsigned f = q[3].b.word, one = q[7].b.word, power = q[13].dst;
+    for (unsigned j = 0; j < 3; ++j)
+        if (reads_temp(q+j,q[6].dst)) return 0;
+    if (f == q[6].dst) return 0;
+    *p++ = words[6] | (UINT64_C(1)<<43);
+    *p++ = pack_xyz(q->a,0);
+    *p++ = UINT64_C(0x18a18b940f5d0100) | q->b.word/2;
+    *p++ = UINT64_C(0x18b18b801f110000) | ((f&1)<<6) | f/2;
+    *p++ = UINT64_C(0x18e18b800f11813c);
+    for (unsigned j = 10; j < 14; ++j) *p++ = words[j] | (UINT64_C(1)<<43);
+    *p++ = pack_xyz(q[7].a,2);
+    *p++ = UINT64_C(0x08a40ba43f441000) | (q[7].a.word/2<<6) |
+           ((uint64_t)(one&1)<<44) | one/2;
+    *p++ = UINT64_C(0x18b18b801f512000) | ((power&1)<<6) | power/2;
+    *p++ = UINT64_C(0x18e18b800f11813d);
+    return (unsigned)(p-code);
+}
+
+/* Two different aligned sample destinations can share a DRC0 wait.
+ * Only the coordinate calculation may intervene. Both forms below
+ * read PA or r4 and literals, never the pending sample destination. */
+static int independent_samples(const ScalarOp *q, const uint64_t *words, unsigned gap) {
+    return q->kind == 's' && q[gap].kind == 's' && q->dst != q[gap].dst &&
+           q->dst >= 8 && q[gap].dst >= 8 &&
+           !((words[0] | words[gap]) & (UINT64_C(3)<<32)) &&
+           words[1] == UINT64_C(0xf920080000000000) &&
+           words[gap+1] == UINT64_C(0xf920080000000000);
+}
+
+/* For (u,v) and (u+dx,v+0), pack the original components straight
+ * into r4.xy and reuse the existing (0,dx) literal with a YX swizzle. */
+static unsigned shifted_samples(const Image *im, unsigned i, const ScalarOp *q,
+                                const TempSet *live, uint64_t *code) {
+    if (!im->uniform_base || !independent_samples(q+2,im->code+i+2,7) ||
+        q[4].kind != 'c' || ((im->code[i+4]>>15)&7) != 4 ||
+        q[5].b.bank != SA || q[5].b.word < 6 || q[5].b.word-6 >= im->literal_count ||
+        q[6].b.bank != TEMP || q[6].b.word != q[4].dst) return 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        Reg r = q[k].a;
+        if (q[k].kind != 'm' || q[k].dst != 4+k || r.bank != TEMP || r.word < 8 ||
+            (r.word >= q[2].dst && r.word < q[2].dst+4) ||
+            q[5+k].kind != '+' || !same_source(q[5+k].a,r) ||
+            q[7+k].kind != 'm' || q[7+k].dst != 4+k || q[7+k].a.bank != TEMP ||
+            q[7+k].a.word != q[5+k].dst || r.word == q[4].dst) return 0;
+    }
+    if (q[5].dst == q[6].a.word || q[5].dst == q[4].dst || q[5].dst == q[6].dst) return 0;
+    for (unsigned j = 4; j <= 6; ++j)
+        if (q[j].dst < 8 || live_word(*live,q[j].dst)) return 0;
+    uint32_t dx = im->literals[q[5].b.word-6];
+    for (unsigned j = 0; j+1 < im->literal_count; j += 2) {
+        if (im->literals[j] || im->literals[j+1] != dx) continue;
+        unsigned u = q[0].a.word, v = q[1].a.word;
+        code[0] = UINT64_C(0x40800d8c00820000) | (u/2<<8) | (v&~1u) |
+                  (u&1) | ((v&1)<<16);
+        code[1] = im->code[i+2];
+        code[2] = UINT64_C(0x08804180c0809002) | ((6+j)/2<<6);
+        code[3] = im->code[i+9];
+        code[4] = im->code[i+10];
+        return 5;
+    }
+    return 0;
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -641,11 +764,52 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         }
         unsigned span = 1;
         while (span < 15 && i+span < count && !label[i+span]) ++span;
+        if (tail < count && (i+35 == tail || i+12 == tail) && out) {
+            unsigned len = tail-i, j = 0;
+            while (j < len && !label[i+j] && q[j].width == 1 &&
+                   !live_word(live[tail+3],q[j].dst)) ++j;
+            if (j == len) {
+                uint64_t code[26];
+                unsigned n = len == 35 ? squared_mix(q,im->code+i,code) : 0;
+                if (n || len == 12) {
+                    unsigned size = tone_rgb(im,ops+tail-12,im->code+tail-12,live+tail-12,code+n,n != 0);
+                    if (size && (n || protect_internal(&im->code[out-1]))) {
+                        memcpy(im->code+out,code,(n+size)*sizeof(uint64_t));
+                        out += n+size;
+                        mask_ready = 2;
+                        i = tail;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (span >= 11 && q->kind == 'm') {
+            uint64_t code[5];
+            unsigned n = shifted_samples(im,i,q,live+i+11,code);
+            if (n) {
+                memcpy(im->code+out,code,n*sizeof(uint64_t));
+                out += n;
+                cached = count;
+                i += 11;
+                continue;
+            }
+        }
         if (span >= 6 && q->kind == 'c' && ((im->code[i]>>15)&7) == 4) {
             unsigned xy = offset_literal(im,q,live+i+5);
             if (xy) {
                 im->code[out++] = UINT64_C(0x08244184b0841000) | xy/2;
                 im->code[out++] = im->code[i+5];
+                if (span >= 14 && independent_samples(q+5,im->code+i+5,7) &&
+                    q[7].kind == 'c' && ((im->code[i+7]>>15)&7) == 4) {
+                    unsigned next = offset_literal(im,q+7,live+i+12);
+                    if (next) {
+                        im->code[out++] = UINT64_C(0x08244184b0841000) | next/2;
+                        im->code[out++] = im->code[i+12];
+                        im->code[out++] = im->code[i+13];
+                        i += 14;
+                        continue;
+                    }
+                }
                 i += 6;
                 continue;
             }
