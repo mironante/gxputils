@@ -115,6 +115,7 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Reuse low registers for sampled normal reconstruction and tone mapping, prioritize early uniform coefficients, and lay out nested terminal branches with the lighting block first.
 - [x] Overlap DRC0 and DRC1 uniform loads, pair normal scaling with roughness addition and pack the selected color directly from i0.
 - [x] Align projection literals and comparison thresholds, pack RGB predicate masks in reverse order and retain sampled alpha through material selection.
+- [x] Pair the specular numerator multiply with the roughness sum square and share the visibility factor across lights.
 - [ ] Match the SDK GGX streams. Remaining differences include arithmetic grouping, secondary register layout, dual-issue selection and instruction ordering.
 - [x] Confirm that 01.50 renders on physical Vita.
 - [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.

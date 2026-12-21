@@ -108,12 +108,24 @@ static void arrange_literals(Image *im, ScalarOp *ops) {
         table[pos] = im->literals[id-6];
         if (!map[id] && !compare[id]) map[id] = pos;
     }
+    /* Half can be compared via c12. Reserve its even arithmetic
+     * lane separately from the comparison-only thresholds. */
+    if (limit >= begin+6) {
+        for (unsigned j = 6; j < im->literal_count+6; ++j)
+            if (!map[j] && compare[j] && arithmetic[j] && im->literals[j-6] == 0x3f000000u) {
+                map[j] = limit-6;
+                taken[limit-6] = 1;
+                break;
+            }
+    }
     unsigned even = begin;
     /* Test-only thresholds precede shared constants. VTSTMSK can
      * consume the even lane directly, without an internal broadcast. */
     for (unsigned shared = 0; shared < 2; ++shared) {
         for (unsigned j = im->literal_count+6; j-- > 6 && even+1 < limit;) {
             if (!map[j] && compare[j] && arithmetic[j] == shared) {
+                while (even+1 < limit && taken[even]) even += 2;
+                if (even+1 >= limit) break;
                 map[j] = even;
                 taken[even] = 1;
                 even += 2;
@@ -123,6 +135,28 @@ static void arrange_literals(Image *im, ScalarOp *ops) {
     if (!map[scale] && limit >= begin+4 && !taken[limit-4]) {
         map[scale] = limit-4;
         taken[limit-4] = 1;
+    }
+    /* A squared sum and an independent scaled product can issue
+     * together. Keep their factors in odd lanes near the UV scale. */
+    for (unsigned i = 2; i+7 < im->count && limit >= begin+8; ++i) {
+        const ScalarOp *q = ops+i;
+        if (q[-2].kind != '+' || q[-1].kind != '*' || q->kind != '*' ||
+            !same_source(q[-1].a,q[-1].b) || !input_from(q-2,1,q[-1].a,0) ||
+            !input_from(q-2,2,q->a,1) || !pool_word(im,q->b) ||
+            q[7].kind != '*' || !pool_word(im,q[7].b)) continue;
+        unsigned a = q->b.word, b = q[7].b.word;
+        if (a == b || map[a] || map[b] || taken[limit-3] || taken[limit-7]) continue;
+        map[a] = limit-3;
+        map[b] = limit-7;
+        taken[limit-3] = taken[limit-7] = 1;
+    }
+    for (unsigned i = 1; i < im->count && !taken[limit-2]; ++i) {
+        const ScalarOp *q = ops+i;
+        if (q->kind == 'r' && q[-1].kind == 'F' && input_from(q-1,1,q->a,0) &&
+            pool_word(im,q[-1].addend) && !map[q[-1].addend.word]) {
+            map[q[-1].addend.word] = limit-2;
+            taken[limit-2] = 1;
+        }
     }
     unsigned free_slot = begin;
     for (unsigned j = 6; j < im->literal_count+6; ++j) {

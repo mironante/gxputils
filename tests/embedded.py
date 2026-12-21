@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 190
+    assert 0 < field(0x3c) <= 185
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     requests = [line for line in listing.splitlines() if "SMP " in line or "SMP_SPEC" in line]
     assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SSWSWSSWSW"
@@ -160,8 +160,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMUL F32 i1.xyz, r8.xyzw, sa64.yzww" in listing
     assert "VMUL F32 i1.xyz, r8.xyzw, sa74.xyzw" in listing
     # All three specular evaluations share the scale and roughness offset.
-    assert listing.count(", -sa30.yyyy, r34.xxxx") == 1
-    assert listing.count(", r34.xxxx, sa20.yyyy") == 1
+    assert listing.count(", -sa30.yyyy, i1.xxxx") == 1
+    assert "VDUAL F32 FMUL r37.x, i1.x, sa25.x || FMUL i1.x, i2.x, i2.x" in listing
+    assert "VMAD3 r36.x, i1.xxx, sa28.yyy, i0.000" in listing
+    assert listing.count(", -r36.xxxx, sa30.yyyy") == 1
+    assert listing.count(", r34.xxxx, r36.xxxx") == 6
+    assert abs(literals[25]-0.07957747) < 1e-8 and literals[26] == 0.5
+    assert literals[29] == 0.125 and abs(literals[30]-1e-7) < 1e-13
+    assert "000008a0ff43d34b" in listing
     assert all("VMAD4 i1.xyz, i2." in line for line in rgb[7:12])
     assert ".xy, i2.yyyy" in rgb[12] and "i1.xyzw" in rgb[12]
     assert ".x, i2.yyyy" in rgb[13] and "i1.zzzz" in rgb[13]
@@ -240,8 +246,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMAD3 i0.xyz, i0.xyz, r0.xyz, i0.000" in listing
     assert "VMOV F32 i1.xyz, sa98.xxxx" not in listing
     assert "offset=#80" in listing and "NOP end" in listing
-    # Reading the running sum before the next light prevents deferral.
-    observed = folder / "observed_f.cg"
     source = (prism / "prism_f.cg").read_text()
     # Extra uniforms leave too little room for five four-word masks.
     tight = folder / "tight_f.cg"
@@ -251,6 +255,14 @@ with tempfile.TemporaryDirectory() as tmp:
     compact_code = subprocess.check_output([desktop, "disasm", folder / "tight_f.cg.gxp"], text=True)
     assert int.from_bytes(compact[0x32:0x34], "little") <= 120
     assert compact_code.count("VTSTMSK ") == 5 and "VMOV F32 sa102.y," in compact_code
+    # A second consumer keeps the fourth power live past the paired multiplies.
+    extra = folder / "extra_f.cg"
+    extra.write_text(source.replace("float3 f = f0", "radiance += a2; float3 f = f0"))
+    parity(extra, "fragment")
+    extra_code = subprocess.check_output([desktop, "disasm", folder / "extra_f.cg.gxp"], text=True)
+    assert "VDUAL F32 FMUL" not in extra_code and "partial 0, unknown 0" in extra_code
+    # Reading the running sum before the next light prevents deferral.
+    observed = folder / "observed_f.cg"
     observed.write_text(source.replace("diffuse += tint[10].rgb*v;",
                                        "radiance += diffuse*tint[10].w; diffuse += tint[10].rgb*v;"))
     parity(observed, "fragment")

@@ -190,7 +190,8 @@ static int reads_temp(const ScalarOp *op, unsigned r) {
            (op->addend.bank == TEMP && op->addend.word == r);
 }
 
-static void physical_liveness(const Image *im, const ScalarOp *ops, TempSet *live) {
+static void physical_liveness(const Image *im, const ScalarOp *ops, TempSet *live,
+                              unsigned deferred, const TempSet *weights) {
     live[im->count] = (TempSet){{15,0,0,0}};
     for (unsigned i = im->count; i-- > 0;) {
         const ScalarOp *op = ops+i;
@@ -200,6 +201,11 @@ static void physical_liveness(const Image *im, const ScalarOp *ops, TempSet *liv
         if (op->kind == '?') merge_words(&set,live[op->target]);
         for (unsigned r = op->dst; r < op->dst+op->width; ++r)
             set.bits[r/32] &= ~(1u << (r%32));
+        if (weights && i >= deferred && i < deferred+3) {
+            if (i == deferred) merge_words(&set,*weights);
+            live[i] = set;
+            continue;
+        }
         if (op->a.bank == TEMP) mark_word(&set,op->a.word);
         if (op->b.bank == TEMP) mark_word(&set,op->b.word);
         if (op->addend.bank == TEMP) mark_word(&set,op->addend.word);
@@ -213,7 +219,7 @@ static void physical_liveness(const Image *im, const ScalarOp *ops, TempSet *liv
  * pattern intact for the secondary predicate pass. */
 static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
                                  const unsigned char *label, TempSet *live) {
-    physical_liveness(im,ops,live);
+    physical_liveness(im,ops,live,0,NULL);
     for (unsigned i = 1; i < end; ++i) {
         ScalarOp *move = ops+i;
         unsigned d = move->dst, r = move->a.word;
@@ -1016,6 +1022,91 @@ static void layout_returns(Image *im, const ScalarOp *ops, const unsigned *pc, u
     --im->count;
 }
 
+/* Scale a product while squaring an independent sum. VDUAL reads
+ * the old i1 and i2 before replacing i1 with the square. The dead
+ * product word then holds the complement for both interpolation MADs. */
+static int paired_scales(const ScalarOp *q, const uint64_t *w, TempSet after,
+                         uint64_t *code) {
+    static const char pattern[] = "*x*-F+**m-F-F**";
+    for (unsigned j = 0; j < 15; ++j)
+        if (q[j].kind != pattern[j]) return 0;
+    unsigned product = q->dst, factor = q[8].dst, scaled = q[14].dst;
+    if ((product&1) || (factor&1) || product < 8 || factor < 8 || scaled < 8 ||
+        product == factor || product == scaled || live_word(after,product) ||
+        q[3].a.bank != SA || q[3].b.bank != TEMP || q[3].b.word != product ||
+        q[14].a.bank != TEMP || q[14].a.word != product ||
+        q[14].b.bank != SA || q[14].b.word >= 64 ||
+        q[7].b.bank != SA || !(q[7].b.word&1) ||
+        !same_source(q[6].a,q[6].b) || !input_from(q,6,q[6].a,5) ||
+        !input_from(q,7,q[7].a,6) || !input_from(q,8,q[8].a,7) ||
+        !input_from(q,9,q[9].a,7) || !input_from(q,10,q[10].b,9) ||
+        !input_from(q,10,q[10].addend,7) || !input_from(q,11,q[11].a,8) ||
+        !input_from(q,12,q[12].b,11) || !input_from(q,12,q[12].addend,8) ||
+        q[9].b.bank != SA || !same_source(q[9].b,q[11].b)) return 0;
+    for (unsigned j = 2; j < 14; ++j) {
+        if (q[j].dst == product || (j != 3 && reads_temp(q+j,product)) ||
+            (j >= 6 && (q[j].dst == scaled || reads_temp(q+j,scaled)))) return 0;
+    }
+    /* All discarded definitions must die or be replaced before use.
+     * The two MAD multiplicands and final product keep their inputs. */
+    for (unsigned j = 5; j <= 11; ++j) {
+        if (j == 8 || j == 10) continue;
+        unsigned r = q[j].dst;
+        unsigned k = j+1;
+        for (; k < 15; ++k) {
+            if ((k == 10 || k == 12) && q[k].a.bank == TEMP && q[k].a.word == r) return 0;
+            if (k == 13 && reads_temp(q+k,r)) return 0;
+            if (q[k].dst == r) break;
+        }
+        if (k == 15 && live_word(after,r)) return 0;
+    }
+    const uint64_t dst = (UINT64_C(63)<<22) | (UINT64_C(3)<<39);
+    code[0] = (w[0]&~dst) | (61u<<22) | (UINT64_C(1)<<39);
+    code[1] = w[2];
+    code[2] = (w[3]&~UINT64_C(63)) | 61u;
+    code[3] = w[4];
+    code[4] = (w[5]&~dst) | (62u<<22) | (UINT64_C(1)<<39);
+    for (unsigned j = 0; j < 5; ++j)
+        if (!protect_internal(code+j)) return 0;
+    code[5] = UINT64_C(0x20c02c00d009a480) | (scaled<<21) | q[14].b.word;
+    code[6] = UINT64_C(0x18e18880d0018040) | (factor/2<<22) | q[7].b.word/2;
+    code[7] = (w[11]&~dst) | (product/2<<22) | (UINT64_C(1)<<39);
+    for (unsigned j = 0; j < 2; ++j)
+        code[8+j] = (w[10+2*j]&~UINT64_C(0x200000100fff)) | (product/2<<6) | factor/2;
+    code[10] = w[13];
+    return 1;
+}
+
+/* Keep the complement across later pairs of interpolation MADs until
+ * either operand changes. The second MAD must retire the scratch word. */
+static void reuse_complement(Image *im, ScalarOp *ops, const unsigned char *label,
+                             unsigned begin, unsigned end) {
+    const ScalarOp *sub = ops+begin+11;
+    unsigned r = ops[begin].dst;
+    for (unsigned i = begin+15; i+2 < end; ++i) {
+        ScalarOp *q = ops+i;
+        if (label[i] || q->target) break;
+        if (q->kind == 'x') continue;
+        if (q->width != 1 || q->dst == r || q->dst == sub->a.word) break;
+        if (q->kind != '-' || !same_source(q->a,sub->a) || !same_source(q->b,sub->b) ||
+            label[i+1] || label[i+2] || q[1].kind != 'F' || q[2].kind != 'F' ||
+            q[1].dst == q->dst || q[2].dst != q->dst) continue;
+        unsigned k = 1;
+        for (; k <= 2; ++k) {
+            const ScalarOp *m = q+k;
+            if (m->b.bank != TEMP || m->b.word != q->dst ||
+                (m->a.bank == TEMP && m->a.word == q->dst) ||
+                !same_source(m->addend,sub->a) || m->dst == r || m->dst == sub->a.word) break;
+        }
+        if (k != 3) continue;
+        q->kind = 'x';
+        for (k = 1; k <= 2; ++k) {
+            q[k].b.word = r;
+            im->code[i+k] = (im->code[i+k]&~UINT64_C(0x100fc0)) | (r/2<<6);
+        }
+    }
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -1030,9 +1121,10 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         if (im->uniform_base+im->loaded_words+4*n <= 120) im->mask_offset = 4*(n-1);
     }
     forward_destinations(im,ops,tail,label,live);
-    physical_liveness(im,ops,live);
+    physical_liveness(im,ops,live,0,NULL);
     ColorSum colors = delay_colors(im,ops,tail,label,live);
     share_products(im,ops,colors.count ? colors.at : tail,label,live,colors.weights);
+    physical_liveness(im,ops,live,colors.at,colors.count ? &colors.weights : NULL);
     int mask_ready = 0;
     unsigned block = 0, out = 0, folded = count, cached = count, first = 0, cached_word = 0;
     for (unsigned i = 0; i < count;) {
@@ -1105,6 +1197,17 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                     }
                     continue;
                 }
+            }
+        }
+        if (span >= 15 && q->kind == '*' && !label[i] && out) {
+            uint64_t code[11];
+            if (paired_scales(q,im->code+i,live[i+15],code) && protect_internal(&im->code[out-1])) {
+                memcpy(im->code+out,code,sizeof code);
+                out += 11;
+                reuse_complement(im,ops,label,i,colors.count ? colors.at : tail);
+                cached = count;
+                i += 15;
+                continue;
             }
         }
         if (span >= 11 && q->kind == 'm') {
