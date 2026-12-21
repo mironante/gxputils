@@ -1,6 +1,6 @@
 # GXP Prism
 
-Prism 02.40 is a native 960 x 544 GXM material showcase. A red metallic sphere sits above a pedestal surrounded by a chrome cube, copper icosahedron, blue torus knot, white capsule, refractive glass octahedron and emissive dodecahedron. Orbit the camera to see the objects behind the sphere. The foreground shows a brick wall, riveted steel crate and stucco sphere.
+Prism 02.50 is a native 960 x 544 GXM material showcase. A red metallic sphere sits above a pedestal surrounded by a chrome cube, copper icosahedron, blue torus knot, white capsule, refractive glass octahedron and emissive dodecahedron. Orbit the camera to see the objects behind the sphere. The foreground shows a brick wall, riveted steel crate and stucco sphere.
 
 ## Build and run
 
@@ -47,7 +47,7 @@ On physical Vita, 01.40 showed a black screen with the generated GGX program. Th
 
 ## Pixel stability on hardware
 
-In 02.40, position the camera where pixels blink. Hold R and tap Select, then release both buttons. The camera and animation stay fixed for 16 submissions. The renderer waits for each completed display buffer, compares its visible RGB pixels against the first frame and writes a line like this to `ux0:data/gxputils/prism.txt`.
+In 02.50, position the camera where pixels blink. Hold R and tap Select, then release both buttons. The camera and animation stay fixed for 16 submissions. The renderer waits for each completed display buffer, compares its visible RGB pixels against the first frame and writes a line like this to `ux0:data/gxputils/prism.txt`.
 
 ```text
 stability frames=16 max_changed_rgb_pixels=0 glass=1

@@ -249,9 +249,8 @@ static void forward_destinations(Image *im, ScalarOp *ops, unsigned end,
 /* Reuse the last packed normal only over a short straight-line span of
  * scalar instructions. A new definition of any component invalidates it. */
 static int reuse_xyz(Image *im, const ScalarOp *ops, const unsigned char *label,
-                     unsigned start, unsigned i, unsigned first, unsigned out, unsigned word) {
-    if (start > i || out-first > 20 || word != ops[i+1].a.word) return 0;
-    unsigned r = ops[i+1].a.word;
+                     unsigned start, unsigned i, unsigned first, unsigned out, unsigned word, unsigned r) {
+    if (start > i || out-first > 20 || word != r) return 0;
     for (unsigned j = start; j < i; ++j) {
         if (label[j]) return 0;
         if (ops[j].kind == 'x') continue;
@@ -339,7 +338,8 @@ static unsigned offset_literal(Image *im, const ScalarOp *q, const TempSet *live
  * Intermediate weights come from clamps which reuse one physical word.
  * Rename them into unused words, preserving the other uses of each clamp. */
 typedef struct {
-    unsigned at, count;
+    unsigned at, count, first, uniform, bias, last, consume;
+    uint64_t final_mad;
     TempSet weights;
     uint64_t code[20];
 } ColorSum;
@@ -420,6 +420,9 @@ static ColorSum delay_colors(Image *im, ScalarOp *ops, unsigned end,
                 if (ops[term[t]+k].dst == first || ops[term[t]+k].dst == weight) safe = 0;
         if (!safe) continue;
 
+        result.first = first;
+        result.uniform = ops[i].b.word;
+        result.bias = ops[i].addend.word;
         uint64_t *code = result.code;
         *code++ = broadcast(1,SA,ops[i].addend.word,7);
         *code++ = broadcast(2,TEMP,first,1);
@@ -436,6 +439,8 @@ static ColorSum delay_colors(Image *im, ScalarOp *ops, unsigned end,
                 *code++ = UINT64_C(0x18b18b80ef411100) | (lane<<18) | ((u&1)<<6) | u/2;
                 continue;
             }
+            result.last = (unsigned)(code-result.code);
+            result.final_mad = UINT64_C(0x18b18b80ef411100) | (lane<<18) | ((u&1)<<6) | u/2;
             /* Write the last multiply-add straight to the consumer's
              * physical XY pair and Z word, without spilling i1 first. */
             for (unsigned k = 0; k < 3; ++k) {
@@ -1107,6 +1112,74 @@ static void reuse_complement(Image *im, ScalarOp *ops, const unsigned char *labe
     }
 }
 
+/* Reuse the released output RGB lanes for the base color. Fuse the
+ * dielectric term before the metal blend, and consume the delayed light
+ * sum in i1 before writing the diffuse product back to temporaries. */
+static int material_rgb(const Image *im, const ScalarOp *ops, const unsigned char *label,
+                        const TempSet *live, unsigned i, ColorSum *sum, uint64_t *code) {
+    unsigned end = sum->at;
+    if (!sum->count || sum->consume || end < i+13 || end+10 > im->count ||
+        !im->literal_one || (sum->first&1) || sum->last+6 > 20) return 0;
+    const ScalarOp *q = ops+i, *d = ops+end;
+    if (!triplet(q,0,'*',-1,-1) || !triplet(q,3,'m',0,-1) ||
+        q[6].kind != '-' || q[6].a.bank != TEMP || q[6].a.word != 7 ||
+        q[6].b.bank != SA || q[6].b.word != im->one_word ||
+        !triplet(q,7,'*',0,-1) || !splat_b(q+7) || !same_source(q[7].b,q[6].a) ||
+        q[10].kind != 'F' || q[11].kind != 'F' || q[12].kind != 'F' || q[10].b.bank != SA || !splat_b(q+10) ||
+        (q[10].dst&1) || q[11].dst != q[10].dst+1 || q[12].dst != q[10].dst+2 ||
+        d[6].kind != '-' || !same_source(d[6].a,q[6].a) || !same_source(d[6].b,q[6].b) ||
+        !triplet(d,3,'*',0,-1) || !triplet(d,7,'*',3,6) ||
+        (d[7].dst&1) || d[8].dst != d[7].dst+1 || (d[9].dst&1) ||
+        d[9].dst == d[7].dst || (live[end+10].bits[0]&7)) return 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        unsigned saved = q[3+k].dst;
+        if (!input_from(q,10+k,q[10+k].a,6) || !input_from(q,10+k,q[10+k].addend,7+k) ||
+            d[3+k].b.bank != TEMP || d[3+k].b.word != saved || saved < 8 ||
+            live_word(live[end+10],saved)) return 0;
+        for (unsigned j = 4+k; j < end-i+3+k; ++j)
+            if (q[j].kind != 'x' && (q[j].dst == saved || reads_temp(q+j,saved))) return 0;
+    }
+    for (unsigned j = i; j < end+10; ++j) {
+        const ScalarOp *s = ops+j;
+        if (label[j] || s->target) return 0;
+        if (s->kind == 'x') continue;
+        if (s->width != 1 || s->dst < 3 || s->dst == 7 ||
+            reads_temp(s,0) || reads_temp(s,1) || reads_temp(s,2)) return 0;
+        if (j < i+10 && (j < i+3 || j >= i+6) && live_word(live[i+13],s->dst)) return 0;
+        if (j >= end && j < end+7 && live_word(live[end+10],s->dst) &&
+            s->dst != d[7].dst && s->dst != d[8].dst && s->dst != d[9].dst) return 0;
+    }
+    uint64_t xy = im->code[i];
+    if (!pack_xy(q,&xy)) return 0;
+    const uint64_t dst = (UINT64_C(63)<<22) | (UINT64_C(3)<<39);
+    code[0] = (xy&~dst) | (UINT64_C(3)<<39);
+    code[1] = (im->code[i+2]&~dst) | (1u<<22) | (UINT64_C(1)<<39) | (UINT64_C(1)<<43);
+    unsigned f = q[10].b.word, mul = f;
+    if ((f&1) && f >= 6 && f-5 < im->literal_count &&
+        im->literals[f-6] == im->literals[f-5]) mul = f+1;
+    code[2] = UINT64_C(0x008008a0ff843000) | ((uint64_t)(f&1)<<45) |
+              ((mul&1)<<20) | (mul/2<<6) | f/2;
+    code[3] = UINT64_C(0x008019800004303e) | (q[10].dst/2<<22);
+    code[4] = UINT64_C(0x008008800004307e) | (q[12].dst/2<<22);
+
+    /* Start with the first weighted color. Apply the scalar bias once
+     * after the remaining multiply-adds, as in the SDK schedule. */
+    uint64_t *p = sum->code;
+    *p++ = UINT64_C(0x08804b803f400000) | (sum->first/2<<6) |
+           ((uint64_t)(sum->uniform&1)<<44) | sum->uniform/2;
+    memmove(p,sum->code+3,(sum->last-3)*sizeof *p);
+    p += sum->last-3;
+    *p++ = sum->final_mad;
+    *p++ = UINT64_C(0x18a18b84cf5d1000) | ((sum->bias&1)<<6) | sum->bias/2;
+    *p++ = (im->code[end+6]&~dst) | (62u<<22) | (UINT64_C(1)<<39) | (UINT64_C(1)<<43);
+    *p++ = UINT64_C(0x18e18b802f818100);
+    *p++ = UINT64_C(0x18e189801011813e) | (d[7].dst/2<<22);
+    *p++ = UINT64_C(0x08802880000d0fbd) | (d[9].dst/2<<22);
+    sum->count = (unsigned)(p-sum->code);
+    sum->consume = 10;
+    return 1;
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -1136,9 +1209,18 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             protect_internal(&im->code[out-1]); /* final clamp */
             memcpy(im->code+out,colors.code,colors.count*sizeof(uint64_t));
             out += colors.count;
-            cached = count;
-            i += 3;
+            if (!colors.consume) cached = count;
+            i += colors.consume ? colors.consume : 3;
             continue;
+        }
+        if (q->kind == '*' && i+13 <= colors.at && q->a.bank == SA && ops[i+3].kind == 'm') {
+            uint64_t code[5];
+            if (material_rgb(im,ops,label,live,i,&colors,code)) {
+                memcpy(im->code+out,code,sizeof code);
+                out += 5;
+                i += 13;
+                continue;
+            }
         }
         unsigned selects = i == tail ? selections : 0;
         if (selects && out && protect_internal(&im->code[out-1])) {
@@ -1269,7 +1351,8 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         if (dot && out && protect_internal(&im->code[out-1])) {
             uint64_t mad = im->code[i], mul = im->code[i+2];
             Reg uniform = ops[dot+1].b;
-            im->code[out++] = pack_xyz(ops[dot+1].a,0);
+            if (!reuse_xyz(im,ops,label,cached,i,first,out,cached_word,ops[dot+1].a.word))
+                im->code[out++] = pack_xyz(ops[dot+1].a,0);
             im->code[out++] = (mad & ~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) |
                               (UINT64_C(62)<<22) | (UINT64_C(1)<<39) | (UINT64_C(1)<<43);
             im->code[out++] = UINT64_C(0x20847010e0050880) | (6u<<21) |
@@ -1349,7 +1432,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             i += 3;
         } else if (span >= 3 && dot_chain(q) && out && !label[i] && protect_internal(&im->code[out-1])) {
             Reg normal = q[1].a;
-            if (!reuse_xyz(im,ops,label,cached,i,first,out,cached_word)) {
+            if (!reuse_xyz(im,ops,label,cached,i,first,out,cached_word,normal.word)) {
                 first = out;
                 im->code[out++] = pack_xyz(normal,0);
                 cached = i+3;

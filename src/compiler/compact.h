@@ -158,6 +158,43 @@ static void arrange_literals(Image *im, ScalarOp *ops) {
             taken[limit-2] = 1;
         }
     }
+    /* A scalar factor shared by three interpolation MADs can occupy
+     * adjacent odd/even lanes for the two ports of the fused subtract. */
+    if (limit >= begin+10 && !taken[limit-9] && !taken[limit-8]) {
+        int available = 0;
+        for (unsigned j = begin; j < limit; ++j) available += !taken[j];
+        for (unsigned j = 6; j < im->literal_count+6; ++j) available -= !map[j];
+        for (unsigned i = 4; available > 0 && i+3 <= im->count; ++i) {
+            const ScalarOp *q = ops+i;
+            if (q[-4].kind != '-' || q[-4].b.bank != SA || q[-4].b.word != 1 ||
+                q->kind != 'F' || q[1].kind != 'F' || q[2].kind != 'F' ||
+                !input_from(q-4,4,q->a,0) || !input_from(q-4,5,q[1].a,0) ||
+                !input_from(q-4,6,q[2].a,0) || !splat_b(q) || !pool_word(im,q->b) ||
+                map[q->b.word]) continue;
+            map[q->b.word] = limit-9;
+            taken[limit-9] = taken[limit-8] = 1;
+            table[limit-8] = im->literals[q->b.word-6];
+            break;
+        }
+    }
+    /* Fill odd lanes beside test thresholds with the bias of a
+     * weighted RGB sum and its subsequent scalar multipliers. */
+    unsigned slot = 0;
+    for (unsigned i = 0; limit >= begin+6 && i+3 <= im->count; ++i) {
+        const ScalarOp *q = ops+i;
+        if (!triplet(q,0,'F',-1,-1)) continue;
+        if (!slot && pool_word(im,q->addend) && same_source(q->addend,q[1].addend) &&
+            same_source(q->addend,q[2].addend) && !map[q->addend.word] && !taken[begin+5]) {
+            map[q->addend.word] = begin+5;
+            taken[begin+5] = 1;
+            slot = begin+1;
+        } else if (slot && splat_b(q) && pool_word(im,q->b) && !map[q->b.word] && !taken[slot]) {
+            map[q->b.word] = slot;
+            taken[slot] = 1;
+            if (slot == begin+3) break;
+            slot += 2;
+        }
+    }
     unsigned free_slot = begin;
     for (unsigned j = 6; j < im->literal_count+6; ++j) {
         if (!map[j]) {
