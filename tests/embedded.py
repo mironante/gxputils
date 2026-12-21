@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
     assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 173
+    assert 0 < field(0x3c) <= 168
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     requests = [line for line in listing.splitlines() if "SMP " in line or "SMP_SPEC" in line]
     assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SSWSWSSWSW"
@@ -153,12 +153,14 @@ with tempfile.TemporaryDirectory() as tmp:
     mads = [line for line in listing.splitlines() if "VMAD2.F32" in line]
     lanes = sum(len(line.split(",")[0].split(".")[-1]) for line in mads)
     rgb = [line for line in listing.splitlines() if "VMAD4 " in line]
-    assert len(rgb) == 15
+    assert len(rgb) == 14
     assert "VMAD4 i1.xyz, i1.xyzw" in rgb[0]
-    assert all(".xy, i1.xyzw" in line and "i2.xyzw" in line for line in rgb[1:7:2])
-    assert all(".x, i1.zzzz" in line and "i2.zzzz" in line for line in rgb[2:7:2])
-    assert "VMUL F32 i1.xyz, r8.xyzw, sa64.yzww" in listing
-    assert "VMUL F32 i1.xyz, r8.xyzw, sa74.xyzw" in listing
+    assert "VPCK F32 i2.xyz, F32 sa94+sa96.xyzx" in listing
+    assert "VMOV F32 r28.xy, sa94.xyzw" not in listing
+    assert "VMUL F32 i1.xyz, r12.xxxx, sa62.yzww" in listing
+    assert "VMAD4 i1.xyz, i2.xxxx, sa66.xyzw, i1.xyzw" in rgb[3]
+    assert "VMAD4 r28.xy, i1.xyzw, r8.xyzw, i2.xyzw" in rgb[4]
+    assert "VMAD4 r30.x, i1.zzzz, r8.zzzz, i2.zzzz" in rgb[5]
     # All three specular evaluations share the scale and roughness offset.
     assert listing.count(", -sa30.yyyy, i1.xxxx") == 1
     assert "VDUAL F32 FMUL r37.x, i1.x, sa25.x || FMUL i1.x, i2.x, i2.x" in listing
@@ -168,7 +170,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert abs(literals[25]-0.07957747) < 1e-8 and literals[26] == 0.5
     assert literals[29] == 0.125 and abs(literals[30]-1e-7) < 1e-13
     assert "000008a0ff43d34b" in listing
-    assert all("VMAD4 i1.xyz, i2." in line for line in rgb[7:12])
+    assert all("VMAD4 i1.xyz, i2." in line for line in rgb[6:11])
     # The base color stays together from the metal blend through the
     # diffuse product. The first light seeds the sum before the bias.
     assert literals[23] == literals[24] and abs(literals[24]-0.045) < 1e-8
@@ -177,14 +179,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "008028a0ff84330b" in listing
     assert "VMAD2.F32 r8.xy, r6.yyyy, r0.xyzw, i2.xxxx" in listing
     assert "VMAD2.F32 r10.x, r6.yyyy, r2.xxxx, i2.xxxx" in listing
-    assert "VMUL F32 i1.xyz, r32.xxxx, sa52.yzww" in listing
-    assert listing.index(rgb[11]) < listing.index("18a18b84cf5d1049") < listing.index("088418a03fa490cf")
+    assert "VMUL F32 i1.xyz, r32.xxxx, sa54.xyzw" in listing
+    assert listing.index(rgb[10]) < listing.index("18a18b84cf5d1049") < listing.index("088418a03fa490cf")
     assert "VMAD3 i2.xyz, i2.xxx, r0.xyz, i0.000" in listing
     assert "VMAD3 r14.xy, i1.xyz, i2.xyz, i0.000" in listing
     assert "VMUL F32 r12.x, i2.zwxx, i1.zzzz" in listing
     assert listing.count("VPCK F32 i0.xyz, F32 r18+r20.yzwx") == 4
     lanes += sum(len(line.split(",")[0].split(".")[-1]) for line in rgb)
-    assert lanes >= 65 and listing.count("VMAX") >= 10
+    assert lanes >= 65 and listing.count("VMAX") == 3
+    assert listing.count(" < 0 ? c0.xxxx : ") == 7
+    assert "18818880cf523454" in listing and "38c24d00411fd03d" in listing
+    assert "VMOVC F32 r42.x, r6.xyzw < 0 ? c0.xxxx : r6.xxxx" in listing
     assert "VADD F32 r0.xy, pa0.xyzw" in listing
     assert "VADD F32 r24.xy, pa0.xyzw" in listing
     # The lighting block falls through. The two short branches still
@@ -216,41 +221,52 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VDP3 " in listing and ".yzw, i2.xyz" in listing
     assert "coord=pa0.F32 sampler=sa2" in listing
     assert "40800d7e00198002" in listing
-    assert field(0x18) == 0x20000000 and field(0x44) == 42
+    assert field(0x18) == 0x20000000 and field(0x44) == 44
     assert field(0x78) == 1 and field(0x7c + field(0x7c)) == 14
-    assert listing.count("LDA 32") == 21 and listing.count("WDF drc=0") == 2
-    assert listing.count("WDF drc=1") == 1
-    assert listing.count("VTSTMSK ") == listing.count("VMOVC F32") == 5
+    assert listing.count("LDA 32") == 22 and listing.count("WDF drc=0") == 2
+    assert listing.count("WDF drc=1") == 2
+    assert listing.count("VTSTMSK ") == listing.count("VMOVC F32")-7 == 5
     assert listing.count("VPCK F32 i0.xyz") < listing.count("VDP3 ")+listing.count("|| VDP ")
     assert field(0x32, 2) == 118 and field(0x64) == 84
-    assert listing.count("fetch=3 ") == 18 and listing.count("fetch=4 ") == 3
+    assert listing.count("fetch=3 ") == 17 and listing.count("fetch=4 ") == 3
     for base in range(98,118,4):
         assert f"VMOV F32 sa{base}.xy," in listing and f"VMOV F32 sa{base+2}.x," in listing
     assert "VPCK F32 i1.xyz, F32 sa110+sa112.xyzx" in listing
     # LDA order may change, but every original float4 offset must be
     # loaded once into contiguous, non-overlapping secondary registers.
     offsets = []
+    loaded = []
     outstanding = [0, 0]
     waits = []
-    dst = field(0x5c)
+    destinations = []
+    selector_ready = False
     for i in range(field(0x44)):
         w = field(0x48 + field(0x48) + i*8, 8)
         drc = (w >> 32) & 1
         if w >> 56 == 0xe8:
             outstanding[drc] += 1
             assert outstanding[drc] <= 7
-            assert (w >> 21) & 127 == dst
+            dst = (w >> 21) & 127
             offsets.append((w >> 7) & 127)
-            dst += 1 + ((w >> 44) & 15)
+            width = 1 + ((w >> 44) & 15)
+            loaded.extend(range(offsets[-1], offsets[-1]+width))
+            destinations.extend(range(dst, dst+width))
+            if offsets[-1] == 22:
+                assert (dst, width, drc, len(offsets)) == (97, 1, 1, 9)
         elif (w & ~(1 << 32)) == 0xf920000000000000:
-            assert outstanding[drc] == 7
+            assert outstanding[drc] == [2, 7, 7, 6][len(waits)]
             waits.append((len(offsets), drc))
             outstanding[drc] = 0
-        else:
-            assert not any(outstanding)
-    assert waits == [(14, 0), (21, 1), (21, 0)]
-    assert field(0x5c) == 32 and offsets[:3] == [0, 20, 12]
-    assert sorted(offsets) == list(range(0,84,4)) and dst == 98
+            if drc == 1 and len(offsets) == 16:
+                selector_ready = True
+        elif w >> 56 in (0x38, 0x78):
+            assert selector_ready and outstanding == [7, 6]
+    assert not any(outstanding) and sorted(destinations) == list(range(32,98))
+    assert waits == [(2, 0), (16, 1), (22, 0), (22, 1)]
+    assert field(0x5c) == 32 and offsets[:6] == [0, 20, 16, 12, 32, 8]
+    assert offsets[-2:] == [24, 36]
+    assert sorted(loaded) == [i for i in range(84) if i % 4 < 3 or i < 12]
+    assert "VMOV F32 i0.xyz, sa96.yyyy" in listing
     assert "VMAD3 i0.xyz, i0.xyz, i0.xyz, i0.000" in listing
     assert "VMAD3 i2.xyz, i0.111, sa0.yyy, i0.xyz" in listing
     assert "VDUAL F32 FRCP r0.x, i2.x || VMOV i1.xyz, sa114.xyz" in listing
@@ -267,6 +283,14 @@ with tempfile.TemporaryDirectory() as tmp:
     compact_code = subprocess.check_output([desktop, "disasm", folder / "tight_f.cg.gxp"], text=True)
     assert int.from_bytes(compact[0x32:0x34], "little") <= 120
     assert compact_code.count("VTSTMSK ") == 5 and "VMOV F32 sa102.y," in compact_code
+    # An intervening read of radiance prevents grouping the two lights.
+    exposed = folder / "exposed_f.cg"
+    exposed.write_text(source.replace("radiance += f0*tint[12].rgb*(v*gloss);",
+                                      "radiance += f0*tint[12].rgb*(v*gloss); diffuse += radiance;"))
+    parity(exposed, "fragment")
+    exposed_code = subprocess.check_output([desktop, "disasm", folder / "exposed_f.cg.gxp"], text=True)
+    assert "VMAD4 r28.xy, i1.xyzw, r8.xyzw" not in exposed_code
+    assert "partial 0, unknown 0" in exposed_code
     # A different diffuse weight cannot reuse the Fresnel complement.
     separate = folder / "separate_f.cg"
     separate.write_text(source.replace("diffuse*base*(1.0-bump.w)", "diffuse*base*(1.0-flatN.w)"))
@@ -286,7 +310,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                        "radiance += diffuse*tint[10].w; diffuse += tint[10].rgb*v;"))
     parity(observed, "fragment")
     fallback = subprocess.check_output([desktop, "disasm", folder / "observed_f.cg.gxp"], text=True)
-    assert "VMAD4 i1.xyz, i2." not in fallback and "VMAD2.F32" in fallback
+    assert "VMAD4 i1.xyz, i2.yyyy" not in fallback and "VMAD2.F32" in fallback
     # A second consumer of the interpolated Fresnel color needs its
     # original temporary. Do not discard the value into internal registers.
     retained = folder / "retained_f.cg"

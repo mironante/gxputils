@@ -774,6 +774,8 @@ static int pending_load(GxpBytes code, size_t index, unsigned drc) {
             if (p[4] == drc) return 0;
             continue;
         }
+        if (p[7] == 0xf8 && !p[6] && p[5] == 9 && p[4] == 0x40 &&
+            !(p[3]|p[2]|p[1]|p[0])) continue; /* NOP nosched */
         /* SDK secondary code can compute masks before the final wait. */
         if (p[7] != 0x38 && p[7] != 0x78 && p[7] != 0x40) return 0;
         if (p[6]&4) return 0;

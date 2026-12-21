@@ -178,6 +178,13 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
         im->code[out++] = swap ? UINT64_C(0x38804da007f3ef7c) : UINT64_C(0x38804da007f3dfbc);
     }
     im->predicate_count = (unsigned)(sec-im->predicates);
+    unsigned slot = im->load_prefix+LOAD_BATCH-1;
+    if (im->load_prefix && im->load_count > im->load_prefix+2*LOAD_BATCH &&
+        im->loads[slot].dst == q[3].a.word && im->predicate_count <= 23) {
+        im->overlap_masks = 1;
+        for (unsigned k = 0; k < n; ++k)
+            if (q[4+7*k].a.word >= im->uniform_base) im->overlap_masks = 0;
+    }
     im->mask_words = im->mask_offset ? 4*n : (n+1u)&~1u;
     im->code[out++] = UINT64_C(0x38800d2003000f00); /* r0.xy = i0.xy */
     im->code[out++] = UINT64_C(0x3880051001040f00); /* r2.x = i0.z */
@@ -1180,6 +1187,55 @@ static int material_rgb(const Image *im, const ScalarOp *ops, const unsigned cha
     return 1;
 }
 
+/* Only move a contribution across straight-line arithmetic that
+ * neither consumes nor overwrites the running RGB sum. */
+static int untouched_sum(const ScalarOp *ops, const unsigned char *label,
+                         unsigned from, unsigned to, unsigned dst, TempSet *used) {
+    for (unsigned j = from; j < to; ++j) {
+        const ScalarOp *s = ops+j;
+        if (label[j] || s->target) return 0;
+        if (s->kind == 'x') continue;
+        if (s->width != 1 || (s->dst >= dst && s->dst < dst+3)) return 0;
+        for (unsigned k = 0; k < 3; ++k)
+            if (reads_temp(s,dst+k)) return 0;
+        mark_word(used,s->dst);
+    }
+    return 1;
+}
+
+/* Weight two light colors before multiplying by the common reflectance.
+ * Keep the first scalar weight in a dead even lane until the second
+ * weight is ready. Both contributions must have passed specular_rgb. */
+static int combine_lights(Image *im, const ScalarOp *ops, const unsigned char *label,
+                          const TempSet *live, unsigned prev, unsigned i, unsigned at,
+                          uint64_t *code) {
+    const ScalarOp *a = ops+prev, *b = ops+i;
+    unsigned dst = b[4].dst, base = b->a.word;
+    if (a[4].dst != dst || !same_source(a->a,b->a) || i < prev+7) return 0;
+    for (unsigned j = 0; j < 4; ++j)
+        for (unsigned k = 0; k < 3; ++k)
+            if (reads_temp(b+j,dst+k)) return 0;
+    TempSet used = live[prev+7];
+    if (!untouched_sum(ops,label,prev+7,i,dst,&used)) return 0;
+    for (unsigned j = prev; j < i; ++j) {
+        const ScalarOp *s = ops+j;
+        if (s->kind != 'x' && s->dst >= base && s->dst < base+3) return 0;
+    }
+    unsigned r = 8;
+    while (r < im->temps && live_word(used,r)) r += 2;
+    if (r >= im->temps) return 0;
+    const uint64_t target = (UINT64_C(63)<<22) | (UINT64_C(3)<<39);
+    im->code[at] = (im->code[at+1]&~target) | (r/2<<22) | (UINT64_C(1)<<39);
+    unsigned u = a->b.word, v = b->b.word;
+    code[0] = UINT64_C(0x08804b803f400000) | (r/2<<6) | ((uint64_t)(u&1)<<44) | u/2;
+    code[1] = (code[1]&~target) | (62u<<22) | (UINT64_C(1)<<39);
+    code[2] = UINT64_C(0x18b18b80ef411100) | ((v&1)<<6) | v/2;
+    code[3] = pack_xyz(b[4].addend,2);
+    code[4] = UINT64_C(0x18b1898010112100) | (dst/2<<22) | base/2;
+    code[5] = UINT64_C(0x18b188801008a080) | ((dst+2)/2<<22) | base/2;
+    return 1;
+}
+
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
     memset(label,0,count);
@@ -1199,6 +1255,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     share_products(im,ops,colors.count ? colors.at : tail,label,live,colors.weights);
     physical_liveness(im,ops,live,colors.at,colors.count ? &colors.weights : NULL);
     int mask_ready = 0;
+    unsigned seed = count, previous = count;
     unsigned block = 0, out = 0, folded = count, cached = count, first = 0, cached_word = 0;
     for (unsigned i = 0; i < count;) {
         const ScalarOp *q = ops+i;
@@ -1335,11 +1392,38 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 continue;
             }
         }
+        if (span >= 3 && !label[i] && q->kind == 'm' && q[1].kind == 'm' &&
+            q[2].kind == 'm' && q->a.bank == SA && !(q->a.word&1) &&
+            adjacent(q->a,q[1].a) && adjacent(q[1].a,q[2].a) &&
+            q->dst >= 8 && !(q->dst&1) && q[1].dst == q->dst+1 && q[2].dst == q->dst+2)
+            seed = i;
         if (out && !label[i] && i < tail && (q->kind == '-' || q->kind == '*')) {
             uint64_t code[8];
             unsigned size = 0;
             unsigned len = specular_rgb(q,span < tail-i ? span : tail-i,live+i,im->code+i,code,&size);
             if (len && protect_internal(&im->code[out-1])) {
+                /* A uniform seed that reaches the blend untouched can
+                 * feed VPCK directly, eliminating its two staging moves. */
+                if (len == 15 && seed < i && ops[seed].dst == q[12].dst &&
+                    pc[seed] > block && pc[seed]+2 < out && pc[seed+2] == pc[seed]+1) {
+                    unsigned at = pc[seed], dst = q[12].dst;
+                    TempSet used = {0};
+                    if (untouched_sum(ops,label,seed+3,i+12,dst,&used) &&
+                        protect_internal(&im->code[at-1])) {
+                        code[5] = pack_xyz(ops[seed].a,2);
+                        memmove(im->code+at,im->code+at+2,(out-at-2)*sizeof *code);
+                        out -= 2;
+                    }
+                }
+                seed = count;
+                if (len == 7 && previous < i && pc[previous] >= block &&
+                    pc[previous]+5 < out && combine_lights(im,ops,label,live,previous,i,pc[previous],code)) {
+                    unsigned at = pc[previous];
+                    memmove(im->code+at+1,im->code+at+5,(out-at-5)*sizeof *code);
+                    out -= 4;
+                    size = 6;
+                    previous = count;
+                } else previous = len == 7 ? i : count;
                 memcpy(im->code+out,code,size*sizeof(uint64_t));
                 out += size;
                 cached = count;
@@ -1395,6 +1479,14 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 i += 7;
                 continue;
             }
+        }
+        /* VMOVC preserves the original ordered test (x < 0 ? 0 : x).
+         * The X-only encoding needs even source and destination lanes. */
+        if (q->kind == 'M' && q->a.bank == TEMP && !((q->a.word|q->dst)&1)) {
+            unsigned x = q->a.word/2;
+            im->code[out++] = UINT64_C(0x38c24d0041000000) | (q->dst/2<<18) | (x<<12) | x;
+            ++i;
+            continue;
         }
         unsigned batch = divisions(q,span);
         if (batch >= 2 && !(live[i+2*batch].bits[0] & 0x70u)) {
@@ -1462,8 +1554,18 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 cached = count;
                 i += direct ? 7 : 6;
             } else {
-                im->code[out++] = dot_xyz(q->dst,q[1].b,0);
-                i += 3;
+                const ScalarOp *clamp = q+3;
+                if (span >= 4 && clamp->kind == 'M' && !(clamp->dst&1) &&
+                    clamp->a.bank == TEMP && clamp->a.word == q->dst &&
+                    (clamp->dst == q->dst || !live_word(live[i+4],q->dst)) &&
+                    protect_internal(&im->code[out-1])) {
+                    im->code[out++] = dot_xyz(122,q[1].b,0);
+                    im->code[out++] = UINT64_C(0x38c24d004103d03d) | (clamp->dst/2<<18);
+                    i += 4;
+                } else {
+                    im->code[out++] = dot_xyz(q->dst,q[1].b,0);
+                    i += 3;
+                }
             }
         } else {
             uint64_t w = im->code[i];

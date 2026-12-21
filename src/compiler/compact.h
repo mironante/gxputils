@@ -219,6 +219,77 @@ static void arrange_literals(Image *im, ScalarOp *ops) {
     memcpy(im->literals,table+6,im->literal_count*sizeof *table);
 }
 
+/* Cluster a projected lighting pass by use. A three-word coefficient
+ * supplies two early scalars and a later selector. Loading Z separately
+ * keeps the projection rows and the initial RGB sum aligned without
+ * aliasing any asynchronous load destinations. */
+static int lighting_order(const ScalarOp *ops, unsigned count, const unsigned *widths,
+                          const unsigned *mad, const unsigned *order, unsigned n,
+                          unsigned early, unsigned *sequence) {
+    if (n < 14 || n >= 30 || early >= 30 || widths[early] != 3 ||
+        widths[order[0]] != 4 || !mad[early]) return 0;
+    unsigned ambient = 30, main_light = 30, half = 30, view = 30;
+    unsigned rest[30], nr = 0, glossy[30], ng = 0;
+    unsigned char product[30] = {0};
+    for (unsigned i = 0; i < count; ++i) {
+        const ScalarOp *s = ops+i;
+        if (s->kind == '*' && s->b.bank == SA && s->b.word < 120 && !(s->b.word&3))
+            product[s->b.word/4] = 1;
+    }
+    for (unsigned k = 1; k < n; ++k) {
+        unsigned id = order[k];
+        if (id == early) continue;
+        if (widths[id] == 4 && mad[id]) {
+            unsigned *v = product[id] ? &main_light : &half;
+            if (*v != 30) return 0;
+            *v = id;
+        } else if (widths[id] != 3) return 0;
+        else if (!mad[id]) {
+            if (ambient != 30) return 0;
+            ambient = id;
+        } else if (view == 30) view = id;
+        else {
+            if (product[id]) glossy[ng++] = nr;
+            rest[nr++] = id;
+        }
+    }
+    if (ambient == 30 || main_light == 30 || half == 30 || view == 30 ||
+        nr < 7 || !ng || glossy[0] < 3 || glossy[ng-1]+3 >= nr) return 0;
+    /* Require two consecutive projection dots followed by a sample.
+     * Other large uniform blocks retain the ordinary width ordering. */
+    unsigned projection = mad[rest[nr-2]], second = mad[rest[nr-1]];
+    if (second != projection+6 || second >= count) return 0;
+    unsigned sample = second;
+    while (sample < count && sample-second < 24 && ops[sample].kind != 's') ++sample;
+    if (sample == count || ops[sample].kind != 's') return 0;
+    /* A glossy light uses a direction, an RGB weight and a half vector.
+     * Keep directions together, followed by weights and half vectors. */
+    for (unsigned j = 1; j < ng; ++j)
+        if (glossy[j] < glossy[j-1]+3) return 0;
+    unsigned next[30], size = 0;
+    next[size++] = order[0];
+    next[size++] = early;
+    next[size++] = rest[nr-2];
+    next[size++] = view;
+    next[size++] = rest[nr-1];
+    next[size++] = half;
+    next[size++] = rest[glossy[0]-1];
+    next[size++] = rest[0];
+    next[size++] = rest[1];
+    for (unsigned j = 1; j < ng; ++j) next[size++] = rest[glossy[j]-1];
+    for (unsigned k = 0; k < 2; ++k)
+        for (unsigned j = 0; j < ng; ++j) next[size++] = rest[glossy[j]+k];
+    unsigned char assigned[30] = {0};
+    for (unsigned j = 0; j < size; ++j) assigned[next[j]] = 1;
+    for (unsigned j = nr; j-- > 0;)
+        if (!assigned[rest[j]]) next[size++] = rest[j];
+    next[size++] = main_light;
+    next[size++] = ambient;
+    if (size != n) return 0;
+    memcpy(sequence,next,size*sizeof *next);
+    return 1;
+}
+
 static void compact_fragment(Image *im) {
     ScalarOp ops[MAX_CODE] = {0};
     unsigned char label[MAX_CODE] = {0}, group[120] = {0};
@@ -240,7 +311,7 @@ static void compact_fragment(Image *im) {
         label[op->target] = 1;
     }
 
-    /* Lower if (x < 0) x = 0 to VMAX. Match the scalar emitter's
+    /* Lower if (x < 0) x = 0 to a clamp. Match the scalar emitter's
      * complete comparison and assignment, never cross a branch entry. */
     for (unsigned i = 0; i+7 < im->count; ++i) {
         ScalarOp *q = ops+i;
@@ -581,6 +652,8 @@ static void compact_fragment(Image *im) {
                 if (widths[id] == width && id != early && id != mate) sequence[n++] = id;
             }
         }
+        int split = lighting_order(ops,im->count,widths,first_mad,order,n,early,sequence);
+        if (split) widths[early] = 2;
         for (unsigned k = 0; k < n; ++k) {
             unsigned id = sequence[k];
             slots[id] = base+im->loaded_words;
@@ -589,6 +662,18 @@ static void compact_fragment(Image *im) {
             im->loads[k].dst = slots[id];
             im->loaded_words += widths[id];
         }
+        unsigned selector = base+im->loaded_words;
+        if (split) {
+            /* Move the selector into the first full batch so its
+             * counter has drained before the mask calculations. */
+            unsigned slot = 2+LOAD_BATCH-1;
+            im->loads[n++] = im->loads[slot];
+            im->loads[slot].offset = early*4+2;
+            im->loads[slot].width = 1;
+            im->loads[slot].dst = selector;
+            ++im->loaded_words;
+            im->load_prefix = 2;
+        }
         im->load_count = n;
         im->loaded_words = (im->loaded_words+1u)&~1u;
         for (unsigned i = 0; i < im->count; ++i) {
@@ -596,7 +681,9 @@ static void compact_fragment(Image *im) {
             Reg *src[] = {&op->a,&op->b,&op->addend};
             for (unsigned j = 0; j < 3; ++j) {
                 Reg *r = src[j];
-                if (r->bank == SA)
+                if (split && r->bank == SA && r->word == early*4+2)
+                    r->word = selector;
+                else if (r->bank == SA)
                     r->word = r->word < im->uniforms ? slots[r->word/4]+r->word%4 :
                               r->word == im->uniforms+3 ? 1 : 2+r->word-im->uniforms;
             }

@@ -41,7 +41,7 @@ Scalar `int` and `uint` locals support decimal and hexadecimal literals, `u` suf
 
 The [integer emitter](../src/compiler/integer.h) uses pairs of I32MAD2 instructions for addition, subtraction and multiplication, retaining the low 32 bits. Division and remainder run a 32-step restoring division loop using integer shifts, a borrow test and subtraction. Only the fixed iteration counter uses F32. Signed division truncates toward zero. The remainder has the dividend's sign. Casts between float and integer split or combine two 16-bit halves using VPCK. Use finite, in-range inputs for float-to-integer casts. Conversion to F32 can round large integers. Integer vectors, integer shader interfaces and general bitfield intrinsics remain unsupported.
 
-The embedded compiler accepts scalar Cg `rsqrt` and GLSL `inversesqrt`. For supported forward-only fragments with dependent texture samples, the [compaction pass](../src/compiler/compact.h) propagates copies, folds zero clamps to VMAX, contracts multiply-adds to VMAD2 and reuses dead temporary words. Multiply-add contraction can change rounding. Unsupported instruction layouts and loops retain the original emission.
+The embedded compiler accepts scalar Cg `rsqrt` and GLSL `inversesqrt`. For supported forward-only fragments with dependent texture samples, the [compaction pass](../src/compiler/compact.h) propagates copies, lowers zero clamps to VMOVC or VMAX, contracts multiply-adds to VMAD2 and reuses dead temporary words. Multiply-add contraction can change rounding. Unsupported instruction layouts and loops retain the original emission.
 
 To measure the Prism material shader, run these commands with a local SDK on PATH and unused output filenames.
 
@@ -51,7 +51,7 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The 02.50 GGX shader has 173 primary and 42 secondary instructions, compared with 185 and 42 in 02.40. It still uses 48 temporary and 118 secondary words. The 21 loads alternate between DRC0 and DRC1 in groups of seven, with three waits. The indirect uniform loads fetch 66 of 84 words.
+The 02.60 GGX shader has 168 primary and 44 secondary instructions, compared with 173 and 42 in 02.50. It still uses 48 temporary and 118 secondary words. The 22 loads use four batches of 2, 7, 7 and 6 with four waits. The last two waits follow the independent mask calculations. The indirect uniform loads fetch 66 of 84 words.
 
 For a sequence of weighted uniform RGB additions, the scheduler checks whether it can delay the additions until the last weight is ready. The weights must survive in free registers, and no intervening instruction may observe an intermediate sum. The compiler renames clamped weights and their arithmetic uses, then packs the weights in i2 and keeps the accumulator in i1. Each VMAD4 uses the original light order. Normally the last term writes the consumer's XY pair and Z component directly. If the checks fail, the original arithmetic remains in place.
 
@@ -60,6 +60,10 @@ When the Fresnel blend and diffuse product use the same metalness, the scheduler
 In the specular path, the scheduler checks the producer of each lane and verifies that intermediate products are dead after the accumulation. It keeps the interpolated RGB or vector product in i1 and loads the prior radiance into i2. The last VMAD4 pair writes XY and Z directly. The three light evaluations share the roughness offset and scaled distribution numerator when unused physical words can hold them without a spill.
 
 The reflection path interpolates sharp and soft samples as RGB, squares the result and multiplies by Fresnel. The scalar power retains its original multiplication order. For tone mapping, the compiler keeps radiance in i0 and adds the uniform bias into i2. It pairs the X reciprocal with the first selection mask load and multiplies all three channels by their reciprocals together. A later use of any discarded temporary prevents this transformation.
+
+When the initial radiance comes from a contiguous uniform vector and no other operation uses the copy, VPCK reads the uniform directly. For two later lights with the same base reflectance, the scheduler saves one scalar weight, adds the weighted light colors and then multiplies by their shared reflectance. This regrouping can change rounding. A read or write of the running color between contributions prevents it.
+
+The compiler emits an ordered conditional move for `if (x < 0) x = 0` when the source and destination fit the X lane. A dot product with no other consumers can write i1.x directly for this comparison. Prism uses seven conditional moves and keeps VMAX for three clamps requiring other lanes.
 
 The six GGX texture samples use four waits. When the sampled alpha lanes survive to the last material selection, the scheduler reads r3 and r7 directly and removes two copies. For two projected taps sharing a scale, it writes the dot products into r4.xy and computes each coordinate pair with one VMAD2. The shifted offset must be exactly representable as F32. Moving the offset into the multiply-add can still change rounding. The two normal sources share a wait, as do the two reflection reads. The compiler verifies separate aligned destinations and independent coordinate calculations before combining waits.
 
@@ -75,7 +79,7 @@ The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when ne
 
 For a terminal chain of uniform greater-than tests assigning RGB, the compiler can emit VTSTMSK in secondary code and consume the masks through VMOVC in the primary stream. The accumulator stays in i0. The mask and candidate can exchange i1 and i2 for replicated scalar candidates. This requires sufficient secondary space, independent RGB sources and no outside jump into the chain. Other cases keep the original branches.
 
-The [Prism capture check](../tools/check_prism.py) includes frozen-frame comparisons. The SDK emits 162 primary and 44 secondary instructions. For 02.50, 38 primary and 19 secondary words match SDK instructions when counting each occurrence once regardless of position. Six primary and 16 secondary words match at the same index. In Vita3K OpenGL, nine of fifteen views matched the SDK renders exactly. The other six differed by at most one level per RGB channel. Static counts alone cannot predict GPU time.
+The [Prism capture check](../tools/check_prism.py) includes frozen-frame comparisons. The SDK emits 162 primary and 44 secondary instructions. For 02.60, 43 primary and 36 secondary words match SDK instructions when counting each occurrence once regardless of position. Six primary and 19 secondary words match at the same index. In Vita3K OpenGL, nine of fifteen views matched the SDK renders exactly. The other six differed by at most one level per RGB channel. Static counts alone cannot predict GPU time.
 
 The [indexed fragment pair](../tests/extended/) checks the high bit of a wrapping 32-bit product along with signed arithmetic, array stores, loop updates and dependent sampling. The [Prism example](../examples/vita/prism/) uses a 21-element float4 uniform array and dependent texture reads for GGX shading. The embedded compiler replicates zero and one across both XY swizzle selectors for scalar VMUL writes so a Y-only destination also reads the correct constant in Vita3K OpenGL.
 

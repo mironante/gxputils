@@ -165,6 +165,7 @@ static void put(uint8_t *p, unsigned offset, uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) p[offset+i] = (uint8_t)(value >> (8*i));
 }
 
+enum { LOAD_BATCH = 7 };
 typedef struct { Token name; unsigned flags, count, resource; } Parameter;
 
 enum { MAX_CODE = 768 };
@@ -175,7 +176,7 @@ typedef struct {
     unsigned predicate_count, mask_words, mask_offset, literal_one, one_word;
     uint32_t head_literal;
     unsigned project_slots;
-    unsigned load_count, loaded_words;
+    unsigned load_count, loaded_words, load_prefix, overlap_masks;
     struct { unsigned offset, width, dst; } loads[30];
     Parameter params[18];
     uint32_t literals[120];
@@ -1346,9 +1347,9 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
     unsigned base = im->uniform_base, loads = im->load_count;
-    enum { LOAD_BATCH = 7 };
-    unsigned batches = (loads+LOAD_BATCH-1)/LOAD_BATCH;
-    unsigned secondary = primary-4, secondary_count = loads ? loads+batches+im->predicate_count+1 : 0;
+    unsigned prefix = im->load_prefix;
+    unsigned batches = (loads-prefix+LOAD_BATCH-1)/LOAD_BATCH;
+    unsigned secondary = primary-4, secondary_count = loads ? loads+batches+(prefix != 0)+im->predicate_count+1 : 0;
     primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
     unsigned literal_count = im->literal_count+im->literal_one;
@@ -1382,9 +1383,13 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     for (unsigned i = 0; i < loads; ++i) {
         /* Alternate independent batches between DRC0 and DRC1. Drain
          * the older batch before reusing its counter. The SA ranges
-         * are disjoint and no predicate may read them until both drain. */
-        unsigned batch = i/LOAD_BATCH;
-        if (batch >= 2 && i%LOAD_BATCH == 0) {
+         * are disjoint. Only the completed selector can feed early masks. */
+        unsigned batch = i < prefix ? 0 : (i-prefix)/LOAD_BATCH + (prefix != 0);
+        if (prefix && i == prefix) {
+            put(p,cursor+4,0xf9200000u);
+            cursor += 8;
+        }
+        if (i >= prefix && batch >= 2u+(prefix != 0) && (i-prefix)%LOAD_BATCH == 0) {
             put(p,cursor+4,0xf9200000u | (batch&1));
             cursor += 8;
         }
@@ -1396,11 +1401,16 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         put(p,cursor+4,(uint32_t)(load>>32));
         cursor += 8;
     }
-    for (unsigned i = batches > 1 ? batches-2 : 0; i < batches; ++i) {
-        put(p,cursor+4,0xf9200000u | (i&1));
-        cursor += 8;
-    }
-    for (unsigned i = 0; i < im->predicate_count; ++i) {
+    /* A selector in the first completed batch can feed all masks
+     * while the final two batches of unrelated vectors are in flight. */
+    for (unsigned i = 0; i <= im->predicate_count; ++i) {
+        if (i == (im->overlap_masks ? im->predicate_count : 0)) {
+            for (unsigned j = batches > 1 ? batches-2 : 0; j < batches; ++j) {
+                put(p,cursor+4,0xf9200000u | ((j+(prefix != 0))&1));
+                cursor += 8;
+            }
+        }
+        if (i == im->predicate_count) break;
         put(p,cursor,(uint32_t)im->predicates[i]);
         put(p,cursor+4,(uint32_t)(im->predicates[i]>>32));
         cursor += 8;
