@@ -130,8 +130,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # psp2cgc -O3. The earlier compiler wrote the packed F16 pair instead.
     assert field(0x28 + field(0x28) + 16 + 4) == 0x10402
     assert field(0x98 + field(0x98)) == 0x301
-    assert 8 <= field(0x34, 2) <= 48
-    assert 0 < field(0x3c) <= 162
+    assert field(0x34, 2) == 49
+    assert field(0x3c) == 162
     listing = subprocess.check_output([desktop, "disasm", folder / "prism_f.cg.gxp"], text=True)
     requests = [line for line in listing.splitlines() if "SMP " in line or "SMP_SPEC" in line]
     assert "".join("W" if "SMP_SPEC" in line else "S" for line in requests) == "SSWSWSSWS"
@@ -156,27 +156,27 @@ with tempfile.TemporaryDirectory() as tmp:
     mads = [line for line in listing.splitlines() if "VMAD2.F32" in line]
     lanes = sum(len(line.split(",")[0].split(".")[-1]) for line in mads)
     rgb = [line for line in listing.splitlines() if "VMAD4 " in line]
-    assert len(rgb) == 14
-    assert "VMAD4 i1.xyz, i1.xyzw" in rgb[0]
-    assert "VPCK F32 i2.xyz, F32 sa94+sa96.xyzx" in listing
-    assert "VMOV F32 r28.xy, sa94.xyzw" not in listing
-    assert "VMUL F32 i1.xyz, r12.xxxx, sa62.yzww" in listing
-    assert "VMAD4 i1.xyz, i2.xxxx, sa66.xyzw, i1.xyzw" in rgb[3]
-    assert "VMAD4 r10.xy, i1.xyzw, r26.xyzw, i2.xyzw" in rgb[4]
-    assert "VMAD4 r30.x, i1.zzzz, r26.zzzz, i2.zzzz" in rgb[5]
-    # All three specular evaluations share the scale and roughness offset.
+    assert len(rgb) == 12
+    assert all("VMAD4 i1.xyz, i2.xxxx" in line for line in rgb[:5])
+    # The Schlick pair and key light reuse 1-F0. Two fill highlights
+    # are combined with the ambient before the final three additions.
+    assert "VMAD4 r22.xy, i2.xyzw, r0.xxxx, i1.xyzw" in rgb[5]
+    assert "VMAD4 r24.x, i2.zzzz, r0.xxxx, i1.zzzz" in rgb[6]
+    assert "VMAD4 i1.xyz, i2.xyzw, sa50.xxxx, i1.xyzw" in rgb[7]
+    assert "VMAD2.F32 pa0.xy, r0.xxxx, sa66.xyzw, i2.xyzw" in listing
+    assert "VMAD2.F32 i2.z, i1.xxxx, r28.xxxx, sa96.xxxx" in listing
+    for line, factor in zip(rgb[-3:], ("sa16.yyyy", "sa14.yyyy", "r44.xxxx")):
+        assert "VMAD4 i0.xyz" in line and factor in line
     assert literals[21] == literals[27] == -1
-    assert "VMAD2.F32 r14.y, pa0.xxxx, r18.yyyy, sa20.yyyy" in listing
-    assert "VMUL F32 r24.x, r24.xxxx, r20.xxxx" in listing
-    assert listing.count("VMAD2.F32 r20.x, r0.xxxx, r34.xxxx, r32.xxxx") == 1
+    assert "VMAD2.F32 r48.x, pa0.xxxx, r18.yyyy, sa20.yyyy" in listing
+    assert "VMAD2.F32 r4.xy, r46.xyzw, r48.xxxx, sa30.yyyy" in listing
+    assert listing.count("VMAD2.F32 pa0.x, r20.xxxx, r0.xxxx, r32.xxxx") == 1
     assert "VDUAL F32 FMUL r21.x, i1.x, sa25.x || FMUL i1.x, i2.x, i2.x" in listing
     assert "VMAD3 r32.x, i1.xxx, sa28.yyy, i0.000" in listing
-    assert listing.count(", -r32.xxxx, sa30.yyyy") == 1
-    assert listing.count(", r34.xxxx, r32.xxxx") == 4
+    assert "VMAD2.F32 r20.x, i1.xxxx, -sa28.yyyy, sa30.yyyy" in listing
     assert abs(literals[25]-0.07957747) < 1e-8 and literals[26] == 0.5
     assert literals[29] == 0.125 and abs(literals[30]-1e-7) < 1e-13
     assert "000008a0ff43d34b" in listing
-    assert all("VMAD4 i1.xyz, i2." in line for line in rgb[6:11])
     # The base color stays together from the metal blend through the
     # diffuse product. The first light seeds the sum before the bias.
     assert literals[23] == literals[24] and abs(literals[24]-0.045) < 1e-8
@@ -185,20 +185,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "008028a0ff84330b" in listing
     assert "VMAD2.F32 r26.xy, r6.yyyy, r4.xyzw, i2.xxxx" in listing
     assert "VMAD2.F32 r28.x, r6.yyyy, r6.xxxx, i2.xxxx" in listing
-    assert "VMUL F32 i1.xyz, r14.xxxx, sa54.xyzw" in listing
-    assert listing.index(rgb[10]) < listing.index("18a18b84cf5d1049") < listing.index("088418a03fa490cf")
+    assert "VMUL F32 i1.xyz, sa54.xyzw, r14.xxxx" in listing
+    assert listing.index(rgb[4]) < listing.index("18a18b84cf5d1049") < listing.index("088418a03fa490cf")
     assert "VMAD3 i2.xyz, i2.xxx, r4.xyz, i0.000" in listing
-    assert "VMAD3 r14.xy, i1.xyz, i2.xyz, i0.000" in listing
-    assert "VMUL F32 r12.x, i2.zwxx, i1.zzzz" in listing
+    assert "VMAD3 r40.xy, i1.xyz, i2.xyz, i0.000" in listing
+    assert "VMUL F32 r42.x, i2.zwxx, i1.zzzz" in listing
     assert "VPCK F32 i0.xyz, F32 r18+r20.yzwx" not in listing
     assert "VMOV F32 r18.y, i0.xxxx" not in listing
     assert listing.count("VDUAL ") == 8
-    assert listing.count("VDUAL F32 FMUL r24.x, i1.x, r20.x || FMUL i1.x, i2.x, i2.x") == 2
+    assert "VDUAL F32 VDP i2.x, sa72.xyz, i0.xyz || FMUL r46.x, i2.x, i2.x" in listing
+    assert "VDUAL F32 VDP i1.x, sa78.xyz, i0.xyz || FMUL pa1.x, i1.x, i2.x" in listing
+    assert "VDUAL F32 VMUL i0.xyz, r22.xyz, i0.xyz || FRCP pa0.x, i1.x" in listing
+    assert "VDUAL F32 FMUL r0.x, i1.x, r21.x || FRCP i1.x, i2.x" in listing
     lanes += sum(len(line.split(",")[0].split(".")[-1]) for line in rgb)
     assert lanes >= 65 and "VMAX" not in listing
     assert listing.count(" < 0 ? c0.xxxx : ") == 10
     assert "18818880cf523454" in listing and "38c24d00411fd03d" in listing
-    assert "VMOVC F32 r42.x, r2.xyzw < 0 ? c0.xxxx : r2.xxxx" in listing
+    assert "VMOVC F32 r2.x, i1.xyzw < 0 ? c0.xxxx : i1.xxxx" in listing
     assert "VADD F32 r0.xy, pa0.xyzw" in listing
     assert "VADD F32 pa0.xy, pa0.xyzw" in listing
     # The lighting block falls through. The two short branches still
@@ -222,16 +225,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VDP3 i1.x, i0.xyz, i0.xyz" in listing
     assert "VDUAL F32 VMUL i0.xyz, i0.xyz, i1.xxx || FADD r19.x, i2.x, r11.x" in listing
     assert "VPCK F32 i0.xyz" not in listing.split("VDUAL F32 VMUL",1)[1].split("VDP3 ",1)[0]
-    for dst, src in (("r14", "i1"), ("r42", "i1"), ("r44", "r2")):
-        assert f"VMOVC F32 {dst}.y, {src}.xxxx < 0 ? c0.xxxx : {src}.xxxx" in listing
+    assert listing.count("VMOVC F32 i2.x, i2.xyzw < 0 ? c0.xxxx : i2.xxxx") == 2
     assert "VDP3 i1.x, sa46.yzw, i0.xyz" in listing
     assert "VTST VSUB.F32 p0 channel=1 dst=c0, sa34, c0.xxxx" in listing
-    assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r2.x") == 3
+    assert listing.count("VDUAL F32 FRCP i2.x, i2.x || VDP r0.x") == 1
     assert "VMAD2.F32" in listing and ".xy, " in listing
     # Both XY dots run before lighting. Only the two Z terms wait
     # until immediately before the projected UV multiply-adds.
     projection = ["18018880c4fe4213", "18018900c4fe4216", "18a18b84cf5d1049",
-                  "18618980c009813b", "08244184008414c0", "00208180f0002384"]
+                  "18618180c009813b", "08244184008414c0", "00208180f0002384"]
     positions = [listing.index(word) for word in projection]
     assert positions == sorted(positions)
     assert "VPCK F32 sa118.xy, F32 sa40+sa46.xzxx" in listing
@@ -257,10 +259,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Check the independent regions without requiring the SDK in CI.
     assert hashlib.sha256(struct.pack("<44Q", *secondary)).hexdigest() == (
         "bad729c514cc16089922deeaa9ffb86b0d4f44014851344f6807a453ed45164d")
-    assert hashlib.sha256(struct.pack("<28Q", *primary[:28])).hexdigest() == (
-        "0170b7a13104dcd1b40e7b1e5825a79d8ebff79a583669a76733562e25d3dd2a")
-    assert hashlib.sha256(struct.pack("<34Q", *primary[-34:])).hexdigest() == (
-        "449878a0548bedffa311d3a368ef0807214ebbf307a02971b9218f81f43def33")
+    assert hashlib.sha256(struct.pack("<162Q", *primary)).hexdigest() == (
+        "59321e686d45c4a19953b8d7245d2b89b5a17107cda7e0323ba8624936df3152")
     assert secondary[2:5] == [0xf920000000000000, 0x5081000aa4a02e00, 0x5081000aa4802d80]
     offsets, destinations, waits = [], [], []
     outstanding = [0, 0]
@@ -291,6 +291,33 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VMOV F32 i1.xyz, sa98.xxxx" not in listing
     assert "offset=#80" in listing and "NOP end" in listing
     source = (prism / "prism_f.cg").read_text()
+    # Swapping the half-vector uniforms changes only the two LDA
+    # offsets, as verified with the same SDK profile.
+    swapped = folder / "swapped_f.cg"
+    swapped.write_text(source.replace("tint[19]", "half_vector")
+                       .replace("tint[20]", "tint[19]").replace("half_vector", "tint[20]"))
+    swapped_image = parity(swapped, "fragment")
+    expected = bytearray(ggx)
+    for index, offset in ((15, 80), (16, 76)):
+        word = (secondary[index] & ~(127 << 7)) | (offset << 7)
+        struct.pack_into("<Q", expected, 0x48 + field(0x48) + 8*index, word)
+    assert swapped_image == expected
+    # Reweight material parameters without freezing the original literals.
+    weighted = folder / "weighted_f.cg"
+    weighted.write_text(source.replace("0.045", "0.065").replace("0.31831", "0.29"))
+    weighted_image = parity(weighted, "fragment")
+    expected = bytearray(ggx)
+    for i, slot in enumerate(literals):
+        if slot in (15, 23, 24):
+            struct.pack_into("<f", expected, start+8*i+4, 0.29 if slot == 15 else 0.065)
+    assert weighted_image == expected
+    # Changing the Schlick exponent must not introduce a fifth power.
+    cubic = folder / "cubic_f.cg"
+    cubic.write_text(source.replace("x*x*x*x*x", "x*x*x"))
+    cubic_image = parity(cubic, "fragment")
+    cubic_code = subprocess.check_output([desktop, "disasm", folder / "cubic_f.cg.gxp"], text=True)
+    assert cubic_image != ggx and "partial 0, unknown 0" in cubic_code
+    assert "|| FMUL pa1.x" not in cubic_code
     # A fourth component read in the lighting block requires the full load.
     alpha = folder / "alpha_f.cg"
     alpha.write_text(source.replace("float3 radiance = tint[6].rgb;",
@@ -316,6 +343,7 @@ with tempfile.TemporaryDirectory() as tmp:
     varied.write_text(source.replace("*(nv*(1.0-k)+k)", "*(nl*(1.0-k)+k)", 1))
     parity(varied, "fragment")
     varied_code = subprocess.check_output([desktop, "disasm", folder / "varied_f.cg.gxp"], text=True)
+    assert "|| FMUL pa1.x" not in varied_code
     assert "FMUL r24.x, i1.x, r20.x" not in varied_code and "partial 0, unknown 0" in varied_code
     # Extra uniforms leave too little room for five four-word masks.
     tight = folder / "tight_f.cg"

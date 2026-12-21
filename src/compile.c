@@ -175,7 +175,7 @@ typedef struct {
     uint64_t predicates[26]; /* setup plus six four-instruction comparisons */
     unsigned predicate_count, mask_words, mask_offset, literal_one, one_word;
     uint32_t head_literal;
-    unsigned project_slots;
+    unsigned project_slots, exact_temps;
     uint64_t projection_pack;
     unsigned load_count, loaded_words, load_prefix, overlap_masks, staged_xy;
     struct { unsigned offset, width, dst; } loads[30];
@@ -1374,7 +1374,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     put(p,0x28,parameters-0x28);
     put(p,0x2c,vary-0x2c);
     put(p,0x30,im->pa | (((base ? im->loaded_words+base : uniforms+extra)+im->mask_words) << 16));
-    put(p,0x34,(im->temps+1u) & ~1u);
+    put(p,0x34,im->exact_temps ? im->temps : (im->temps+1u) & ~1u);
     put(p,0x38,1u << 16);
     put(p,0x3c,count);
     put(p,0x40,primary-0x40);

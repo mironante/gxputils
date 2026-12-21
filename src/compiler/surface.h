@@ -41,6 +41,8 @@ static void place_material(uint64_t *w, unsigned end, unsigned last) {
     }
 }
 
+#include "lighting.h"
+
 /* Move a later independent incidence dot beside the view and projection
  * dots. Keep the view in r0 until the complement, and put the base color
  * in the old sample lanes. The three reciprocal pairs use r2.x for dots,
@@ -100,6 +102,7 @@ static void order_lighting(Image *im, uint64_t *w, unsigned end, unsigned select
     w[20] = incidence;
     w[21] = clamp;
     place_material(w,color,select+4);
+    schedule_highlights(im,w+21,select-21);
 }
 
 /* A view-dependent visibility MAD is common to several light products.

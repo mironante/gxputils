@@ -75,7 +75,9 @@ The secondary program skips unused float4 groups and loads each remaining group 
 
 Since 02.80, Prism loads offsets 20 through 23 into SA91 through SA94 on DRC0. After the wait, two OR instructions copy Y and X to SA37 and SA36. Later loads reuse SA91, SA92 and SA94. SA93 retains the selector. The lighting direction at offset 4 occupies SA57 through SA59. Short returns fetch all four words into r0 through r3 in the primary program.
 
-In the 02.90 primary schedule, SA21 and SA27 both contain binary32 −1. The projection has already folded the V offset into the aligned tap pairs. The signed normal remap uses hardware constant c4.x (2) and SA27. The roughness calculation uses SA21. The third SMP reads PA0 after a UV offset and waits on DRC1 before the sampled alpha is used.
+In the Prism primary schedule, SA21 and SA27 both contain binary32 −1. The projection has already folded the V offset into the aligned tap pairs. The signed normal remap uses hardware constant c4.x (2) and SA27. The roughness calculation uses SA21. The third SMP reads PA0 after a UV offset and waits on DRC1 before the sampled alpha is used.
+
+The three-highlight layout uses r48.x for the shared fourth-power offset. The primary temporary count at 0x34 is 49 words for this layout, matching the SDK. Only the low lane of the last register pair is live. Other embedded layouts retain their usual even rounding. The 03.00 GGX comparison found file differences at 0x06, 0x0c–0x13, 0x68 and 0x6c–0x6d. Both streams and the literal records were identical.
 
 SA40 and SA46 are in the first DRC1 batch. The initial DRC0 and DRC1 batches complete before secondary VPCK copies the Z coefficients into SA118–119. The final DRC1 wait covers other uniforms. The primary stream computes the two XY dot products in r38.xy, multiplies the packed coefficients by the normal Z in r0.xy and adds the results into r4.xy. The pair following the masks counts toward the SA total.
 

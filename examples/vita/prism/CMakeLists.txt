@@ -32,7 +32,7 @@ if(GXP_PRISM_REFERENCE_GXP AND NOT GXP_PRISM_CAPTURE)
 endif()
 vita_create_self(prism.self gxp_prism)
 # Use the common renderer's asset slots so both programs share its reflection checks.
-vita_create_vpk(gxp-prism.vpk ${prism_id} prism.self NAME "${prism_name}" VERSION "02.90"
+vita_create_vpk(gxp-prism.vpk ${prism_id} prism.self NAME "${prism_name}" VERSION "03.00"
     ${reference_asset}
     FILE "${CMAKE_CURRENT_BINARY_DIR}/copy_f.gxp" copy_f.gxp
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/glass_f.cg" glass_f.cg
