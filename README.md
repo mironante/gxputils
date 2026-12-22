@@ -198,6 +198,8 @@ gxputils compile examples/vita/prism/glass_f.cg --stage fragment -o glass.gxp --
 
 This option requires embedded GXP 1.5 support. Both files match `psp2cgc` 3.5.0 at `-profile sce_fp_psp2 -O3` when the source bytes and input path spelling match. Ordinary builds remain path-independent.
 
+With both executables on PATH, run `python tools/compare_prism.py gxputils psp2cgc` to compare [200 complete GXP files](docs/COMPILER.md#ggx-variant-comparisons). The suite includes all 42 combinations of one to six lights and Fresnel powers two to eight, with original and modified material settings.
+
 ## Embed libgxp
 
 After building the desktop preset, install the library, public header, CMake package and CLI into a local prefix. Replace `Windows` with `Linux` or `Darwin` on those hosts.

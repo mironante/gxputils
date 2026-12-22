@@ -81,6 +81,14 @@ For the optimized uniform color path, a single X interpolator uses descriptor wo
 
 For one through three lights at the fifth power, the secondary program loads the selector row into scratch space, copies XY after the first wait and reuses the selector after all five mask comparisons. The late four-component direction load starts at SA60, SA66 or SA76 respectively. A DRC0 wait precedes the return pack. The projection Z gather carries the end bit, so there is no trailing NOP. Four lights use SA86 for the return load and finish with a DRC1 wait and NOP. The respective secondary attribute counts at 0x32 are 88, 94, 104 and 112 words. The temporary counts at 0x34 are 40, 39, 48 and 49.
 
+For one through three lights at the eighth power, the view row begins at SA41 between the two projection rows. The final Z gather then reads SA40 and SA46 instead of SA40 and SA43. In the one-light quadratic layout the environment multiplier occupies SA17 and the diffuse bias occupies SA19. The other one-light powers reverse these slots.
+
+| Lights | Temporary words at 0x34 for Fresnel powers 2 through 8 |
+| ---: | --- |
+| 1 | 39, 40, 40, 40, 40, 40, 40 |
+| 2 | 39, 35, 39, 39, 39, 39, 39 |
+| 3 | 48, 48, 48, 48, 47, 51, 51 |
+
 The default six-light GGX layout uses r48.x for the shared fourth-power offset. The primary temporary count at 0x34 is 49 words for this layout, matching the SDK. Only the low lane of the last register pair is live. The five-light variant uses 51 words at the fifth power. At powers two through eight it uses 49, 47, 47, 51, 47, 47 and 48 words respectively. For the six-light variants with Fresnel powers two through eight the counts are 47, 51, 51, 49, 50, 48 and 48 respectively. The count includes both lanes of the last half-angle square pair when that pair is highest. Layouts outside this schedule retain their usual even rounding.
 
 ### Named GXP 1.5 output

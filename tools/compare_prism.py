@@ -6,16 +6,6 @@ import tempfile
 from compare_cg import compile_sdk, instruction_streams, run
 
 
-def powers(count):
-    if count == 1:
-        return range(3, 8)
-    if count == 2:
-        return range(4, 8)
-    if count == 3:
-        return range(4, 7)
-    return range(2, 9)
-
-
 def color_expressions():
     for lane in ("uv.x", "uv.y"):
         for op in ("*", "+", "-"):
@@ -36,7 +26,7 @@ def color_expressions():
                 yield "gain * (" + "*".join(order) + ")"
 
 
-def variants(folder, all_powers=False):
+def variants(folder):
     root = Path(__file__).resolve().parents[1] / "examples/vita/prism"
     source = (root / "prism_f.cg").read_text()
     matched = []
@@ -68,7 +58,7 @@ def variants(folder, all_powers=False):
                    .replace("6.0", "5.2").replace("0.39", "0.38")
                    .replace("tint[6]", "ambient_row").replace("tint[7]", "tint[6]")
                    .replace("ambient_row", "tint[7]"))
-        for power in (range(2, 9) if all_powers else powers(count)):
+        for power in range(2, 9):
             for label, shader in (("power", text), ("mixed", changed)):
                 if power == 5 and label == "power":
                     continue
@@ -88,14 +78,14 @@ def main():
     parser.add_argument("gxputils")
     parser.add_argument("psp2cgc")
     parser.add_argument("--all-powers", action="store_true",
-                        help="include unmatched light/power pairs and fail on any difference")
+                        help="accepted for compatibility, all powers are tested by default")
     args = parser.parse_args()
     failed = []
     total = 0
     print("Variant          Primary    Secondary  File    (generated/SDK counts, = identical)")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        for path in variants(folder, args.all_powers):
+        for path in variants(folder):
             total += 1
             ours = folder / (path.stem + ".gxp")
             sdk = folder / (path.stem + ".sdk.gxp")

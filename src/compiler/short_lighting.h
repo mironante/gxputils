@@ -182,7 +182,7 @@ static unsigned surface_lights(const Image *im, const ScalarOp *ops, unsigned ta
         power = trace_op(&t,'*',power,x,0);
         ++degree;
     }
-    if (degree < 2 || (lights == 3 && (degree < 4 || degree > 6))) return 0;
+    if (degree < 2) return 0;
     *exponent = degree;
     for (unsigned j = 0; j < 3; ++j) f[j] = trace_op(&t,'F',f[j],power,f0[j]);
     for (unsigned j = 0; j < 3; ++j) n[j] = trace_op(&t,'*',n[j],n[j],0);
@@ -379,11 +379,18 @@ static void schedule_final_gloss(Image *im, unsigned power) {
 /* One or two load batches fit behind the staged selector. The complete
  * direction is only needed by the two short returns. Fetch it into the
  * expired selector after the comparisons, then finish on the Z gather. */
-static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights, int view_first) {
+static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights, unsigned power) {
+    int view_first = power >= 6;
     const SurfaceRows *r = surface_rows+lights-1;
     unsigned src[14] = {32,36,r->project,r->project+(lights < 3 ? 3 : 6),view_first ? r->view : r->half_row,
                         view_first ? r->half_row : r->view,
                         lights == 1 ? r->key : r->key_color,lights == 1 ? r->key_color : r->key};
+    /* For the longest chain, issue the view dot between the projection
+     * loads. The Z gather then reads the second coefficient from SA46. */
+    if (power == 8) {
+        src[4] = src[3];
+        src[3] = r->view;
+    }
     unsigned n = 8, offsets[14], key = 0;
     if (lights == 3) {
         src[n++] = 51;
@@ -417,7 +424,7 @@ static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights, in
     for (unsigned j = 0; j < 10; ++j)
         pool[j] = order[j] ? im->literals[order[j]-6] : 0xbf800000u;
     memcpy(im->literals+21-6,pool,sizeof pool);
-    if (lights == 1) {
+    if (lights == 1 && power != 2) {
         uint32_t t = im->literals[17-6];
         im->literals[17-6] = im->literals[19-6];
         im->literals[19-6] = t;
@@ -447,7 +454,7 @@ static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights, in
     *sec++ = UINT64_C(0xe8833084a0000000) | (full<<21) | (key<<7);
     *sec++ = UINT64_C(0xf920000000000000);
     *sec++ = UINT64_C(0x40800d7ea0198000) | ((full+4)<<21) | (full<<7) | (full+2);
-    *sec++ = UINT64_C(0x40840d8ea003142a) | ((full+26)<<21);
+    *sec++ = UINT64_C(0x40840d8ea0021400) | (power == 8 ? 46u : 0x1002au) | ((full+26)<<21);
     im->predicate_count = (unsigned)(sec-im->predicates);
     im->end_on_projection = 1;
     return full;
@@ -460,10 +467,16 @@ typedef struct {
     unsigned incidence, scale, k, specular, fill_rgb;
 } ShortRegs;
 
+static unsigned normal_z(const ShortRegs *r) {
+    if (r->incidence) return r->power >= 7 ? 14 : 0;
+    return r->power == 3 && !r->base_xy ? 14 : 6;
+}
+
 /* The environment taps share their projection and a single wait. The
  * first predicate mask is fetched alongside the blue reciprocal. */
 static uint64_t *short_environment(uint64_t *q, const ShortRegs *r, unsigned full, unsigned lights) {
-    *q++ = (lights == 3 ? UINT64_C(0x08004182b0000000) : UINT64_C(0x08004182300000c0)) |
+    unsigned z = normal_z(r);
+    *q++ = (z ? UINT64_C(0x0800418230000000) | (z/2<<6) : UINT64_C(0x08004182b0000000)) |
            (full+26)/2;
     *q++ = UINT64_C(0x0824418420041000) | (r->projection/2<<6);
     for (unsigned j = 0; j < 2; ++j) {
@@ -477,7 +490,7 @@ static uint64_t *short_environment(uint64_t *q, const ShortRegs *r, unsigned ful
     unsigned ambient = full-(lights == 3 ? 4 : 3);
     *q++ = UINT64_C(0x20843110cfb60380) | ((uint64_t)(ambient&1)<<48) | ambient/2;
     *q++ = UINT64_C(0x18e18b800f118100) | r->environment/2;
-    *q++ = UINT64_C(0x18b18b80cf111040) | (lights == 1 ? 9u : 8u);
+    *q++ = UINT64_C(0x18b18b80cf111040) | (lights == 1 && r->power != 2 ? 9u : 8u);
     *q++ = pack_xyz((Reg){TEMP,r->diffuse},1);
     *q++ = UINT64_C(0x18b18b80df110047);
     if (lights == 3) {
@@ -514,12 +527,103 @@ static uint64_t *short_environment(uint64_t *q, const ShortRegs *r, unsigned ful
     return q;
 }
 
-/* With no glossy fill, spill the normal across the paint tap. Its Z
- * lane remains in r6 until the projection consumes it. */
+/* A quadratic complement can wait until the diffuse product. With
+ * eight factors the view dot has already issued beside the XY move.
+ * Both cases leave i2 available for the restored normal. */
+static uint64_t *short_spilled_normal(uint64_t *q, const ShortRegs *r, unsigned lights) {
+    unsigned solo = lights == 1, lane = 120+2*solo;
+    const uint64_t unprotected = ~(UINT64_C(1)<<43);
+    *q++ = UINT64_C(0x008020a0f0145492) | f32_dst(lane);
+    *q++ = UINT64_C(0x18a18804001c0045) | f32_dst(r->rough) | (solo<<12);
+    *q++ = f32_mul(lane,r->rough,r->rough)&unprotected;
+    *q++ = f32_scale(r->cube,solo,r->rough)&(solo ? ~UINT64_C(0) : unprotected);
+    if (solo) {
+        *q++ = pack_xyz((Reg){TEMP,8},1);
+        *q++ = UINT64_C(0x18e18b80df518110);
+    } else {
+        *q++ = UINT64_C(0x08a4418430040110) | (r->base_xy/2<<22);
+        *q++ = UINT64_C(0x08c00888c0040445) | (r->base_z/2<<22);
+    }
+    *q++ = pack_xyz((Reg){TEMP,4},2);
+    if (!r->view_first) {
+        if (solo) {
+            *q++ = dot_xyz(0,(Reg){SA,48},2) | (UINT64_C(2)<<32);
+            *q++ = clamp_x(r->nv,0) | UINT64_C(0x0000000420000000);
+        } else {
+            *q++ = dot_xyz(120,(Reg){SA,48},2);
+            *q++ = clamp_x(r->nv,60);
+        }
+    }
+    if (solo) *q++ = UINT64_C(0x20851110c0142499) | (r->base_xy<<20);
+    else *q++ = dot_xyz(120,(Reg){SA,54},2)&unprotected;
+    *q++ = clamp_x(r->key,60);
+    *q++ = UINT64_C(0x008028a0ff04334c);
+    if (solo) {
+        *q++ = UINT64_C(0x18b18b801f100043);
+        *q++ = UINT64_C(0x38800d1001000f40) | (r->base_z/2<<18);
+    } else {
+        *q++ = UINT64_C(0x00801180000431fc) | (r->f0/2<<22);
+        *q++ = UINT64_C(0x008000800004323c) | ((r->f0/2+1)<<22) |
+               (r->view_first ? 0 : UINT64_C(1)<<43);
+    }
+    if (r->view_first)
+        *q++ = UINT64_C(0x08a418a43004100f) | (r->view/2<<22) | (r->nv/2<<6);
+    *q++ = UINT64_C(0x088018803f00100f) | (solo<<22) | (r->rough/2<<6);
+    *q++ = solo ? UINT64_C(0x20c420002fb61482) : UINT64_C(0x20c420001f960082);
+    *q++ = UINT64_C(0x18e18880c041804e) | ((1+solo)<<28);
+    *q++ = UINT64_C(0x008028a0f013038f) | ((13+solo)<<12);
+    *q++ = solo ? UINT64_C(0x18a38b944f9d0041) :
+                  UINT64_C(0x08a51ba41f841001) | (r->f0/2<<6);
+    return q;
+}
+
+/* Allocate the live values that span the two highlight evaluations.
+ * Long power chains spill the normal and reuse i0 for a half-angle dot.
+ * Short chains retain the base in i1, freeing i2 for the key. */
+typedef struct {
+    unsigned lane, denominator, visibility, view_mask, complement;
+} GlossRegs;
+
+static GlossRegs gloss_registers(unsigned power) {
+    switch (power) {
+    case 2: return (GlossRegs){2,8,6,4,10};
+    case 3: return (GlossRegs){2,14,12,6,8};
+    case 7: return (GlossRegs){1,22,20,2,8};
+    case 8: return (GlossRegs){2,32,30,2,8};
+    default: return (GlossRegs){1,14,12,2,8};
+    }
+}
+
+static uint64_t *short_projection(uint64_t *q, const ShortRegs *r) {
+    for (unsigned j = 0; j < 2; ++j) {
+        int even_y = j && r->power == 8;
+        *q++ = (even_y && r->incidence == 0 ? UINT64_C(0x18018000c03e4000) : UINT64_C(0x18018800c03e4000)) |
+               f32_dst(r->projection+j) | (j ? (even_y ? 0x216u : 0x454u) : 0x213u);
+    }
+    return q;
+}
+
+static uint64_t *short_paint(uint64_t *q) {
+    *q++ = UINT64_C(0x08244186b0041005);
+    *q++ = UINT64_C(0xe001c405e1000080);
+    *q++ = UINT64_C(0xf920080100000000);
+    return q;
+}
+
+static uint64_t *short_view(uint64_t *q, const ShortRegs *r, uint64_t mask) {
+    unsigned row = r->power == 8 ? 41 : r->view_first ? 44 : 48;
+    *q++ = dot_xyz(LIGHT_I1,(Reg){SA,row},0)&mask;
+    *q++ = clamp_x(r->nv,61)&mask;
+    return q;
+}
+
+/* Spill the normal across the paint tap if the view and projection
+ * need different internal registers. Keep Z live through projection. */
 static uint64_t *short_material(uint64_t *q, const ShortRegs *r, unsigned lights) {
     const uint64_t relaxed = ~(UINT64_C(1)<<55);
     unsigned fill = lights == 3;
-    if (fill) {
+    int spill = fill && r->power >= 7;
+    if (fill && !spill) {
         *q++ = pack_xyz((Reg){TEMP,4},0)&relaxed;
         *q++ = UINT64_C(0x18218bc40f1d0100);
         *q++ = UINT64_C(0x00208180c203c480);
@@ -530,39 +634,48 @@ static uint64_t *short_material(uint64_t *q, const ShortRegs *r, unsigned lights
         *q++ = pack_xyz((Reg){TEMP,0},0)&relaxed;
         *q++ = UINT64_C(0x18218b940f5d0102);
         *q++ = UINT64_C(0x18318b80df110012);
-        *q++ = UINT64_C(0x00220b807f43c10e);
-        *q++ = UINT64_C(0x2004550021c804fc); /* save XY || sum squares */
-        *q++ = UINT64_C(0x38800d10013c0f00);
-        *q++ = UINT64_C(0x000008a0ff13e34b);
-        *q++ = UINT64_C(0x18618b800f01813d);
-    }
-    /* The glossy fill needs the paint sample before the XY dots.
-     * Without it, project first to free the internal normal register. */
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        if (pass == fill) {
-            for (unsigned j = 0; j < 2; ++j)
-                *q++ = UINT64_C(0x18018800c03e4000) | f32_dst(r->projection+j) |
-                       (j ? 0x454u : 0x213u);
-            if (!fill) {
-                *q++ = UINT64_C(0x3880052003080f00);
-                *q++ = UINT64_C(0x38000510010c0f00);
-            }
+        *q++ = spill ? UINT64_C(0x00222b807f43c10d) : UINT64_C(0x00220b807f43c10e);
+        *q++ = UINT64_C(0x20045500200804fc) | (r->encoded<<20); /* save XY || sum squares */
+        *q++ = UINT64_C(0x38800d1001000f00) | ((r->encoded/2+1)<<18);
+        if (spill) {
+            *q++ = UINT64_C(0x000008a0ff03e34b);
+            *q++ = UINT64_C(0x186181800181813d);
+            *q++ = UINT64_C(0x0800008001cd0f7c);
         } else {
-            *q++ = UINT64_C(0x08244186b0041005);
-            *q++ = UINT64_C(0xe001c405e1000080);
-            *q++ = UINT64_C(0xf920080100000000);
-            if (fill) {
-                *q++ = pack_xyz((Reg){TEMP,0},0)&relaxed;
-                *q++ = dot_xyz(LIGHT_I1,(Reg){TEMP,120},0)&relaxed;
-                *q++ = UINT64_C(0x000008a0ff43d34b);
-                *q++ = UINT64_C(0x18618b801f01813c);
-            }
+            *q++ = UINT64_C(0x000008a0ff13e34b);
+            *q++ = UINT64_C(0x18618b800f01813d);
         }
+    }
+    if (fill) {
+        q = short_paint(q);
+        if (spill) {
+            *q++ = pack_xyz((Reg){TEMP,12},0)&relaxed;
+            if (r->power == 8) q = short_view(q,r,~UINT64_C(0));
+        } else {
+            *q++ = pack_xyz((Reg){TEMP,0},0)&relaxed;
+            *q++ = dot_xyz(LIGHT_I1,(Reg){TEMP,120},0)&relaxed;
+            *q++ = UINT64_C(0x000008a0ff43d34b);
+            *q++ = UINT64_C(0x18618b801f01813c);
+        }
+        q = short_projection(q,r);
+        if (r->power == 7) q = short_view(q,r,~UINT64_C(0));
+    } else {
+        unsigned pair = normal_z(r)/2-1;
+        if (r->power == 8) {
+            *q++ = UINT64_C(0x20851110d0540094); /* view dot || save normal XY */
+            *q++ = clamp_x(r->nv,61);
+        }
+        q = short_projection(q,r);
+        if (r->power != 8) *q++ = UINT64_C(0x3880052003000f00) | (pair<<18);
+        *q++ = UINT64_C(0x3800051001000f00) | ((pair+1)<<18);
+        q = short_paint(q);
     }
     /* A longer dependent chain advances N.V and frees i1 for the
      * roughness interpolation. Assign the first result the higher pair. */
-    uint64_t mask = fill ? relaxed : ~UINT64_C(0);
+    uint64_t mask = fill && !spill ? relaxed : ~UINT64_C(0);
     unsigned lane = fill || r->view_first;
+    if (!fill && (r->power == 2 || r->power == 8))
+        return short_spilled_normal(q,r,lights);
     if (r->view_first && !fill) {
         *q++ = pack_xyz((Reg){TEMP,4},0);
         *q++ = dot_xyz(LIGHT_I1,(Reg){SA,44},0);
@@ -571,15 +684,17 @@ static uint64_t *short_material(uint64_t *q, const ShortRegs *r, unsigned lights
     *q++ = (UINT64_C(0x008020a0f0145492) | f32_dst(lane ? LIGHT_I1 : 120) |
             ((uint64_t)lane<<43))&mask;
     *q++ = (UINT64_C(0x18a18804001c0045) | f32_dst(r->rough) | (lane<<12))&mask;
-    if (!r->view_first || fill) {
-        if (!fill) *q++ = pack_xyz((Reg){TEMP,4},0);
-        *q++ = dot_xyz(LIGHT_I1,(Reg){SA,r->view_first ? 44u : 48u},0)&mask;
-        *q++ = clamp_x(r->nv,61)&mask;
+    int late_view = fill && r->power <= 3;
+    if (!spill && !late_view && (!r->view_first || fill)) {
+        if (!fill) *q++ = pack_xyz((Reg){TEMP,normal_z(r)-2},0);
+        q = short_view(q,r,mask);
     }
     *q++ = f32_mul(LIGHT_I1,r->rough,r->rough)&mask;
     *q++ = f32_scale(r->cube,1,r->rough)&mask;
-    *q++ = pack_xyz((Reg){TEMP,8},2);
-    *q++ = UINT64_C(0x18e18b80ef918110);
+    if (late_view) q = short_view(q,r,mask);
+    unsigned base = fill ? 3-gloss_registers(r->power).lane : 2;
+    *q++ = pack_xyz((Reg){TEMP,8},base);
+    *q++ = base == 1 ? UINT64_C(0x18e18b80df518110) : UINT64_C(0x18e18b80ef918110);
     return q;
 }
 
@@ -593,27 +708,35 @@ static uint64_t *short_complement(uint64_t *q, unsigned dst, unsigned f0) {
  * to whether a diffuse fill dot can issue with the reciprocal. */
 static uint64_t *short_key(uint64_t *q, const ShortRegs *r, unsigned lights) {
     int solo = lights == 1;
-    unsigned key = r->key, lane = solo ? 2 : 1, tmp = 120+2*lane;
-    *q++ = solo ? UINT64_C(0x20851110c0140899) | (r->base_xy<<20) : dot_xyz(120,(Reg){SA,54},0);
-    *q++ = clamp_x(key,60);
-    *q++ = UINT64_C(0x008028a0ff04334c);
-    if (solo) {
-        *q++ = UINT64_C(0x18b18b802f500043);
-        *q++ = UINT64_C(0x38800d1001000f80) | (r->base_z/2<<18);
-    } else {
-        *q++ = UINT64_C(0x18b1898020100043) | (r->f0/2<<22);
-        *q++ = UINT64_C(0x18b1888020080043) | ((r->f0/2+1)<<22);
+    unsigned key = r->key;
+    int spilled = r->power == 2 || r->power == 8;
+    unsigned lane = solo && !spilled ? 2 : 1, tmp = 120+2*lane;
+    if (!spilled) {
+        *q++ = solo ? UINT64_C(0x20851110c0140899) | (r->base_xy<<20) : dot_xyz(120,(Reg){SA,54},0);
+        *q++ = clamp_x(key,60);
+        *q++ = UINT64_C(0x008028a0ff04334c);
+        if (solo) {
+            *q++ = UINT64_C(0x18b18b802f500043);
+            *q++ = UINT64_C(0x38800d1001000f80) | (r->base_z/2<<18);
+        } else {
+            *q++ = UINT64_C(0x18b1898020100043) | (r->f0/2<<22);
+            *q++ = UINT64_C(0x18b1888020080043) | ((r->f0/2+1)<<22);
+        }
+        uint64_t complement = UINT64_C(0x08a418a43004100f) | (r->view/2<<22) | (r->nv/2<<6);
+        int cubic = !solo && r->power == 3;
+        if (!cubic && r->view >= 8) *q++ = complement;
+        *q++ = UINT64_C(0x088018803f00100f) | (r->rough/2<<6);
+        *q++ = cubic ? f32_scale(120,0,120) : solo ? UINT64_C(0x20c420000fd60082) : UINT64_C(0x20c420001f960082);
+        *q++ = UINT64_C(0x18e18880c041804e) | ((unsigned)(!solo && !cubic)<<28);
+        if (r->view < 8 || cubic) *q++ = complement;
+        *q++ = UINT64_C(0x008028a0f010038f) | ((solo || cubic ? 60u : 61u)<<12);
+        if (solo) *q++ = UINT64_C(0x18a38b944f1d1041);
+        else {
+            q = short_complement(q,cubic ? 8 : 16,r->f0);
+            if (cubic) *q++ = pack_xyz((Reg){TEMP,12},0);
+        }
     }
-    uint64_t complement = UINT64_C(0x08a418a43004100f) | (r->view/2<<22) | (r->nv/2<<6);
-    if (r->view >= 8) *q++ = complement;
-    *q++ = UINT64_C(0x088018803f00100f) | (r->rough/2<<6);
-    *q++ = solo ? UINT64_C(0x20c420000fd60082) : UINT64_C(0x20c420001f960082);
-    *q++ = UINT64_C(0x18e18880c041804e) | ((unsigned)!solo<<28);
-    if (r->view < 8) *q++ = complement;
-    *q++ = UINT64_C(0x008028a0f010038f) | ((solo ? 60u : 61u)<<12);
-    if (solo) *q++ = UINT64_C(0x18a38b944f1d1041);
-    else q = short_complement(q,16,r->f0);
-    *q++ = dot_xyz(tmp,(Reg){SA,r->view_first ? 47u : 44u},solo ? 2 : 0);
+    *q++ = dot_xyz(tmp,(Reg){SA,r->view_first ? 47u : 44u},solo ? lane : 0);
     *q++ = clamp_x(tmp,tmp/2);
     uint64_t square = f32_scale(0,lane,tmp) | (UINT64_C(2)<<32);
     *q++ = square;
@@ -624,108 +747,179 @@ static uint64_t *short_key(uint64_t *q, const ShortRegs *r, unsigned lights) {
     *q++ = f32_scale(0,lane,0) | (UINT64_C(2)<<32) | (UINT64_C(2)<<30);
     *q++ = f32_mad(tmp,0,r->nv,(Reg){TEMP,2});
     *q++ = f32_mad(tmp,0,tmp,(Reg){SA,23}) | (UINT64_C(1)<<34);
-    *q++ = solo ? UINT64_C(0x3080080200003f02) : UINT64_C(0x20847010d005049e);
+    if (solo && r->power == 2) {
+        /* Pair the key Fresnel blend with the distribution reciprocal. */
+        *q++ = UINT64_C(0x20810012d03c2797);
+        *q++ = f32_mul(0,r->cube,r->rough);
+        *q++ = UINT64_C(0x08840882c0248280) | key/2;
+        *q++ = UINT64_C(0x0880088280000000);
+        *q++ = UINT64_C(0x08801880a0400000);
+        return q;
+    }
+    *q++ = solo ? UINT64_C(0x3080080200002002) | (tmp/2<<7) : UINT64_C(0x20847010d005049e);
     *q++ = f32_mul(0,r->cube,r->rough) | (UINT64_C(2)<<32);
-    unsigned acc = solo ? LIGHT_I2 : 120;
+    unsigned acc = solo ? tmp : 120;
     *q++ = UINT64_C(0x08840880c0248280) | f32_dst(acc) | key/2;
-    *q++ = f32_scale(acc,solo ? 2 : 0,0) | (UINT64_C(2)<<30);
-    *q++ = solo ? UINT64_C(0x18e18880a0418040) : f32_scale(2,1,120);
+    *q++ = f32_scale(acc,solo ? lane : 0,0) | (UINT64_C(2)<<30);
+    *q++ = solo ? UINT64_C(0x18e1888080418040) | (lane<<28) : f32_scale(2,1,120);
     return q;
 }
 
 /* The additional glossy fill shares the masking coefficient, numerator
  * and view term. Pair its half-angle dot with the roughness square. */
 static uint64_t *short_gloss_key(uint64_t *q, const ShortRegs *r) {
-    const uint64_t relaxed = ~(UINT64_C(1)<<55);
+    GlossRegs g = gloss_registers(r->power);
+    unsigned lane = g.lane, work = 120+2*lane, base = 3-lane;
+    int spill = r->power >= 7;
+    const uint64_t relaxed = spill ? ~UINT64_C(0) : ~(UINT64_C(1)<<55);
     for (unsigned j = 0; j < 2; ++j) {
         uint64_t mask = j ? ~UINT64_C(0) : relaxed;
-        *q++ = dot_xyz(LIGHT_I1,(Reg){SA,54+3*j},0)&mask;
-        *q++ = clamp_x(j ? r->incidence : 4,61)&mask;
+        *q++ = dot_xyz(work,(Reg){SA,54+3*j},0)&mask;
+        *q++ = clamp_x(j ? r->incidence : r->key,work/2)&mask;
     }
-    *q++ = UINT64_C(0x008008a0ff54330c);
-    *q++ = UINT64_C(0x18b1898020101043) | (r->f0/2<<22);
-    *q++ = UINT64_C(0x18b1888020081043) | ((r->f0/2+1)<<22);
-    *q++ = f32_mul(LIGHT_I1,0,r->rough)&relaxed;
-    *q++ = UINT64_C(0x18618880d001804b) | (r->scale/2<<22);
-    if (r->view_first) *q++ = UINT64_C(0x08a418a430c4104f);
-    *q++ = UINT64_C(0x080018803f40100f) | (r->rough/2<<6);
-    *q++ = UINT64_C(0x20051812d008449f);
-    *q++ = UINT64_C(0x08001880b000000e) | (r->k/2<<22);
-    if (!r->view_first) *q++ = UINT64_C(0x08a418a430c4104f);
+    *q++ = UINT64_C(0x008008a0f014330c) | f32_dst(work);
+    uint64_t blend = ((uint64_t)base<<28) | (lane<<12);
+    *q++ = UINT64_C(0x18b1898000100043) | blend | (r->f0/2<<22);
+    *q++ = UINT64_C(0x18b1888000080043) | blend | ((r->f0/2+1)<<22);
+    *q++ = f32_mul(work,0,r->rough)&relaxed;
+    *q++ = (UINT64_C(0x18e18880c001804b) | (lane<<28) | (r->scale/2<<22))&relaxed;
+    uint64_t view = UINT64_C(0x08a418a43004100f) | (r->view/2<<22) | (r->nv/2<<6);
+    if (r->view_first) *q++ = view;
+    *q++ = (UINT64_C(0x088018803000100f) | f32_dst(work) | (r->rough/2<<6))&relaxed;
+    unsigned angle = spill ? 0 : lane;
+    *q++ = (UINT64_C(0x20851812c008009f) | (angle<<28) | (lane*0x4400u))&relaxed;
+    *q++ = (UINT64_C(0x08801880b000000e) | (r->k/2<<22))&relaxed;
+    if (r->power == 4 || r->power == 5) *q++ = view;
     *q++ = f32_mad(0,0,r->rough,(Reg){SA,21})&relaxed;
-    *q++ = clamp_x(LIGHT_I1,61);
-    *q++ = f32_scale(LIGHT_I1,1,LIGHT_I1);
-    *q++ = f32_mad(14,LIGHT_I1,0,(Reg){SA,31});
-    *q++ = UINT64_C(0x000028a4f190038f);
-    *q++ = f32_mad(2,12,2,(Reg){TEMP,r->k})&relaxed;
-    q = short_complement(q,8,r->f0);
-    *q++ = dot_xyz(LIGHT_I1,(Reg){SA,r->view_first ? 47u : 44u},0)&relaxed;
-    *q++ = clamp_x(LIGHT_I1,61)&relaxed;
-    *q++ = f32_scale(LIGHT_I1,1,LIGHT_I1)&relaxed;
-    *q++ = f32_mad(LIGHT_I1,LIGHT_I1,0,(Reg){SA,31})&relaxed;
-    *q++ = (f32_scale(0,1,LIGHT_I1)&relaxed) | (UINT64_C(2)<<32);
-    *q++ = f32_mad(LIGHT_I1,12,4,(Reg){TEMP,r->k})&relaxed;
-    *q++ = (f32_scale(LIGHT_I1,1,0)&relaxed) | (UINT64_C(2)<<30);
-    *q++ = f32_mad(LIGHT_I1,LIGHT_I1,2,(Reg){SA,28})&relaxed;
-    *q++ = UINT64_C(0x20057010d00504a2);
-    *q++ = UINT64_C(0x2040200a10150480) | r->scale;
-    *q++ = f32_scale(r->specular,1,4);
+    unsigned h = 120+2*angle;
+    *q++ = clamp_x(h,h/2);
+    *q++ = f32_scale(h,angle,h);
+    *q++ = f32_mad(g.denominator,h,0,(Reg){SA,31});
+    *q++ = (UINT64_C(0x008028a4f010038f) | (g.visibility/2<<22))&relaxed;
+    *q++ = f32_mad(g.view_mask,g.visibility,r->nv,(Reg){TEMP,r->k})&relaxed;
+    if (r->power == 3) *q++ = view;
+    q = short_complement(q,g.complement,r->f0);
+    if (spill) *q++ = pack_xyz((Reg){TEMP,12},0);
+    *q++ = dot_xyz(work,(Reg){SA,r->view_first ? 47u : 44u},0)&relaxed;
+    *q++ = clamp_x(work,work/2)&relaxed;
+    *q++ = f32_scale(work,lane,work)&relaxed;
+    *q++ = f32_mad(work,work,0,(Reg){SA,31})&relaxed;
+    *q++ = (f32_scale(0,lane,work)&relaxed) | (UINT64_C(2)<<32);
+    *q++ = f32_mad(work,g.visibility,r->key,(Reg){TEMP,r->k})&relaxed;
+    *q++ = (f32_scale(work,lane,0)&relaxed) | (UINT64_C(2)<<30);
+    *q++ = f32_mad(work,work,g.view_mask,(Reg){SA,28})&relaxed;
+    *q++ = (UINT64_C(0x20857010c00500a2) | ((uint64_t)spill<<33) |
+            (lane<<28) | (lane<<10))&relaxed;
+    if (spill) {
+        *q++ = f32_scale(120,lane,r->scale);
+        *q++ = f32_scale(r->specular,0,r->key);
+    } else {
+        *q++ = UINT64_C(0x2040200a00150080) | (lane<<28) | (lane<<10) | r->scale;
+        *q++ = f32_scale(r->specular,lane,r->key);
+    }
+    return q;
+}
+
+/* The early key blend leaves i1 holding the reflected key color and
+ * i0 holding F0. Store both before evaluating the quadratic term. */
+static uint64_t *short_quadratic(uint64_t *q, const ShortRegs *r) {
+    *q++ = UINT64_C(0x38800d2003000f00) | (r->f0/2<<18);
+    *q++ = UINT64_C(0x38800d1001000f00) | ((r->f0/2+1)<<18);
+    *q++ = pack_xyz((Reg){SA,54},0);
+    *q++ = UINT64_C(0x18e189801011813c) | (r->key_rgb/2<<22);
+    *q++ = UINT64_C(0x08802880000d0f3d) | ((r->key_rgb/2+1)<<22);
+    *q++ = UINT64_C(0x088418a03f6490cf);
+    *q++ = UINT64_C(0x18e18b801f418100) | r->base_xy/2;
+    *q++ = f32_mad(120,120,r->key,(Reg){SA,19}) | UINT64_C(0x0020030000000000);
+    *q++ = UINT64_C(0x18e189800011813d) | (r->diffuse/2<<22);
+    *q++ = UINT64_C(0x08802880000d0f7c) | ((r->diffuse/2+1)<<22);
+    *q++ = UINT64_C(0x08a418a43f04100f) | (r->nv/2<<6);
+    *q++ = f32_scale(120,0,120);
+    *q++ = UINT64_C(0x008091800003cf80) | (r->environment/2<<22) | r->f0/2;
+    *q++ = UINT64_C(0x008000800023cf80) | ((r->environment/2+1)<<22) | (r->f0/2+1);
     return q;
 }
 
 static uint64_t *short_accumulate(uint64_t *q, const ShortRegs *r, unsigned lights) {
-    unsigned lane = lights == 1 ? 2 : 0, dst = 120+2*lane;
+    if (lights == 1 && r->power == 2) return short_quadratic(q,r);
+    unsigned lane = lights == 1 ? (r->power == 8 ? 1 : 2) : 0, dst = 120+2*lane;
     if (lights > 1) {
-        *q++ = clamp_x(120,0);
-        *q++ = UINT64_C(0x08c00b84cf688640) | (lights == 2 ? 4u : 2u);
-        *q++ = light_color(0,lights == 2 ? 57 : 66)&~UINT64_C(0x20400000);
+        unsigned weight = lights == 3 ? gloss_registers(r->power).lane : 1;
+        int pa_dot = lights == 3 && r->power >= 7;
+        *q++ = clamp_x(120,0) | (pa_dot ? UINT64_C(0x420000000) : 0);
+        *q++ = UINT64_C(0x08c00b84cf288640) | (weight<<22) | r->key/2;
+        *q++ = (light_color(0,lights == 2 ? 57 : 66)&~UINT64_C(0x20403000)) | (weight<<12);
         if (lights == 3) {
-            *q++ = broadcast(1,TEMP,r->incidence,1);
-            *q++ = UINT64_C(0x18b18b80df01011e);
+            *q++ = broadcast(weight,TEMP,r->incidence,1);
+            *q++ = UINT64_C(0x18b18b80cf01011e) | (weight<<28);
         }
-        *q++ = UINT64_C(0x088418a03f6490cf);
-        *q++ = UINT64_C(0x20814100cfad9389);
-        if (lights == 3 && r->power == 4)
+        int base_in_temp = lights == 2 && r->base_xy;
+        if (base_in_temp) *q++ = UINT64_C(0x18a18b84cf1d0049);
+        *q++ = UINT64_C(0x088418a03f2490cf) | (weight<<22);
+        *q++ = base_in_temp ? UINT64_C(0x18e18b801f418100) | r->base_xy/2 :
+               weight == 1 ? UINT64_C(0x20814100cfad9389) : UINT64_C(0x20814100cfad6389);
+        if ((lights == 3 && r->power <= 4) || (lights == 2 && r->power == 3))
             *q++ = UINT64_C(0x2084351020160780) | (r->diffuse<<20) | r->f0/2;
-        else *q++ = UINT64_C(0x18e181800011813d) | (r->diffuse/2<<22);
+        else *q++ = (base_in_temp ? UINT64_C(0x18e189800011813d) : UINT64_C(0x18e181800011813d)) | (r->diffuse/2<<22);
         *q++ = UINT64_C(0x08802880000d0f7c) | ((r->diffuse/2+1)<<22);
     }
-    *q++ = f32_mul(dst,r->view,r->view);
+    if (r->power == 2) {
+        *q++ = UINT64_C(0x08a418a43f04100f) | (r->nv/2<<6);
+        if (lights == 3) {
+            /* Pair the square with the fill color product. */
+            *q++ = UINT64_C(0x20843c10c008209e) | (r->fill_rgb<<20);
+        } else *q++ = UINT64_C(0x20c420000fb60080) | r->f0/2;
+    } else *q++ = f32_mul(dst,r->view,r->view);
     for (unsigned j = 2; j < r->power; ++j) *q++ = f32_scale(dst,lane,r->view);
     unsigned env = r->environment/2;
     if (lights == 1) {
-        *q++ = UINT64_C(0x18b189800011103e) | (env<<22);
-        *q++ = UINT64_C(0x18b188800008903e) | ((env+1)<<22);
-        *q++ = UINT64_C(0x088418a03fa490cf);
-        *q++ = UINT64_C(0x18e1898020018100) | r->base_xy/2;
-        *q++ = UINT64_C(0x18e1888220018500) | r->base_z/2;
-        *q++ = pack_xyz((Reg){SA,54},2);
-        *q++ = f32_mad(LIGHT_I2,LIGHT_I2,r->key,(Reg){SA,17}) | UINT64_C(0x0020030000000000);
-        *q++ = UINT64_C(0x18e1898022918100);
-        *q++ = UINT64_C(0x18e18880a2c98500);
-        *q++ = r->view_first ? UINT64_C(0x20800110c1944799) : UINT64_C(0x20810110c1944797); /* key Fresnel || save F0 */
-        *q++ = UINT64_C(0x38800d1001340f40);
-        *q++ = UINT64_C(0x18e18180c211811b);
-        *q++ = UINT64_C(0x18e18080c249851c);
+        /* The longest chain switches F0 from i1 to i0. Keep the
+         * complement and power in the two remaining internal lanes. */
+        unsigned f0 = lane-1, inverse = lane == 1 ? 2 : 0;
+        uint64_t inputs = (inverse<<28) | (f0<<12) | (60+lane);
+        *q++ = UINT64_C(0x18b1898000110000) | inputs | (env<<22);
+        *q++ = UINT64_C(0x18b1888000088000) | inputs | ((env+1)<<22);
+        *q++ = UINT64_C(0x088418a03f2490cf) | (lane<<22);
+        *q++ = UINT64_C(0x18e1898000018100) | (lane<<28) | r->base_xy/2;
+        *q++ = UINT64_C(0x18e1888200018500) | (lane<<28) | r->base_z/2;
+        *q++ = pack_xyz((Reg){SA,54},lane);
+        *q++ = f32_mad(dst,dst,r->key,(Reg){SA,17}) | UINT64_C(0x0020030000000000);
+        *q++ = UINT64_C(0x18e1898000118100) | (lane<<28) | (r->diffuse/2<<22);
+        *q++ = UINT64_C(0x18e1888080098500) | (lane<<28) | ((r->diffuse/2+1)<<22);
+        unsigned key_lane = lane == 1;
+        /* Key Fresnel || save F0.xy */
+        *q++ = (r->view_first ? UINT64_C(0x20800110c0140399) : UINT64_C(0x20810110c0140397)) |
+               (key_lane<<28) | (r->f0<<20) | (f0*0x4400u) | (inverse<<12);
+        *q++ = UINT64_C(0x38800d1001000f00) | ((r->f0/2+1)<<18) | (f0<<6);
+        *q++ = UINT64_C(0x18e18180c011811b) | (key_lane<<28) | (r->key_rgb/2<<22);
+        *q++ = UINT64_C(0x18e18080c009851c) | (key_lane<<28) | ((r->key_rgb/2+1)<<22);
         return q;
     }
     if (lights == 2) {
-        *q++ = pack_xyz((Reg){TEMP,16},1);
-        *q++ = pack_xyz((Reg){TEMP,r->f0},2);
-        *q++ = UINT64_C(0x18b189801011203c) | (env<<22);
-        *q++ = UINT64_C(0x18b188801008a03c) | ((env+1)<<22);
-        *q++ = UINT64_C(0x18b18b80df112000) | (r->view_first ? 25u : 87u);
+        if (r->base_xy) {
+            if (r->power != 2) *q++ = pack_xyz((Reg){TEMP,r->f0},1);
+            *q++ = UINT64_C(0x18b189802011103c) | (env<<22);
+            *q++ = UINT64_C(0x18b188802008903c) | ((env+1)<<22);
+            *q++ = UINT64_C(0x18b18b80ef111000) | (r->view_first ? 25u : 87u);
+        } else {
+            *q++ = pack_xyz((Reg){TEMP,r->power == 3 ? 8u : 16u},1);
+            if (r->power != 3) *q++ = pack_xyz((Reg){TEMP,r->f0},2);
+            *q++ = UINT64_C(0x18b189801011203c) | (env<<22);
+            *q++ = UINT64_C(0x18b188801008a03c) | ((env+1)<<22);
+            *q++ = UINT64_C(0x18b18b80df112000) | (r->view_first ? 25u : 87u);
+        }
     } else {
-        if (r->power != 4) *q++ = pack_xyz((Reg){TEMP,r->f0},2);
-        *q++ = UINT64_C(0x18b1898000012104) | (env<<22);
-        *q++ = UINT64_C(0x18b188800000a005) | ((env+1)<<22);
-        *q++ = UINT64_C(0x18e18980e011811e) | (r->fill_rgb/2<<22);
+        GlossRegs g = gloss_registers(r->power);
+        if (r->power > 4) *q++ = pack_xyz((Reg){TEMP,r->f0},2);
+        *q++ = UINT64_C(0x18b1898000012100) | (env<<22) | g.complement/2;
+        *q++ = UINT64_C(0x18b188800000a000) | ((env+1)<<22) | (g.complement/2+1);
+        if (r->power != 2) *q++ = UINT64_C(0x18e18980e011811e) | (r->fill_rgb/2<<22);
         *q++ = UINT64_C(0x18e18880e009851f) | ((r->fill_rgb/2+1)<<22);
-        *q++ = f32_mul(120,2,14);
-        *q++ = f32_scale(LIGHT_I1,0,14);
-        *q++ = f32_mad(120,12,r->incidence,(Reg){TEMP,r->k});
+        *q++ = f32_mul(120,g.view_mask,g.denominator);
+        *q++ = f32_scale(LIGHT_I1,0,g.denominator);
+        *q++ = f32_mad(120,g.visibility,r->incidence,(Reg){TEMP,r->k});
         *q++ = f32_mad(120,LIGHT_I1,120,(Reg){SA,28});
-        *q++ = UINT64_C(0x208470001f950084);
+        *q++ = UINT64_C(0x208470001f950080) | g.complement/2;
         *q++ = f32_scale(LIGHT_I1,1,r->incidence);
         *q++ = f32_scale(2,1,r->scale);
         *q++ = UINT64_C(0x18b18b80cf112000) | (r->view_first ? 25u : 87u);
@@ -735,17 +929,36 @@ static uint64_t *short_accumulate(uint64_t *q, const ShortRegs *r, unsigned ligh
     return q;
 }
 
-static int schedule_short_lights(Image *im, const ScalarOp *tail, unsigned lights, unsigned power) {
+/* The key, base and view can share scratch pairs only after their
+ * last uses. Group plans by the lifetime of the power chain. */
+static ShortRegs short_registers(unsigned lights, unsigned power) {
     static const ShortRegs plans[] = {
-        /* UV rough enc F0 view env diff key temps */
+        /* UV rough enc F0 view env diff keyRGB temps power NV cube key
+         * baseXY baseZ viewFirst incidence scale k specular fillRGB */
         {38,36,28,24,8,32,20,16,40,0,12,14,18,10,16,0,0,0,0,0,0},
         {32,34,28,36,10,20,24,16,39,0,12,14,8,0,0,0,0,0,0,0,0},
         {46,26,16,34,6,28,40,4,48,0,2,0,4,0,0,0,38,32,20,44,22}
     };
-    if (power > 7 || power < (lights == 1 ? 3u : 4u)) return 0;
+
     ShortRegs plan = plans[lights-1];
     plan.power = power;
-    if (lights == 3 && power == 4) {
+    if (lights == 1 && power == 2) {
+        plan = (ShortRegs){36,38,32,28,0,16,20,24,39,2,16,12,14,8,10,0,0,0,0,0,0};
+    } else if (lights == 2 && power == 2) {
+        plan = (ShortRegs){28,38,30,34,0,20,24,16,39,2,10,12,8,14,16,0,0,0,0,0,0};
+    } else if (lights == 2 && power == 3) {
+        plan = (ShortRegs){28,30,24,32,18,16,20,4,35,3,4,16,6,0,0,0,0,0,0,0,0};
+    } else if (lights == 2 && power == 8) {
+        plan = (ShortRegs){34,32,28,36,10,20,24,16,39,8,18,12,8,14,16,1,0,0,0,0,0};
+    } else if (lights == 3 && power == 2) {
+        plan = (ShortRegs){46,34,16,42,0,30,36,4,48,2,14,0,2,0,0,0,24,22,20,40,26};
+    } else if (lights == 3 && power == 3) {
+        plan = (ShortRegs){46,28,16,40,2,30,36,4,48,3,2,0,4,0,0,0,34,22,20,44,24};
+    } else if (lights == 3 && power == 7) {
+        plan = (ShortRegs){44,28,16,34,6,30,46,4,51,7,2,0,4,0,0,1,42,40,38,50,24};
+    } else if (lights == 3 && power == 8) {
+        plan = (ShortRegs){44,28,16,34,6,24,46,4,51,8,2,0,4,0,0,1,42,40,38,50,20};
+    } else if (lights == 3 && power == 4) {
         plan.incidence = 34;
         plan.f0 = 36;
     } else if (lights == 3 && power == 6) {
@@ -763,8 +976,13 @@ static int schedule_short_lights(Image *im, const ScalarOp *tail, unsigned light
         plan.base_xy = 8;
         plan.base_z = 10;
     }
+    return plan;
+}
+
+static int schedule_short_lights(Image *im, const ScalarOp *tail, unsigned lights, unsigned power) {
+    const ShortRegs plan = short_registers(lights,power);
     const ShortRegs *r = &plan;
-    unsigned full = short_setup(im,tail,lights,r->view_first);
+    unsigned full = short_setup(im,tail,lights,power);
     if (!full) return 0;
     uint64_t *q = im->code+1;
     *q++ = UINT64_C(0x48a9c691d0038880);

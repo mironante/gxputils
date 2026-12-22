@@ -407,15 +407,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (len(code), len(setup)) == counts
         # Compare every supported alternate power to the SDK, omitting
         # the source-dependent identifiers. Cg and GLSL must also agree.
-        low, high, expected = (
-            (3, 7, "ba918599404990da2167942d3bbf207e9820de96f34ee787840e9382e10a1521"),
-            (4, 7, "a58fd3c765b7f0e994201e081e353d20c78cba2636ce765faf3d9e4e46310448"),
-            (4, 6, "ffa4d0c12e53f5bb05b97d0f07326516b0cc7cdd65267a3aa5b211534a12fed2"),
-            (2, 8, "89ed9735b1ae9842f7f55f96f122ddd86fdf8db791de4d3d054fc4c48f7a8880"),
-            (2, 8, "9b03dc416cb29b56ec2e59ef856f389c32bbc4174b624f01adfcf9143754f68d"),
+        expected = (
+            "ef421d470947d4559c083e26072a582bc253d8b7116743e63ea21f71fdf30c1f",
+            "85fd8057f1295154cbee88d2b8b305f9feb3084115a7cd9f65f5375471c080db",
+            "19cdd5a7d6e869f7cf0e4a4eb2a241d14faf5ed29e77ddd87e47735d96d33b24",
+            "89ed9735b1ae9842f7f55f96f122ddd86fdf8db791de4d3d054fc4c48f7a8880",
+            "9b03dc416cb29b56ec2e59ef856f389c32bbc4174b624f01adfcf9143754f68d",
         )[lights-1]
         digest = hashlib.sha256()
-        for exponent in range(low, high+1):
+        for exponent in range(2, 9):
             if exponent == 5:
                 continue
             stem = f"power{lights}_{exponent}"
@@ -439,8 +439,31 @@ with tempfile.TemporaryDirectory() as tmp:
             assert struct.unpack_from("<HHH", blob, 0x30) == (2, *registers[lights-1])
             if lights < 4:
                 assert setup[-3] == 0xf920000000000000 and setup[-1] >> 48 == 0x4084
-                changed, _ = variant_pair(f"short_cubic{lights}", lambda text: shorten(text).replace(
-                    "x*x*x*x*x", "x*x*x"))
+                # Verify combined literal and binding changes on the
+                # shorter schedules even on hosts without psp2cgc.
+                powers, reference = (
+                    ((2, 8),
+                     "199def1f3fe5844ba0fcd28c19f2e38a5ca9baf6abc19a1184220848d0b91429"),
+                    ((2, 3, 8),
+                     "83bed28b266943590da726fabc699eac2c0db15116b71ba50e2662d0c8b30efa"),
+                    ((2, 3, 7, 8),
+                     "4fb57760069f517f884826951da9a3ba50897af5ea77cf734b314580614542fb"),
+                )[lights-1]
+                mixed_digest = hashlib.sha256()
+                for power in powers:
+                    def mixed_material(text):
+                        return (shorten(text).replace("x*x*x*x*x", "*".join(["x"] * power))
+                                .replace("0.045", "0.065").replace("0.31831", "0.29")
+                                .replace("6.0", "5.2").replace("0.39", "0.38")
+                                .replace("tint[6]", "ambient_row").replace("tint[7]", "tint[6]")
+                                .replace("ambient_row", "tint[7]"))
+                    stem = f"mixed{lights}_{power}"
+                    variant_pair(stem, mixed_material)
+                    mixed_digest.update(named_payload(stem))
+                assert mixed_digest.hexdigest() == reference, lights
+                # A different multiplier must keep its own data dependency.
+                changed, _ = variant_pair(f"short_mixed{lights}", lambda text: shorten(text).replace(
+                    "x*x*x*x*x", "x*x*rough*x*x"))
                 assert changed != code
                 # The early returns depend on alpha. A different predicate
                 # must keep the new comparison even with identical lighting.

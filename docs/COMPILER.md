@@ -65,7 +65,7 @@ With SDK 3.5.0 and both executables on PATH, run the [comparison tool](../tools/
 python tools/compare_prism.py gxputils psp2cgc
 ```
 
-The tool generates variants in a temporary directory. It validates both GXP files, compares the raw streams and checks complete file equality with named Cg input. It fails if any of the 182 cases loses full-file parity. This includes 94 color expressions independent of Prism, 87 GGX variants and glass. An exclamation mark means the stream differs even when the lengths agree.
+The tool generates variants in a temporary directory. It validates both GXP files, compares the raw streams and checks complete file equality with named Cg input. It fails if any of the 200 cases loses full-file parity. This includes 94 color expressions independent of Prism, 105 GGX variants and glass. An exclamation mark means the stream differs even when the lengths agree.
 
 | Lights | Primary generated / SDK | Secondary generated / SDK | Exact streams |
 | ---: | ---: | ---: | --- |
@@ -78,14 +78,15 @@ The tool generates variants in a temporary directory. It validates both GXP file
 
 Removing trailing lights preserves the uniform interface. All six light counts match the complete named SDK file at the default fifth power. Each also matches after changing the material weights, changing the environment scale and tone bias, or swapping the key and ambient colors. Four through six lights also match after swapping the two fill half-vectors. The combined variants change all four material and environment constants and exchange the ambient and key bindings together.
 
-| Lights | Exact environment Fresnel powers, original and combined changes |
-| --- | --- |
-| 1 | 3 through 7 |
-| 2 | 4 through 7 |
-| 3 | 4 through 6 |
-| 4, 5, 6 | 2 through 8 |
+The default run checks all 42 combinations of one through six lights and environment Fresnel powers two through eight, with original and combined changes for each. The older `--all-powers` flag still works. The table below gives primary instruction counts for the shorter layouts. Their secondary counts remain 32, 34 and 37 respectively.
 
-Run `python tools/compare_prism.py gxputils psp2cgc --all-powers` to include the other nine light and power pairs with both sets of material inputs. This mode returns a failure status for any mismatch. The narrower regression set above covers every pair currently known to match.
+| Lights | Power 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 118 | 120 | 121 | 122 | 123 | 124 | 124 |
+| 2 | 119 | 122 | 123 | 124 | 125 | 126 | 125 |
+| 3 | 135 | 137 | 138 | 140 | 141 | 143 | 144 |
+
+For one and two lights, the quadratic schedule delays the view complement until after diffuse accumulation. The eighth-power schedule issues the view dot alongside a copy of the normal. For three lights, the two longest chains store the normal in r12 through r14 before the paint sample. This frees i0 for the fill half-angle dot. The scheduler then restores the normal for the key dot.
 
 For powers six and seven, one and two lights load the view row ahead of the half vector. This lets the view dot and clamp precede the roughness calculation. With three lights, the fourth power pairs the diffuse product and reflectance move, saving another instruction. The quadratic four- and five-light variants issue the Fresnel square alongside a vector move and retain both visibility products until after sampling.
 
@@ -95,7 +96,9 @@ With five lights, the first load batch after the prefix holds both glossy direct
 
 For six lights, environment Fresnel powers two through eight all match the complete SDK files. The [lighting pass](../src/compiler/lighting.h) uses register layouts for the recognized dependency patterns. The quadratic path delays the view complement to pair its square with a vector move and projects both texture taps through PA0. Higher powers preserve the multiply chain. A product with a different factor keeps the fallback path. These results do not imply parity for arbitrary combinations of lights and material expressions.
 
-The five-light Cg and cubic GLSL variants matched all 15 SDK reference RGB views in Vita3K OpenGL. The previous five-light schedule had a one-level green difference at a single pixel in six views.
+The Windows and WSL Linux builds each matched 200 of 200 SDK files. The Linux comparison used the same base filenames and source bytes as the Windows SDK run. SDK-free tests compare the payload after the two identifiers and require the embedded Cg and GLSL compilers to agree.
+
+In Vita3K OpenGL, the combined changes matched SDK reference RGB in all 15 views for both runtime Cg and GLSL on the nine newly covered layouts. These were powers 2 and 8 with one light, 2, 3 and 8 with two lights, and 2, 3, 7 and 8 with three lights. That gives 270 matching comparisons at 960 x 544. Physical Vita rendering of these variants remains unverified.
 
 ### Six-light schedule
 
