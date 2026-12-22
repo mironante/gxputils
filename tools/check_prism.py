@@ -14,6 +14,17 @@ def main():
     if len(stable) != 4 or any("frames=16 max_changed_rgb_pixels=0 " not in line for line in stable):
         raise ValueError(f"Missing or unstable repeated frames: {stable}")
     print("16 identical frozen frames per compiler path")
+    timings = [line for line in run.splitlines() if line.startswith("timing frames=")]
+    if len(timings) != 4:
+        raise ValueError(f"Expected four render timing reports, got {len(timings)}")
+    for line in timings:
+        values = dict(item.split("=") for item in line.split()[1:])
+        first, second, mean, peak = (int(values[key]) for key in
+                                      ("first_us", "composite_us", "mean_us", "peak_us"))
+        if (values["frames"] != "32" or values["glass"] != "1" or min(first, second) <= 0
+                or mean - first - second not in (0, 1) or peak < mean):
+            raise ValueError(f"Invalid render timings: {line}")
+    print("32 timed two-pass frames per compiler path")
     views = ("start", "height", "normal", "metallic", "roughness", "specular",
              "smooth", "rough", "steel", "end", "orbit", "reverse", "glass", "straight", "single")
 

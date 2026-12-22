@@ -36,6 +36,13 @@ typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
  * Optional error_offset receives a byte position for unsupported source. */
 GxpResult gxp_compile_cg(GxpStage stage, const char *source, size_t length,
                          void *output, size_t capacity, size_t *size, size_t *error_offset);
+/* As gxp_compile_cg, with GXP 1.5 SDK 3.5 -O3 header metadata.
+ * source_name is the exact nonempty, NUL-terminated input argument,
+ * borrowed for this call. No path lookup or normalization is performed.
+ * Use the original source bytes, including line endings. */
+GxpResult gxp_compile_cg_named(GxpStage stage, const char *source, size_t length,
+                               const char *source_name, void *output, size_t capacity,
+                               size_t *size, size_t *error_offset);
 /* GLSL 450 subset described in docs/COMPILER.md, with the same buffer contract as gxp_compile_cg. */
 GxpResult gxp_compile_glsl(GxpStage stage, const char *source, size_t length,
                            void *output, size_t capacity, size_t *size, size_t *error_offset);

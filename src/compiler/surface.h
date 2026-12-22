@@ -1,6 +1,6 @@
 /* Late scheduling for a split projection with a resident normal.
  * Included by vector.h after branch layout. The block has no internal
- * targets and its size must remain unchanged. */
+ * targets. Only the final pass may shrink it after checking the skip edge. */
 
 /* Rename whole register pairs only within their live regions. The two
  * pairs of the reflectance vector move together so XYZ swizzles remain
@@ -53,7 +53,7 @@ static void order_lighting(Image *im, uint64_t *w, unsigned end, unsigned select
         w[24] != UINT64_C(0x08a44984c0040404) || w[25] != UINT64_C(0x08800880c0400445) ||
         w[30] != UINT64_C(0x0884188001e48410) || w[31] != UINT64_C(0x08840920c42493fd) ||
         w[34] != UINT64_C(0x20c02c00d4a9a499) || w[35] != UINT64_C(0x18e18880d481804e) ||
-        w[end-2] != UINT64_C(0x18618980c009813b) ||
+        (w[end-2] != UINT64_C(0x18618980c009813b) && w[end-2] != UINT64_C(0x18618980c0098138)) ||
         w[end+5] != UINT64_C(0x088018a031c0150f)) return;
     for (unsigned i = 36; i+2 < end; ++i) {
         uint64_t v = w[i];

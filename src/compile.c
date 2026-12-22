@@ -177,7 +177,7 @@ typedef struct {
     uint32_t head_literal;
     unsigned project_slots, exact_temps;
     uint64_t projection_pack;
-    unsigned load_count, loaded_words, load_prefix, overlap_masks, staged_xy;
+    unsigned load_count, loaded_words, load_prefix, direction_row, overlap_masks, staged_xy, end_on_projection;
     struct { unsigned offset, width, dst; } loads[30];
     Parameter params[18];
     uint32_t literals[120];
@@ -1337,7 +1337,35 @@ static void optimized(const Shader *s, Image *im) {
                    : v15 ? 0x190000 : 0x90000;
 }
 
-static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size) {
+/* GXP identifiers use Fletcher-32 on little-endian words. Each input
+ * ends on a word boundary, including an odd-length source or name. */
+static uint32_t gxp_fletcher(uint32_t state, const void *data, size_t bytes) {
+    const uint8_t *p = data;
+    uint32_t a = state & 65535u, b = state >> 16;
+    while (bytes) {
+        unsigned word = *p++;
+        if (--bytes) {
+            word |= (unsigned)*p++ << 8;
+            --bytes;
+        }
+        a += word;
+        a = (a & 65535u) + (a >> 16);
+        b += a;
+        b = (b & 65535u) + (b >> 16);
+    }
+    return a | (b << 16);
+}
+
+static uint32_t cg_source_id(const char *source, size_t length, const char *name) {
+    /* Six default option words and optimization level 3. */
+    static const uint8_t options[28] = { [4] = 1, [24] = 3 };
+    uint32_t id = gxp_fletcher(0xdeadbabeu,source,length);
+    id = gxp_fletcher(id,name,strlen(name));
+    id = gxp_fletcher(id,options,sizeof options);
+    return gxp_fletcher(id,"main",4);
+}
+
+static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size, int sdk_header) {
     const uint64_t *code = im->code;
     const Parameter *params = im->params;
     unsigned count = im->count, num = im->num, uniforms = im->uniforms;
@@ -1348,9 +1376,13 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
     unsigned base = im->uniform_base, loads = im->load_count;
-    unsigned prefix = im->projection_pack && !im->staged_xy ? 4 : im->load_prefix;
+    int early_selector = im->projection_pack && !im->staged_xy && loads > 4+2*LOAD_BATCH;
+    unsigned prefix = early_selector ? 4 : im->load_prefix;
     unsigned batches = (loads-prefix+LOAD_BATCH-1)/LOAD_BATCH;
-    unsigned secondary = primary-4, secondary_count = loads ? loads+batches+(prefix != 0)+im->predicate_count+1+(im->staged_xy != 0) : 0;
+    unsigned secondary = primary-4, secondary_count = loads ? loads+batches+(prefix != 0)+im->predicate_count+1+(im->staged_xy != 0) :
+                               im->predicate_count ? im->predicate_count+1 : 0;
+    /* Short lighting programs drain their return load and end on VPCK. */
+    if (im->end_on_projection) secondary_count = loads+3+im->predicate_count;
     primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
     unsigned literal_count = im->literal_count+im->literal_one;
@@ -1365,7 +1397,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     if (capacity < *size) return GXP_INSUFFICIENT_STORAGE;
     memset(p,0,*size);
     put(p,0,0x505847);
-    put(p,4,v15 ? 0x03000501 : 0x01650401);
+    put(p,4,sdk_header ? 0x03500501 : v15 ? 0x03000501 : 0x01650401);
     put(p,8,end);
     put(p,0x14,im->flags);
     if (uniforms) put(p,0x18,base ? 0x20000000 : 0x10000000);
@@ -1407,7 +1439,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
          * batch. Drain DRC0 before the final DRC1 load, whose NoSched
          * protects the first mask producer in place of a separate NOP. */
         unsigned slot = i;
-        if (im->projection_pack && !im->staged_xy) {
+        if (early_selector) {
             if (i == 2) slot = 1+LOAD_BATCH;
             else if (i == 3) slot = loads-1;
             else if (i == 3+LOAD_BATCH) slot = loads-3;
@@ -1430,7 +1462,8 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
      * while unrelated vectors are in flight. The split projection
      * schedule either drains DRC0 early or leaves its primary-only
      * loads to complete at the end of the secondary program. */
-    unsigned pending = im->projection_pack || batches < 2 ? 1 : 2;
+    unsigned pending = early_selector || im->staged_xy || batches < 2 ? 1 : 2;
+    if (im->end_on_projection) pending = 0;
     for (unsigned i = 0; i <= im->predicate_count; ++i) {
         if (i == (im->overlap_masks ? im->predicate_count : 0)) {
             for (unsigned j = batches >= pending ? batches-pending : 0; j < batches; ++j) {
@@ -1443,14 +1476,15 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         put(p,cursor+4,(uint32_t)(im->predicates[i]>>32));
         cursor += 8;
     }
-    if (loads) put(p,cursor+4,0xf8040140); /* NOP end */
+    if (secondary_count && !im->end_on_projection) put(p,cursor+4,0xf8040140); /* NOP end */
     put(p,0x4c,primary-4-0x4c);
     put(p,0x5c,base ? base : extra);
     put(p,0x64,uniforms);
-    put(p,0x6c,v15 ? 0x33a90 : 0x2df30);
+    put(p,0x6c,sdk_header ? 13276u << 4 : v15 ? 0x33a90 : 0x2df30);
     const unsigned empty[] = {0x68,0x74,0x84,0x8c,0x94};
     for (unsigned i = 0; i < sizeof empty / sizeof *empty; ++i)
         put(p,empty[i],containers-empty[i]);
+    if (sdk_header) put(p,0x68,samplers-0x68);
     put(p,0x7c,parameters-0x7c);
     if (extra) {
         unsigned row = containers + (uniforms && !base ? 8 : 0);
@@ -1523,7 +1557,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     return GXP_SUCCESS;
 }
 
-static GxpResult compile_source(int extended_only, int is_glsl, GxpStage stage, const char *source, size_t length,
+static GxpResult compile_source(int extended_only, int is_glsl, const char *name, GxpStage stage, const char *source, size_t length,
                          void *output, size_t capacity, size_t *size, size_t *error_offset) {
     if (size) *size = 0;
     if (error_offset) *error_offset = 0;
@@ -1559,20 +1593,39 @@ static GxpResult compile_source(int extended_only, int is_glsl, GxpStage stage, 
             im.code[im.count-1] = UINT64_C(0x40800d7e00198002);
     }
     if (extended_only && !im.extended && !im.dependent) return GXP_UNSUPPORTED_SOURCE;
-    return emit(&im,output,capacity,size);
+    if (name && !im.v15) return GXP_UNSUPPORTED_SOURCE;
+    GxpResult status = emit(&im,output,capacity,size,name != NULL);
+    if (status == GXP_SUCCESS && name) {
+        uint8_t *p = output;
+        /* Both identifier fields are zero during the binary checksum. */
+        put(p,0x0c,gxp_fletcher(0xffffffffu,p,*size));
+        put(p,0x10,cg_source_id(source,length,name));
+    }
+    return status;
 }
 
 GxpResult gxp_compile_extended_source(int glsl, GxpStage stage, const char *source, size_t length,
                                       void *output, size_t capacity, size_t *size) {
-    return compile_source(1,glsl,stage,source,length,output,capacity,size,NULL);
+    return compile_source(1,glsl,NULL,stage,source,length,output,capacity,size,NULL);
 }
 
 GxpResult gxp_compile_cg(GxpStage stage, const char *source, size_t length,
                          void *output, size_t capacity, size_t *size, size_t *error_offset) {
-    return compile_source(0,0,stage,source,length,output,capacity,size,error_offset);
+    return compile_source(0,0,NULL,stage,source,length,output,capacity,size,error_offset);
+}
+
+GxpResult gxp_compile_cg_named(GxpStage stage, const char *source, size_t length,
+                               const char *source_name, void *output, size_t capacity,
+                               size_t *size, size_t *error_offset) {
+    if (!source_name || !*source_name) {
+        if (size) *size = 0;
+        if (error_offset) *error_offset = 0;
+        return GXP_INVALID_ARGUMENT;
+    }
+    return compile_source(0,0,source_name,stage,source,length,output,capacity,size,error_offset);
 }
 
 GxpResult gxp_compile_glsl(GxpStage stage, const char *source, size_t length,
                            void *output, size_t capacity, size_t *size, size_t *error_offset) {
-    return compile_source(0,1,stage,source,length,output,capacity,size,error_offset);
+    return compile_source(0,1,NULL,stage,source,length,output,capacity,size,error_offset);
 }

@@ -46,12 +46,43 @@ The embedded compiler accepts scalar Cg `rsqrt` and GLSL `inversesqrt`. For supp
 To measure the Prism material shader, run these commands with a local SDK on PATH and unused output filenames.
 
 ```sh
-gxputils compile examples/vita/prism/prism_f.cg --stage fragment -o local.gxp
+gxputils compile examples/vita/prism/prism_f.cg --stage fragment -o local.gxp --sdk-header
 psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
-The 03.00 GGX shader has 162 primary and 44 secondary instructions in 2,172 bytes. It uses 49 temporary words and 120 secondary words. The secondary program issues 21 loads in batches of 2, 7, 7 and 5. Both short paths load the full four-component direction locally. The lighting path reads only XYZ. A separate use of W prevents this layout.
+### GGX variant comparisons
+
+With SDK 3.5.0 and both executables on PATH, run the [comparison tool](../tools/compare_prism.py) from the repository root.
+
+```sh
+python tools/compare_prism.py gxputils psp2cgc
+```
+
+The tool generates variants in a temporary directory. It validates both GXP files, compares the raw streams and checks complete file equality with named Cg input. It fails if any of the 34 cases loses full-file parity. An exclamation mark means the stream differs even when the lengths agree.
+
+| Lights | Primary generated / SDK | Secondary generated / SDK | Exact streams |
+| ---: | ---: | ---: | --- |
+| 1 | 122 / 122 | 32 / 32 | Both |
+| 2 | 124 / 124 | 34 / 34 | Both |
+| 3 | 140 / 140 | 37 / 37 | Both |
+| 4 | 151 / 151 | 41 / 41 | Both |
+| 5 | 158 / 158 | 42 / 42 | Both |
+| 6 | 162 / 162 | 44 / 44 | Both |
+
+Removing trailing lights preserves the uniform interface. All six light counts match the complete named SDK file at the default fifth power. Each also matches after changing the material weights, changing the environment scale and tone bias, or swapping the key and ambient colors. Four through six lights also match after swapping the two fill half-vectors. The remaining seven cases cover six alternate Fresnel powers and the glass fragment.
+
+The [short lighting pass](../src/compiler/short_lighting.h) checks the scalar data flow from the texture taps through both return paths and the five diagnostic selects. One and two lights spill the normal across the paint tap. Three lights pair the first glossy fill's half-angle dot with the masking square. For four lights, the base color stays in i1 through the diffuse calculation. Changing a predicate or replacing the Schlick product with a different expression prevents the specialized schedule.
+
+With five lights, the first load batch after the prefix holds both glossy directions. The scheduler tracks the direction used by the short returns separately from the displaced color. It keeps a clamped incidence in i1 for the next diffuse multiply-add, eliminates a move and shortens the branch over the lighting path by one instruction.
+
+For six lights, environment Fresnel powers two through eight all match the complete SDK files. The [lighting pass](../src/compiler/lighting.h) uses register layouts for the recognized dependency patterns. The quadratic path delays the view complement to pair its square with a vector move and projects both texture taps through PA0. Higher powers preserve the multiply chain. A product with a different factor keeps the fallback path. These results do not imply parity for arbitrary combinations of lights and material expressions.
+
+The five-light Cg and cubic GLSL variants matched all 15 SDK reference RGB views in Vita3K OpenGL. The previous five-light schedule had a one-level green difference at a single pixel in six views.
+
+### Six-light schedule
+
+The 03.20 GGX shader has 162 primary and 44 secondary instructions in 2,172 bytes. It uses 49 temporary words and 120 secondary words. The secondary program issues 21 loads in batches of 2, 7, 7 and 5. Both short paths load the full four-component direction locally. The lighting path reads only XYZ. A separate use of W prevents this layout.
 
 For a sequence of weighted uniform RGB additions, the scheduler checks whether it can delay the additions until the last weight is ready. The weights must survive in free registers, and no intervening instruction may observe an intermediate sum. The compiler renames clamped weights and their arithmetic uses, then packs the weights in i2 and keeps the accumulator in i1. Each VMAD4 uses the original light order. Normally the last term writes the consumer's XY pair and Z component directly. If the checks fail, the original arithmetic remains in place.
 
@@ -83,11 +114,21 @@ The [vector scheduler](../src/compiler/vector.h) packs adjacent XY lanes when ne
 
 For a terminal chain of uniform greater-than tests assigning RGB, the compiler can emit VTSTMSK in secondary code and consume the masks through VMOVC in the primary stream. The accumulator stays in i0. The mask and candidate can exchange i1 and i2 for replicated scalar candidates. This requires sufficient secondary space, independent RGB sources and no outside jump into the chain. Other cases keep the original branches.
 
-The [lighting pass](../src/compiler/lighting.h) recognizes a key highlight and two fill highlights with a shared distribution, masking term and base reflectance. It checks the scheduled operations and their register dependencies before reordering the block. PA0.x keeps the view factor while r20.x holds 1 − k. Both fill half-angle squares occupy r46.xy. The diffuse sum uses i1 and both Fresnel calculations reuse 1 − F0. After sampling the environment, the fill denominators run together in XY. Their reciprocals overlap a vector multiply and a scalar multiply. The final accumulation adds the environment, diffuse term and key highlight to the ambient and fill contributions in that order. These changes can affect rounding. A different Fresnel exponent or visibility input falls back to the earlier schedule.
+The [lighting pass](../src/compiler/lighting.h) recognizes a key highlight and two fill highlights with a shared distribution, masking term and base reflectance. It checks the scheduled operations and their register dependencies before reordering the block. PA0.x keeps the view factor while r20.x holds 1 − k. Both fill half-angle squares occupy r46.xy. The diffuse sum uses i1 and both Fresnel calculations reuse 1 − F0. After sampling the environment, the fill denominators run together in XY. Their reciprocals overlap a vector multiply and a scalar multiply. The final accumulation adds the environment, diffuse term and key highlight to the ambient and fill contributions in that order. These changes can affect rounding. An unsupported Fresnel expression or different visibility input falls back to the earlier schedule.
 
-For the public Prism GGX fragment in 03.00, all 162 primary instructions, 44 secondary instructions and 27 literal records match `psp2cgc -profile sce_fp_psp2 -O3` byte for byte. The two 2,172-byte GXP files differ in 12 header bytes. The [embedded tests](../tests/embedded.py) verify the streams and literal table using SDK-derived digests without requiring the SDK. They also check swapped half-vector inputs and changed material weights. The result is specific to the supported lighting pattern. Other light layouts can produce different streams.
+For a full-file comparison, use `gxp_compile_cg_named` or `--sdk-header` with exactly the same input path spelling and source bytes as the SDK. Repeat the example with `glass_f.cg` and fresh output names. Changing a path prefix, separator or line ending changes the source identifier. Ordinary compilation keeps the header independent of the source path. See the [identifier layout](GXP_FORMAT.md#named-gxp-15-output).
 
-The [Prism capture check](../tools/check_prism.py) includes frozen-frame comparisons. With glass held constant, all 15 views matched the SDK GGX renders in Vita3K OpenGL. Using both SDK fragments changed one blue channel by one level in the glass close-up. Hardware rendering and GPU time for this version remain unverified.
+With SDK 3.5.0 build 13276 and `-profile sce_fp_psp2 -O3`, both 03.10 Cg fragments matched the complete reference files on Windows and Linux. The [embedded tests](../tests/embedded.py) recreate the input names and line endings and check both files against digests without requiring the SDK.
+
+| Fragment | Primary | Secondary | Temporary words | GXP bytes |
+| --- | ---: | ---: | ---: | ---: |
+| GGX | 162 | 44 | 49 | 2,172 |
+| Glass before 03.10 | 101 | 0 | 26 | 1,244 |
+| Glass in 03.10 | 61 | 3 | 12 | 964 |
+
+The [refraction pass](../src/compiler/refraction.h) checks the two ray projections, clamps, texture reads, Fresnel blend and output packing before replacing the scalar schedule. Two uniform products move to the secondary program. The primary program uses five dual-issue pairs and waits once for both samples. The compiler counts repeated Fresnel factors, reuses the square from the dual-issue pair and routes the final product to the blend. A mixed factor falls back to scalar compilation. Prism 03.20 tests cover powers two through six and a separate blue transmission coefficient. Each variant matched the complete SDK file for named Cg input. The same Cg and GLSL variants produce identical path-independent output. Shared RGB coefficients that change literal packing can still trigger fallback. Other shader layouts may produce different binaries.
+
+The [Prism capture check](../tools/check_prism.py) includes frozen-frame comparisons. All 15 views matched the SDK pair pixel for pixel in Vita3K OpenGL, including the glass close-up. Hardware rendering and GPU time for this version remain unverified.
 
 The [indexed fragment pair](../tests/extended/) checks the high bit of a wrapping 32-bit product along with signed arithmetic, array stores, loop updates and dependent sampling. The [Prism example](../examples/vita/prism/) uses a 21-element float4 uniform array and dependent texture reads for GGX shading. The embedded compiler replicates zero and one across both XY swizzle selectors for scalar VMUL writes so a Y-only destination also reads the correct constant in Vita3K OpenGL.
 

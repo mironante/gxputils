@@ -2,6 +2,7 @@
 #include "compiler/translate.hpp"
 #include <openshacccg/compiler.h>
 #include <cstdio>
+#include <vector>
 #include <iostream>
 
 namespace {
@@ -33,7 +34,7 @@ bool write_new(const char* output, const void* bytes, size_t size) {
 }
 } // namespace
 
-bool compile_shader(std::string_view source, const char* input, GxpStage stage, const char* output) try {
+bool compile_shader(std::string_view source, const char* input, GxpStage stage, const char* output, bool sdk_header) try {
     std::string_view path = input;
     bool binary = path.ends_with(".spv");
     bool glsl = path.ends_with(".glsl") || path.ends_with(".vert") || path.ends_with(".frag");
@@ -44,6 +45,25 @@ bool compile_shader(std::string_view source, const char* input, GxpStage stage, 
     }
     if (!binary && (source.empty() || source.find('\0') != std::string_view::npos)) {
         std::cerr << "Expected nonempty shader text without embedded NUL bytes\n";
+        return false;
+    }
+    if (sdk_header) {
+        if (!path.ends_with(".cg")) {
+            std::cerr << "--sdk-header requires Cg input\n";
+            return false;
+        }
+        size_t size = 0;
+        auto compile = [&](void* data, size_t capacity) {
+            return gxp_compile_cg_named(stage, source.data(), source.size(), input, data, capacity, &size, nullptr);
+        };
+        auto status = compile(nullptr, 0);
+        if (status == GXP_INSUFFICIENT_STORAGE) {
+            std::vector<uint8_t> bytes(size);
+            status = compile(bytes.data(), bytes.size());
+            if (status == GXP_SUCCESS) return write_new(output, bytes.data(), size);
+        }
+        std::cerr << "--sdk-header requires embedded GXP 1.5 support for this source: "
+                  << gxp_result_string(status) << '\n';
         return false;
     }
     VscCompileRequest request{};

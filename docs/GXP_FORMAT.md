@@ -77,7 +77,18 @@ Since 02.80, Prism loads offsets 20 through 23 into SA91 through SA94 on DRC0. A
 
 In the Prism primary schedule, SA21 and SA27 both contain binary32 −1. The projection has already folded the V offset into the aligned tap pairs. The signed normal remap uses hardware constant c4.x (2) and SA27. The roughness calculation uses SA21. The third SMP reads PA0 after a UV offset and waits on DRC1 before the sampled alpha is used.
 
-The three-highlight layout uses r48.x for the shared fourth-power offset. The primary temporary count at 0x34 is 49 words for this layout, matching the SDK. Only the low lane of the last register pair is live. Other embedded layouts retain their usual even rounding. The 03.00 GGX comparison found file differences at 0x06, 0x0c–0x13, 0x68 and 0x6c–0x6d. Both streams and the literal records were identical.
+For one through three lights, the secondary program loads the selector row into scratch space, copies XY after the first wait and reuses the selector after all five mask comparisons. The late four-component direction load starts at SA60, SA66 or SA76 respectively. A DRC0 wait precedes the return pack. The projection Z gather carries the end bit, so there is no trailing NOP. Four lights use SA86 for the return load and finish with a DRC1 wait and NOP. The respective secondary attribute counts at 0x32 are 88, 94, 104 and 112 words. The temporary counts at 0x34 are 40, 39, 48 and 49.
+
+The default six-light GGX layout uses r48.x for the shared fourth-power offset. The primary temporary count at 0x34 is 49 words for this layout, matching the SDK. Only the low lane of the last register pair is live. The five-light variant uses 51 words. For the six-light variants with Fresnel powers two through eight the counts are 47, 51, 51, 49, 50, 48 and 48 respectively. The count includes both lanes of the last half-angle square pair when that pair is highest. Layouts outside this schedule retain their usual even rounding.
+
+### Named GXP 1.5 output
+
+For the two standalone Prism fragments, the SDK 3.5.0 header differs from ordinary embedded output in 12 bytes. The named writer sets the 16-bit tag at 0x06 to `0x0350`, the field-relative empty table pointer at 0x68 to the start of the dependent sampler records and the build field at 0x6c to `13276 << 4`.
+
+Both identifiers use Fletcher-32 over little-endian 16-bit words. The low half holds the running sum and the high half accumulates that sum. Zero-extend the last byte of each odd-length input separately.
+
+- At 0x0c, start with `0xffffffff` and checksum the complete padded GXP with both identifier fields zero.
+- At 0x10, start with `0xdeadbabe`. Process the raw Cg bytes, the input path as supplied, seven little-endian 32-bit option words `[0, 1, 0, 0, 0, 0, 3]` and the four ASCII bytes of `main`. Exclude string terminators. This recipe covers the tested standalone default options at `-O3` without includes.
 
 SA40 and SA46 are in the first DRC1 batch. The initial DRC0 and DRC1 batches complete before secondary VPCK copies the Z coefficients into SA118–119. The final DRC1 wait covers other uniforms. The primary stream computes the two XY dot products in r38.xy, multiplies the packed coefficients by the normal Z in r0.xy and adds the results into r4.xy. The pair following the masks counts toward the SA total.
 

@@ -138,6 +138,14 @@ static unsigned load_rgb(uint64_t *code, const ScalarOp *m, unsigned dst) {
     return 3;
 }
 
+static uint64_t *store_mask(uint64_t *sec, uint64_t test, unsigned mask, unsigned last) {
+    *sec++ = last ? test & ~(UINT64_C(1)<<21) : test;
+    uint64_t src = last ? UINT64_C(0x3880050200000f00) : UINT64_C(0x38800d0200000f40);
+    *sec++ = src | (UINT64_C(4)<<35) | (3u<<24) | (mask/2<<18);
+    *sec++ = src | (UINT64_C(2)<<35) | (1u<<24) | ((mask/2+1)<<18);
+    return sec;
+}
+
 static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigned n, int mask_ready) {
     unsigned base = im->uniform_base+im->loaded_words;
     uint64_t *sec = im->predicates;
@@ -163,10 +171,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
         if (im->mask_offset) {
             /* Reuse i0 after the last comparison. Store XY and Z in
              * reverse order so the first predicate can issue with FRCP. */
-            *sec++ = last ? test & ~(UINT64_C(1)<<21) : test;
-            uint64_t src = last ? UINT64_C(0x3880050200000f00) : UINT64_C(0x38800d0200000f40);
-            *sec++ = src | (UINT64_C(4)<<35) | (3u<<24) | (mask/2<<18);
-            *sec++ = src | (UINT64_C(2)<<35) | (1u<<24) | ((mask/2+1)<<18);
+            sec = store_mask(sec,test,mask,last);
             if (swap) out += load_rgb(im->code+out,m,1);
             if (k || !mask_ready) im->code[out++] = pack_xyz((Reg){SA,mask},swap ? 2 : 1);
         } else {
@@ -849,30 +854,33 @@ static int tone_rgb(const Image *im, const ScalarOp *q, const uint64_t *words,
 /* Recognize the product of a squared interpolated RGB vector and a
  * second interpolation with a scalar power. Reuse the original scalar
  * power sequence in order, including its rounding at every multiply. */
-static unsigned squared_mix(const ScalarOp *q, const uint64_t *words, uint64_t *code) {
+static unsigned squared_mix(const ScalarOp *q, const uint64_t *words, uint64_t *code, unsigned len) {
+    /* Ten inputs, one or more multiplies, three RGB operations
+     * and twelve tone map operations. */
+    unsigned blend = len-21;
     if (q->a.bank != TEMP || (q->a.word&1) || q->b.bank != TEMP || (q->b.word&1) ||
         !triplet(q,0,'-',-1,-1) || !triplet(q,3,'F',0,-1) || !splat_b(q+3) ||
         q[3].b.bank != TEMP || q[6].kind != '-' ||
         !input_from(q,6,q[6].a,-1) || !input_from(q,6,q[6].b,-1) ||
         !triplet(q,7,'-',-1,-1) || !splat_b(q+7) || q[7].b.bank != SA ||
         q[7].a.bank != TEMP || (q[7].a.word&1) ||
-        !triplet(q,14,'F',7,13)) return 0;
-    for (unsigned j = 10; j < 14; ++j)
+        !triplet(q,blend,'F',7,(int)blend-1)) return 0;
+    for (unsigned j = 10; j < blend; ++j)
         if (q[j].kind != '*' || !input_from(q,j,q[j].a,j == 10 ? 6 : (int)j-1) ||
             !input_from(q,j,q[j].b,6)) return 0;
     for (unsigned k = 0; k < 3; ++k) {
         if (k && (!adjacent(q[k-1].a,q[k].a) || !adjacent(q[k-1].b,q[k].b) ||
                   !adjacent(q[6+k].a,q[7+k].a))) return 0;
         if (!same_source(q[3+k].addend,q[k].a) || !input_from(q,3+k,q[3+k].addend,-1) ||
-            !same_source(q[14+k].addend,q[7+k].a) || !input_from(q,14+k,q[14+k].addend,-1) ||
-            q[17+k].kind != '*' || !input_from(q,17+k,q[17+k].a,3+k) ||
-            !input_from(q,17+k,q[17+k].b,3+k) ||
-            q[20+k].kind != '*' || !input_from(q,20+k,q[20+k].a,17+k) ||
-            !input_from(q,20+k,q[20+k].b,14+k) ||
-            !input_from(q,23+k,q[23+k].a,20+k) || !input_from(q,23+k,q[23+k].addend,-1)) return 0;
+            !same_source(q[blend+k].addend,q[7+k].a) || !input_from(q,blend+k,q[blend+k].addend,-1) ||
+            q[blend+3+k].kind != '*' || !input_from(q,blend+3+k,q[blend+3+k].a,3+k) ||
+            !input_from(q,blend+3+k,q[blend+3+k].b,3+k) ||
+            q[blend+6+k].kind != '*' || !input_from(q,blend+6+k,q[blend+6+k].a,blend+3+k) ||
+            !input_from(q,blend+6+k,q[blend+6+k].b,blend+k) ||
+            !input_from(q,blend+9+k,q[blend+9+k].a,blend+6+k) || !input_from(q,blend+9+k,q[blend+9+k].addend,-1)) return 0;
     }
     uint64_t *p = code;
-    unsigned f = q[3].b.word, one = q[7].b.word, power = q[13].dst;
+    unsigned f = q[3].b.word, one = q[7].b.word, power = q[blend-1].dst;
     for (unsigned j = 0; j < 3; ++j)
         if (reads_temp(q+j,q[6].dst)) return 0;
     if (f == q[6].dst) return 0;
@@ -881,7 +889,7 @@ static unsigned squared_mix(const ScalarOp *q, const uint64_t *words, uint64_t *
     *p++ = UINT64_C(0x18a18b940f5d0100) | q->b.word/2;
     *p++ = UINT64_C(0x18b18b801f110000) | ((f&1)<<6) | f/2;
     *p++ = UINT64_C(0x18e18b800f11813c);
-    for (unsigned j = 10; j < 14; ++j) *p++ = words[j] | (UINT64_C(1)<<43);
+    for (unsigned j = 10; j < blend; ++j) *p++ = words[j] | (UINT64_C(1)<<43);
     *p++ = pack_xyz(q[7].a,2);
     *p++ = UINT64_C(0x08a40ba43f441000) | (q[7].a.word/2<<6) |
            ((uint64_t)(one&1)<<44) | one/2;
@@ -939,6 +947,23 @@ static unsigned shifted_samples(const Image *im, unsigned i, const ScalarOp *q,
     return 0;
 }
 
+static int project_offsets(Image *im, uint32_t u, uint32_t v, uint32_t dx) {
+    if ((u&0x7f800000u) == 0x7f800000u || (dx&0x7f800000u) == 0x7f800000u) return 0;
+    float a, b;
+    memcpy(&a,&u,4);
+    memcpy(&b,&dx,4);
+    double exact = (double)a+b;
+    if (exact > FLT_MAX || exact < -FLT_MAX) return 0;
+    float sum = (float)exact;
+    if ((double)sum != exact || exact-a != b || exact-b != a) return 0;
+    memcpy(im->literals,&sum,4);
+    im->literals[1] = v;
+    im->literals[2] = u;
+    im->literals[3] = v;
+    im->project_slots = 0;
+    return 1;
+}
+
 /* Two dot products feed a scaled UV pair and a second tap at U+dx.
  * Gather into r4.xy and use two aligned literal pairs for the MADs.
  * Require an exactly representable combined offset. */
@@ -961,19 +986,7 @@ static int project_samples(Image *im, unsigned i, const ScalarOp *q,
     if (!shifted_samples(im,i+9,q+9,live+20,old)) return 0;
     uint32_t u = im->literals[q[7].addend.word-6], v = im->literals[q[8].b.word-6];
     uint32_t dx = im->literals[q[14].b.word-6];
-    if ((u&0x7f800000u) == 0x7f800000u || (dx&0x7f800000u) == 0x7f800000u) return 0;
-    float a, b;
-    memcpy(&a,&u,4);
-    memcpy(&b,&dx,4);
-    double exact = (double)a+b;
-    if (exact > FLT_MAX || exact < -FLT_MAX) return 0;
-    float sum = (float)exact;
-    if ((double)sum != exact || exact-a != b || exact-b != a) return 0;
-    memcpy(im->literals,&sum,4);
-    im->literals[1] = v;
-    im->literals[2] = u;
-    im->literals[3] = v;
-    im->project_slots = 0;
+    if (!project_offsets(im,u,v,dx)) return 0;
     uint64_t mad = UINT64_C(0x00208180f0002000) | (q[6].b.word/2<<6);
     code[0] = mad | 4u;
     code[1] = old[1] & ~UINT64_C(0x8000);
@@ -1253,9 +1266,9 @@ static int split_projection(Image *im, const ScalarOp *ops, const unsigned char 
                             unsigned out, unsigned pair, unsigned masks, unsigned tail) {
     unsigned x = ops[i+1].b.word, y = ops[i+4].b.word, normal = ops[i+1].a.word;
     unsigned z = im->uniform_base+im->loaded_words+4*masks;
-    if (from >= i || at < 2 || at > out || out+2 > i || pair < 8 || pair+1 >= im->temps ||
+    if (from >= i || at < 2 || at > out || out+2 > i || pair < 8 || pair+1 >= 120 ||
         !masks || !im->mask_offset || z+2 > 120 || ((x|y|z)&1) ||
-        im->load_prefix != 2 || im->load_count <= 4+2*LOAD_BATCH ||
+        im->load_prefix != 2 || im->load_count < 4+2*LOAD_BATCH ||
         im->load_count > 4+3*LOAD_BATCH || im->loads[2].dst != x || im->loads[4].dst != y ||
         im->loads[2].width != 3 || im->loads[4].width != 3 ||
         ops[tail+3].a.word != im->loads[1+LOAD_BATCH].dst ||
@@ -1295,11 +1308,13 @@ static int split_projection(Image *im, const ScalarOp *ops, const unsigned char 
  * scheduling so an additional reader prevents shortening either row. */
 static int local_return_inputs(const Image *im, const ScalarOp *ops, unsigned tail) {
     unsigned n = im->load_count;
-    if (!im->load_prefix || n < 19 || n > 24 || tail >= im->count) return 0;
-    unsigned full = im->loads[n-3].dst, other = im->loads[n-1].dst;
+    if (!im->load_prefix || n < 18 || n > 24 || tail >= im->count ||
+        !im->direction_row || im->direction_row >= n) return 0;
+    unsigned row = im->direction_row;
+    unsigned full = im->loads[n-3].dst, other = im->loads[row].dst;
     unsigned selector = im->loads[1+LOAD_BATCH].dst;
-    if (im->loads[n-3].width != 4 || im->loads[n-1].width != 3 ||
-        (full&1) || !(other&1) || im->loads[1].offset+4 > im->uniforms) return 0;
+    if (im->loads[n-3].width != 4 || im->loads[row].width != 3 ||
+        (full&1) || (row != n-1 && im->loads[n-1].dst+3 != other) || im->loads[1].offset+4 > im->uniforms) return 0;
     unsigned a = 0, b = 0;
     for (unsigned i = 0; i < im->count; ++i) {
         const ScalarOp *q = ops+i;
@@ -1323,7 +1338,8 @@ static void stage_return_inputs(Image *im) {
     unsigned n = im->load_count;
     if (!im->projection_pack || !im->overlap_masks || im->count < 14 ||
         im->count > MAX_CODE-2 || im->predicate_count < 2) return;
-    unsigned full = im->loads[n-3].dst, other = im->loads[n-1].dst;
+    unsigned row = im->direction_row;
+    unsigned full = im->loads[n-3].dst, other = im->loads[row].dst;
     unsigned selector = im->loads[1+LOAD_BATCH].dst;
     unsigned end = im->count-11;
     uint64_t *w = im->code+end;
@@ -1345,36 +1361,65 @@ static void stage_return_inputs(Image *im) {
     for (unsigned i = 0; i < end; ++i) {
         uint64_t v = im->code[i];
         if (v == dot_xyz(122,(Reg){SA,full},0)) first = i;
-        if ((v&~(UINT64_C(127)<<21)) == (UINT64_C(0x20857010e0050880)|other/2)) second = i;
+        if ((v&~(UINT64_C(127)<<21)) == (UINT64_C(0x20847010e0050880)|((uint64_t)(other&1)<<48)|other/2)) second = i;
     }
     if (first == end || second == end) return;
+    unsigned shared = n == 18;
+    if (shared && (im->predicate_count >= sizeof im->predicates/sizeof im->predicates[0] ||
+                   im->uniform_base+im->loaded_words != selector+5)) return;
     im->code[first] = dot_xyz(122,(Reg){SA,other},0);
     im->code[second] = (im->code[second]&~UINT64_C(0x100000000003f)) | full/2;
-    uint64_t load = UINT64_C(0xe8873004a0000000) | (im->loads[n-3].offset<<7);
-    w[0] = jump|13;
-    w[1] |= UINT64_C(5)<<53;
-    w[2] = branch|8;
-    w[3] = UINT64_C(0xe001c404e0800080);
-    w[4] = load;
-    w[5] = UINT64_C(0xf920080000000000);
-    w[6] = UINT64_C(0x40c00dbc0f998206);
-    w[7] = UINT64_C(0x40800dbc0fb98002);
-    w[8] = UINT64_C(0x10a4478600040f3d);
-    w[9] = jump|4;
-    w[10] = load;
-    w[11] = UINT64_C(0xf920000000000000);
-    w[12] = UINT64_C(0x40c40d7e00198002);
-    im->count += 2;
-
+    if (shared) {
+        unsigned sa = im->uniform_base+im->loaded_words-4;
+        unsigned pair = sa/2;
+        /* Issue the full return load on DRC1 immediately before the
+         * projection pack. The existing final wait covers it. */
+        unsigned last = im->predicate_count++;
+        im->predicates[last] = im->predicates[last-1];
+        im->predicates[last-1] = UINT64_C(0xe8833085a0000000) |
+            (sa<<21) | (im->loads[n-3].offset<<7);
+        w[0] = jump|10;
+        w[1] |= UINT64_C(5)<<53;
+        w[2] = branch|7;
+        w[3] = UINT64_C(0xe001c404e0000080);
+        w[5] = UINT64_C(0x40c00dbc0f998002);
+        w[6] = UINT64_C(0x40800dbcffb98000) | (pair<<8) | ((pair+1)<<1);
+        w[7] = UINT64_C(0x10a4478600040f3d);
+        w[8] = jump|2;
+        w[9] = UINT64_C(0x40800d7ef0198000) | (pair<<8) | ((pair+1)<<1);
+        --im->count;
+    } else {
+        uint64_t load = UINT64_C(0xe8873004a0000000) | (im->loads[n-3].offset<<7);
+        w[0] = jump|13;
+        w[1] |= UINT64_C(5)<<53;
+        w[2] = branch|8;
+        w[3] = UINT64_C(0xe001c404e0800080);
+        w[4] = load;
+        w[5] = UINT64_C(0xf920080000000000);
+        w[6] = UINT64_C(0x40c00dbc0f998206);
+        w[7] = UINT64_C(0x40800dbc0fb98002);
+        w[8] = UINT64_C(0x10a4478600040f3d);
+        w[9] = jump|4;
+        w[10] = load;
+        w[11] = UINT64_C(0xf920000000000000);
+        w[12] = UINT64_C(0x40c40d7e00198002);
+        im->count += 2;
+    }
     /* Stage XY in the high end of the uniform range. After the wait
      * copy them down before the later direction and ambient loads
      * overwrite them. Z stays in the gap between these two rows. */
     im->staged_xy = im->loads[1].dst;
     im->loads[1].dst = full+1;
     im->loads[1].width = 4;
-    im->loads[1+LOAD_BATCH] = im->loads[n-3];
-    im->loads[1+LOAD_BATCH].dst = other;
-    im->loads[1+LOAD_BATCH].width = 3;
+    /* Restore the displaced color when both glossy directions fit
+     * in the first batch. Otherwise the displaced row is the direction. */
+    if (row != n-1) {
+        im->loads[1+LOAD_BATCH] = im->loads[n-1];
+        im->loads[n-1] = im->loads[row];
+    } else row = 1+LOAD_BATCH;
+    im->loads[row] = im->loads[n-3];
+    im->loads[row].dst = other;
+    im->loads[row].width = 3;
     im->loads[n-3] = im->loads[n-1];
     im->loads[n-3].dst = full;
     im->predicates[0] = broadcast(0,PA,full+3,7);
@@ -1465,6 +1510,7 @@ static unsigned keep_normal(uint64_t *code, const ScalarOp *ops, const unsigned 
 }
 
 #include "surface.h"
+#include "short_lighting.h"
 
 static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned char *label, TempSet *live) {
     unsigned count = im->count;
@@ -1480,6 +1526,15 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         if (im->uniform_base+im->loaded_words+4*n <= 120) im->mask_offset = 4*(n-1);
     }
     int local = selections && local_return_inputs(im,ops,tail);
+    /* With room for one final full vector, fetch the return value
+     * once in the secondary program, before the packed masks. */
+    if (local && im->load_count == 18) {
+        if (im->uniform_base+im->loaded_words+4+4*selections+2 <= 120)
+            im->loaded_words += 4;
+        else local = 0;
+    }
+    unsigned glossy_tail = selections == 5 ? surface_lights(im,ops,tail) : 0;
+    if (glossy_tail && glossy_tail < 4 && schedule_short_lights(im,ops+tail,glossy_tail)) return;
     forward_destinations(im,ops,tail,label,live);
     physical_liveness(im,ops,live,0,NULL);
     ColorSum colors = delay_colors(im,ops,tail,label,live);
@@ -1488,6 +1543,10 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     int mask_ready = 0;
     unsigned seed = count, previous = count;
     unsigned pair = 0, from = count, at = 0, axis = 0;
+    /* A final glossy light keeps its weight live past the color sum.
+     * Reserve a fresh projection pair if no folded copy releases one. */
+    if (local && im->load_count == 18 && im->temps <= 118)
+        pair = (im->temps+1u)&~1u;
     unsigned projection = 0, normal_pc = 0, normal_start = 0, normal_word = 0;
     unsigned block = 0, out = 0, folded = count, cached = count, first = 0, cached_word = 0;
     for (unsigned i = 0; i < count;) {
@@ -1523,13 +1582,13 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
         }
         unsigned span = 1;
         while (span < 27 && i+span < count && !label[i+span]) ++span;
-        if (tail < count && (i+35 == tail || i+12 == tail) && out) {
+        if (tail < count && ((i+32 <= tail && i+38 >= tail) || i+12 == tail) && out) {
             unsigned len = tail-i, j = 0;
             while (j < len && !label[i+j] && q[j].width == 1 &&
                    !live_word(live[tail+3],q[j].dst)) ++j;
             if (j == len) {
-                uint64_t code[26];
-                unsigned n = len == 35 ? squared_mix(q,im->code+i,code) : 0;
+                uint64_t code[32];
+                unsigned n = len == 12 ? 0 : squared_mix(q,im->code+i,code,len);
                 if (n || len == 12) {
                     unsigned size = tone_rgb(im,ops+tail-12,im->code+tail-12,live+tail-12,code+n,n != 0);
                     if (size && (n || protect_internal(&im->code[out-1]))) {
@@ -1780,6 +1839,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 if (projected && axis == normal.word && at >= block &&
                     split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail)) {
                     out += 4;
+                    if (im->temps < pair+2) im->temps = pair+2;
                     if (normal_pc && normal_pc >= block && normal_pc+2 <= at && normal_word == normal.word) {
                         unsigned next = keep_normal(im->code,ops,label,live[i+6],normal_start,i,normal_pc,out,normal_word);
                         if (next < out && normal_word == 19) projection = next-normal_pc+1;
@@ -1860,5 +1920,6 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     im->count = out;
     layout_returns(im,ops,pc,folded,&normal_pc);
     if (local) stage_return_inputs(im);
-    if (projection) schedule_surface(im,ops,count,normal_start,normal_pc-1,projection);
+    if (glossy_tail == 4) schedule_final_gloss(im);
+    else if (projection) schedule_surface(im,ops,count,normal_start,normal_pc-1,projection);
 }

@@ -10,6 +10,8 @@ The GLSL and SPIR-V paths reuse linear and structured Cg reconstruction so they 
 2. **Compiler and decompiler coverage.** Expand numerical tests and diagnostics, broaden raw SPIR-V coverage beyond the shared source subset, and finish structured control flow and direct IR-to-SPIR-V generation. Keep unsupported inputs explicit.
 3. **Evidence needed.** Track partial USSE encodings against independent traces or new fixtures. Extend hardware checks beyond the cube and measure runtime compilation costs. The old triangle renderer remains disabled pending investigation.
 
+The [Prism SDK comparisons](docs/COMPILER.md#ggx-variant-comparisons) cover specific shader layouts. Direct IR-to-SPIR-V generation, unresolved USSE semantics and hardware validation remain open.
+
 These priorities describe the order of work. Each milestone below retains its own completion criteria.
 
 ## 0.1 — Foundation and inspection
@@ -122,7 +124,17 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Match all 44 secondary instructions and both short GGX returns from `psp2cgc -O3`. Reach 162 primary instructions with eight dual-issue pairs.
 - [x] Match the SDK literal table, first 28 and last 34 GGX primary instructions. Reuse the view visibility factor across three lights.
 - [x] Match all 162 primary instructions of the public Prism GGX fragment against `psp2cgc -O3`, including specular accumulation, Fresnel ordering and dual-issue combinations.
-- [ ] Extend SDK comparisons to different light counts and Fresnel inputs, and check the three-highlight schedule on physical Vita hardware.
+- [x] Match all 61 primary and three secondary instructions for the Prism glass fragment and compare both fragments in all 15 Vita3K views.
+- [x] Reproduce complete SDK 3.5.0 GXP files for the standalone Prism GGX and glass Cg fragments with named input and test both files without the SDK.
+- [x] Compare refraction with Fresnel powers two through six and independently tinted blue transmission against the SDK.
+- [x] Add repeatable per-pass render timing to Prism with warm-up and display waits outside the measured interval.
+- [x] [Compare one through six lights and environment Fresnel powers two through eight](docs/COMPILER.md#ggx-variant-comparisons) against the SDK. Match all 42 secondary words for five lights and all 44 for each six-light power.
+- [x] Match all 15 SDK RGB views for the quadratic, cubic and five-light variants in Vita3K.
+- [x] Match complete named SDK binaries for five and six lights, three material or uniform variants of each, and six-light environment Fresnel powers two through eight.
+- [x] Match complete named SDK binaries for one through four lights. Compare live Cg and GLSL with all 15 SDK RGB views per layout in Vita3K OpenGL.
+- [x] Verify swapped ambient and key color bindings for all six light counts against the SDK.
+- [ ] Extend alternate Fresnel powers to shorter lighting layouts and test combinations of changes.
+- [ ] Check the three-highlight schedule on physical Vita hardware.
 - [x] Confirm that 01.50 renders on physical Vita.
 - [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.
 
@@ -149,7 +161,7 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [ ] Compare captured Cg and GLSL frames pixel for pixel on physical hardware.
 - [x] Build a [runtime Cg compiler](examples/vita/compiler/) and compare libshacccg round trips in Vita3K with supplied programs and the desktop SDK.
 - [ ] Measure memory use and compilation time for both live modes on hardware and evaluate caching.
-- [ ] Add a separate runtime GLSL example with optional dependencies.
+- [ ] Add a separate runtime GLSL example with optional dependencies. Cube and Prism already demonstrate embedded runtime GLSL.
 - [x] Record hardware and [emulator results](examples/vita/triangle/README.md#emulator-results) separately from cross-build results.
 
 ## 1.0 — Round trips and distribution
@@ -157,6 +169,7 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Compare bindings and raw instruction streams for GXP → Cg/GLSL/SPIR-V → GXP on six public shaders.
 - [x] Add [`compare` and batch conversion](README.md#compare-and-batch-convert). Distinguish byte equality from rendering equivalence.
 - [x] Package tested desktop binaries and library headers. Document supported shaders, attribution and limitations.
+- [ ] Smoke-test installed Windows, Linux and macOS release packages on clean systems before tagging.
 - [ ] Explore USSE assembly input, HLSL and MSL after core conversions stabilize.
 
 ## Technical references

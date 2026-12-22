@@ -311,13 +311,106 @@ with tempfile.TemporaryDirectory() as tmp:
         if slot in (15, 23, 24):
             struct.pack_into("<f", expected, start+8*i+4, 0.29 if slot == 15 else 0.065)
     assert weighted_image == expected
-    # Changing the Schlick exponent must not introduce a fifth power.
-    cubic = folder / "cubic_f.cg"
-    cubic.write_text(source.replace("x*x*x*x*x", "x*x*x"))
-    cubic_image = parity(cubic, "fragment")
-    cubic_code = subprocess.check_output([desktop, "disasm", folder / "cubic_f.cg.gxp"], text=True)
-    assert cubic_image != ggx and "partial 0, unknown 0" in cubic_code
-    assert "|| FMUL pa1.x" not in cubic_code
+    def streams(data):
+        def read(header):
+            count, delta = struct.unpack_from("<II", data, header)
+            return list(struct.unpack_from(f"<{count}Q", data, header + 4 + delta))
+        return read(0x3c), read(0x44)
+
+    glsl_source = (prism / "prism.frag").read_text()
+
+    def variant_pair(stem, transform):
+        cg, glsl = folder / (stem + ".cg"), folder / (stem + ".frag")
+        cg.write_text(transform(source))
+        glsl.write_text(transform(glsl_source))
+        result = parity(cg, "fragment")
+        assert parity(glsl, "fragment") == result
+        return streams(result)
+
+    # Full SDK data after the binary and source identifiers.
+    # Use named output so the other metadata fields also match.
+    for power, digest in (
+        (2, "0a02260907b5052e377ff056db8f82452fda5caba892f6b5c4fbd6f90617db5f"),
+        (3, "d0824d0814e866c3b5f4e7bba9f6da0392df2326f1872bd8923020136d041ce4"),
+        (4, "c22dcf45b0bd6534d1bfad0fac3c7385af3ae81cdbb4605ae0dfdb904820b3f4"),
+        (6, "876d886474d614c40ae4ceaa6e94625a7830f71bb6f1a8b221475df47d11cd62"),
+        (7, "d343356fd4705744c4a12a143206eceef0e9440dccf2a35ea70e5a781f728d60"),
+        (8, "31e83ff8ac32809005bf98f8cdfda119a632a1597afcb1ea0e88c83181b7fc17"),
+    ):
+        chain = "*".join(["x"] * power)
+        code, setup = variant_pair(f"power{power}", lambda s: s.replace("x*x*x*x*x", chain))
+        assert setup == secondary and len(code) == 157 + power - (power == 2)
+        path = folder / f"power{power}.cg"
+        out = folder / f"power{power}-sdk.gxp"
+        subprocess.check_call([desktop, "compile", path, "--stage", "fragment", "-o", out, "--sdk-header"])
+        assert hashlib.sha256(out.read_bytes()[20:]).hexdigest() == digest
+    mixed, _ = variant_pair("mixed_power", lambda s: s.replace("x*x*x*x*x", "x*x*rough*x*x"))
+    assert mixed != primary and len(mixed) > len(primary)
+
+    # Drop trailing diffuse or specular fills while retaining the same
+    # material interface. Check all shortened builds against SDK data.
+    for lights, counts in enumerate(((122, 32), (124, 34), (140, 37), (151, 41), (158, 42)), 1):
+        def shorten(text):
+            direction = text.index(f"tint[{2*lights+7}].x")
+            start = text.rindex("            {", 0, direction)
+            return text[:start] + text[text.index("            radiance += diffuse"):]
+        code, setup = variant_pair(f"lights{lights}", shorten)
+        assert (len(code), len(setup)) == counts
+        if lights <= 4:
+            named = folder / f"lights{lights}-sdk.gxp"
+            subprocess.check_call([desktop, "compile", folder / f"lights{lights}.cg", "--stage",
+                                   "fragment", "-o", named, "--sdk-header"])
+            expected = (
+                "3704afefb36b25e669b5c450a48b04ca9c2e4ff8d8116f46440662bb85a821fc",
+                "39504ba7db14a9f1878fa27ec93f4104ce9eb207797672f0b4b79f57d5f49049",
+                "b5f3445252d858dbbf261af2233547e1aca5b0315818db0d3580793eed735d07",
+                "ce7591044628fb8962a9f9ec67eae894ca3de6737a316ef18dc396c16fcad8a8",
+            )
+            blob = named.read_bytes()
+            assert hashlib.sha256(blob[20:]).hexdigest() == expected[lights-1]
+            registers = ((88, 40), (94, 39), (104, 48), (112, 49))
+            assert struct.unpack_from("<HHH", blob, 0x30) == (2, *registers[lights-1])
+            if lights < 4:
+                assert setup[-3] == 0xf920000000000000 and setup[-1] >> 48 == 0x4084
+                changed, _ = variant_pair(f"short_cubic{lights}", lambda text: shorten(text).replace(
+                    "x*x*x*x*x", "x*x*x"))
+                assert changed != code
+                # The early returns depend on alpha. A different predicate
+                # must keep the new comparison even with identical lighting.
+                altered, _ = variant_pair(f"short_alpha{lights}", lambda text: shorten(text).replace(
+                    "tint[0].w < 0.0", "tint[0].w > 0.0"))
+                assert altered != code
+                # Swapping ambient and key color moves the LDA offsets only.
+                original, moved = variant_pair(f"short_colors{lights}", lambda text: shorten(text)
+                    .replace("tint[6]", "ambient_row").replace("tint[7]", "tint[6]")
+                    .replace("ambient_row", "tint[7]"))
+                assert original == code
+                assert [a ^ b for a, b in zip(moved, setup) if a != b] == [4 << 7] * 2
+        if lights == 4:
+            # Full return color is fetched in the secondary program,
+            # immediately before projection packing and the DRC1 wait.
+            assert setup[-4] == 0xe8833085aac00200 and setup[-2] == 0xf920000100000000
+            assert variant_pair("four_weights", lambda text: shorten(text).replace(
+                "0.045", "0.065").replace("0.31831", "0.29")) == (code, setup)
+            changed, _ = variant_pair("four_angle", lambda text: shorten(text).replace(
+                "v*gloss", "h*gloss"))
+            assert len(changed) > len(code)
+            lower, _ = variant_pair("four_cubic", lambda text: shorten(text).replace(
+                "x*x*x*x*x", "x*x*x"))
+            assert lower != code
+    assert hashlib.sha256(struct.pack("<42Q", *setup)).hexdigest() == (
+        "a74172b36530b7bf3694d15df4bbebb901b0cd3292e0a08387301c04eddf0912")
+    assert hashlib.sha256(struct.pack("<158Q", *code)).hexdigest() == (
+        "f276b552d061f973498901571418ad55ed5b0efc7ee98e1fab2a63d3a14ed602")
+    five = folder / "lights5-sdk.gxp"
+    subprocess.check_call([desktop, "compile", folder / "lights5.cg", "--stage", "fragment",
+                           "-o", five, "--sdk-header"])
+    assert hashlib.sha256(five.read_bytes()[20:]).hexdigest() == (
+        "b2a62af822127d092e81f8c565e298c6ab15e82019d4171afc3ac704650e7d80")
+    # A different reflectance and diffuse scale change only literals.
+    adjusted = variant_pair("five_weights", lambda text: shorten(text).replace(
+        "0.045", "0.065").replace("0.31831", "0.29"))
+    assert adjusted == (code, setup)
     # A fourth component read in the lighting block requires the full load.
     alpha = folder / "alpha_f.cg"
     alpha.write_text(source.replace("float3 radiance = tint[6].rgb;",
@@ -418,8 +511,72 @@ with tempfile.TemporaryDirectory() as tmp:
     glass = parity(prism / "glass_f.cg", "fragment")
     assert glass == parity(prism / "glass.frag", "fragment")
     lens = subprocess.check_output([desktop, "disasm", folder / "glass_f.cg.gxp"], text=True)
-    assert lens.count("VRSQ ") == 2 and "VRCP " in lens
-    assert "partial 0, unknown 0" in lens
+    assert "Primary (61)" in lens and "Secondary (3)" in lens
+    assert lens.count("VRSQ ") == lens.count("VRCP ") == 2
+    assert lens.count("SMP 2D.sample ") == 2 and lens.count("SMP_SPEC ") == 1
+    assert lens.count("VDUAL ") == 5 and lens.count("VMOVC F32") == 4
+    assert " BR " not in lens and lens.count("partial 0, unknown 0") == 2
+    assert struct.unpack_from("<HHH", glass, 0x30) == (2, 41, 12)
+    assert "VMUL F32 sa40.x, sa2.yyyy, sa2.yyyy" in lens
+    assert "VMUL F32 sa38.x, sa30.yyyy, sa12.yyyy" in lens
+    # Material coefficients stay data driven.
+    ray_text = (prism / "glass_f.cg").read_text()
+    dyed = folder / "dyed_f.cg"
+    dyed.write_text(ray_text.replace("0.22", "0.24"))
+    expected = bytearray(glass)
+    table = 0x74 + struct.unpack_from("<I", glass, 0x74)[0]
+    struct.pack_into("<f", expected, table + 2*8 + 4, 0.24)
+    assert parity(dyed, "fragment") == expected
+    # Compare all records after the fixed header against
+    # psp2cgc -O3 for each variant, including its complete literal table.
+    for tag, digest in (
+        ("2", "b0a2c1c8007d04653ec5733f3fd9726655ce86eb6d3bc307299dc8b7412e546a"),
+        ("3", "01bcb7ea54fbdb518c8b774d5b2760061bb12cdb23a32c6d39d29f9d461bc455"),
+        ("4", "473a76e0473cbaf3c0bae97d1208f27b8a5349274bfad6cf49645d57154b2976"),
+        ("5", "9d469638f780158e8def491b37cdebc87c5cd07f80fee1560198b77f407a55a6"),
+        ("6", "a0b3a27dc5a1d274c5493abff09595f28b6c3d440e1b469e3981ba5c9e465dc2"),
+        ("blue", "9d37178267a3b4957d0f52222bc1e8eba0f9166dfa6b5f10f0906d3f7c3e4b76"),
+    ):
+        for ext, source in (("cg", ray_text), ("frag", (prism / "glass.frag").read_text())):
+            path = folder / f"ray{tag}.{ext}"
+            if tag == "blue":
+                variant = source.replace("0.98,1.0", "0.98,0.92")
+            else:
+                variant = source.replace("f*f*f*f*f", "*".join(["f"] * int(tag)))
+            path.write_text(variant)
+            image = parity(path, "fragment")
+            assert hashlib.sha256(image[0x70:]).hexdigest() == digest
+            if ext == "cg":
+                cg_variant = image
+            else:
+                assert image == cg_variant
+            assert struct.unpack_from("<I", image, 0x3c)[0] == 56 + (5 if tag == "blue" else int(tag))
+    mixed = folder / "mixed.cg"
+    mixed.write_text(ray_text.replace("f*f*f*f*f", "f*f*c*f*f"))
+    assert struct.unpack_from("<I", parity(mixed, "fragment"), 0x44)[0] == 0
+
+    # Full SDK files from psp2cgc 3.5.0 -profile sce_fp_psp2 -O3.
+    # Recreate the exact input spelling and line endings on every host.
+    for stem, digest in (
+        ("prism", "a590c821bd0f6faef65646224ca51ee331f13be1871834e85cff867914e7ef61"),
+        ("glass", "eb41b5ad6c505973136eb40bdf7e97d5b3f5e2dc15eb869ded88d1a233d96f81"),
+    ):
+        arg = f"examples/vita/prism/{stem}_f.cg"
+        local = folder / arg
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes((root / arg).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        def named(name, target):
+            subprocess.check_call([Path(desktop).resolve(), "compile", name, "--stage", "fragment",
+                                   "-o", target, "--sdk-header"], cwd=folder)
+            return (folder / target).read_bytes()
+        exact = named(arg, stem + "-sdk.gxp")
+        assert hashlib.sha256(exact).hexdigest() == digest
+        renamed = named("./" + arg, stem + "-renamed.gxp")
+        assert exact[16:20] != renamed[16:20]
+        assert exact[:16] == renamed[:16] and exact[20:] == renamed[20:]
+        local.write_bytes(local.read_bytes().replace(b"\r\n", b"\n"))
+        lf = named(arg, stem + "-lf.gxp")
+        assert exact[16:20] != lf[16:20] and exact[:16] == lf[:16] and exact[20:] == lf[20:]
     extended = root / "tests/extended"
     m = parity(extended / "matrix_v.cg", "vertex")
     assert m == parity(extended / "matrix.vert", "vertex")

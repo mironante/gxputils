@@ -65,7 +65,53 @@ static int scalar_op(ScalarOp *op, uint64_t w, unsigned pc, unsigned count) {
     return op->dst + op->width <= 120 && op->a.word < 120 && op->b.word < 120;
 }
 
+/* Number values across scalar moves before trying a specialized schedule. */
+typedef struct {
+    const Image *image;
+    const ScalarOp *ops;
+    unsigned pc, value[120], failed;
+} ScalarTrace;
+
+enum { TRACE_PA = 128, TRACE_VALUE = 256 };
+
+static unsigned trace_input(const ScalarTrace *t, Reg r) {
+    if (r.bank == TEMP) return t->value[r.word];
+    if (r.bank == SA) return r.word;
+    return r.bank == PA ? TRACE_PA+r.word : ~0u;
+}
+
+static void trace_moves(ScalarTrace *t) {
+    while (t->pc < t->image->count && t->ops[t->pc].kind == 'm') {
+        const ScalarOp *q = t->ops+t->pc++;
+        t->value[q->dst] = trace_input(t,q->a);
+    }
+}
+
+static unsigned trace_op(ScalarTrace *t, char kind, unsigned a, unsigned b, unsigned add) {
+    trace_moves(t);
+    if (t->failed || t->pc >= t->image->count) {
+        t->failed = 1;
+        return 0;
+    }
+    unsigned i = t->pc++;
+    const ScalarOp *q = t->ops+i;
+    uint64_t word = t->image->code[i];
+    if (kind == '0' || kind == '1') {
+        if (q->kind != 'c' || (word & ~(UINT64_C(0x1800fc00000))) !=
+            (kind == '0' ? UINT64_C(0x0883100090120001) : UINT64_C(0x0883100090168001)))
+            t->failed = 1;
+    } else if (kind == 'r' || kind == 's') {
+        if (q->kind != 'r' || trace_input(t,q->a) != a || ((word>>41)&1) != (unsigned)(kind=='s'))
+            t->failed = 1;
+    } else if (q->kind != kind || trace_input(t,q->a) != a || trace_input(t,q->b) != b ||
+               ((kind == 'F' || kind == 'N') && trace_input(t,q->addend) != add)) {
+        t->failed = 1;
+    }
+    return t->value[q->dst] = TRACE_VALUE+i;
+}
+
 #include "vector.h"
+#include "refraction.h"
 
 /* Plan aligned literal pairs before encoding any scalar sources. Keep
  * the initial table if the indirect buffer leaves insufficient space. */
@@ -222,8 +268,9 @@ static void arrange_literals(Image *im, ScalarOp *ops) {
 /* Cluster a projected lighting pass by use. A three-word coefficient
  * supplies two early scalars and a later selector. Loading Z separately
  * keeps the projection rows and the initial RGB sum aligned without
- * aliasing any asynchronous load destinations. */
-static int lighting_order(const ScalarOp *ops, unsigned count, const unsigned *widths,
+ * aliasing any asynchronous load destinations. Return the direction
+ * row to move for short returns, or zero for the ordinary layout. */
+static unsigned lighting_order(const ScalarOp *ops, unsigned count, const unsigned *widths,
                           const unsigned *mad, const unsigned *order, unsigned n,
                           unsigned early, unsigned *sequence) {
     if (n < 14 || n >= 30 || early >= 30 || widths[early] != 3 ||
@@ -273,10 +320,14 @@ static int lighting_order(const ScalarOp *ops, unsigned count, const unsigned *w
     next[size++] = view;
     next[size++] = rest[nr-1];
     next[size++] = half;
-    next[size++] = rest[glossy[0]-1];
+    /* When the loads fit in the shorter schedule, keep all glossy
+     * directions together before the key color and direction. */
+    unsigned front = ng == 2 && (n == 17 || n == 19) ? 2 : 1;
+    for (unsigned j = 0; j < front; ++j) next[size++] = rest[glossy[j]-1];
     next[size++] = rest[0];
+    unsigned direction = size;
     next[size++] = rest[1];
-    for (unsigned j = 1; j < ng; ++j) next[size++] = rest[glossy[j]-1];
+    for (unsigned j = front; j < ng; ++j) next[size++] = rest[glossy[j]-1];
     for (unsigned k = 0; k < 2; ++k)
         for (unsigned j = 0; j < ng; ++j) next[size++] = rest[glossy[j]+k];
     unsigned char assigned[30] = {0};
@@ -287,7 +338,7 @@ static int lighting_order(const ScalarOp *ops, unsigned count, const unsigned *w
     next[size++] = ambient;
     if (size != n) return 0;
     memcpy(sequence,next,size*sizeof *next);
-    return 1;
+    return direction;
 }
 
 static void compact_fragment(Image *im) {
@@ -652,8 +703,8 @@ static void compact_fragment(Image *im) {
                 if (widths[id] == width && id != early && id != mate) sequence[n++] = id;
             }
         }
-        int split = lighting_order(ops,im->count,widths,first_mad,order,n,early,sequence);
-        if (split) widths[early] = 2;
+        unsigned direction = lighting_order(ops,im->count,widths,first_mad,order,n,early,sequence);
+        if (direction) widths[early] = 2;
         for (unsigned k = 0; k < n; ++k) {
             unsigned id = sequence[k];
             slots[id] = base+im->loaded_words;
@@ -663,10 +714,11 @@ static void compact_fragment(Image *im) {
             im->loaded_words += widths[id];
         }
         unsigned selector = base+im->loaded_words;
-        if (split) {
+        if (direction) {
             /* Move the selector into the first full batch so its
              * counter has drained before the mask calculations. */
             unsigned slot = 2+LOAD_BATCH-1;
+            im->direction_row = direction == slot ? n : direction;
             im->loads[n++] = im->loads[slot];
             im->loads[slot].offset = early*4+2;
             im->loads[slot].width = 1;
@@ -681,7 +733,7 @@ static void compact_fragment(Image *im) {
             Reg *src[] = {&op->a,&op->b,&op->addend};
             for (unsigned j = 0; j < 3; ++j) {
                 Reg *r = src[j];
-                if (split && r->bank == SA && r->word == early*4+2)
+                if (direction && r->bank == SA && r->word == early*4+2)
                     r->word = selector;
                 else if (r->bank == SA)
                     r->word = r->word < im->uniforms ? slots[r->word/4]+r->word%4 :
@@ -756,5 +808,5 @@ static void compact_fragment(Image *im) {
         im->code[pc[i]] &= ~UINT64_C(0xfffff);
         issued[pc[i]].target = pc[ops[i].target];
     }
-    schedule_vectors(im,issued,pc,label,live);
+    if (!schedule_refraction(im,issued)) schedule_vectors(im,issued,pc,label,live);
 }

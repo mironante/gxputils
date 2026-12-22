@@ -1,6 +1,6 @@
 # GXP Prism
 
-Prism 03.00 is a native 960 x 544 GXM material showcase. A red metallic sphere sits above a pedestal surrounded by a chrome cube, copper icosahedron, blue torus knot, white capsule, refractive glass octahedron and emissive dodecahedron. Orbit the camera to see the objects behind the sphere. The foreground shows a brick wall, riveted steel crate and stucco sphere.
+Prism 03.20 is a native 960 x 544 GXM material showcase. A red metallic sphere sits above a pedestal surrounded by a chrome cube, copper icosahedron, blue torus knot, white capsule, refractive glass octahedron and emissive dodecahedron. Orbit the camera to see the objects behind the sphere. The foreground shows a brick wall, riveted steel crate and stucco sphere.
 
 ## Build and run
 
@@ -29,9 +29,16 @@ Install `build/vita/examples/vita/prism/gxp-prism.vpk` as **GXP Prism** (`GXPP00
 | Up / Down | Raise roughness or lower it back to the original map |
 | Square | Cycle through height, object-space normal, metallic, roughness, specular reflectance and shaded views |
 | Triangle | Toggle refraction in the glass close-up or switch between red and steel in the overview |
+| Cross + Select | Time 32 frames at the current camera position |
 | R + Select | Freeze the scene and check 16 frames for changing RGB pixels |
 | L + Select | Switch between the two-pass renderer and single-pass translucent glass |
 | Start | Exit |
+
+## Measure rendering time
+
+Tap Select for the glass close-up. Hold Cross, tap Select, then release both. The camera and animation freeze. The app skips four warm-up frames, measures 32 frames and writes a `timing frames=32` line to `ux0:data/gxputils/prism.txt`. Cross resumes animation. Start can interrupt the run. For a single-pass comparison, toggle L + Select and repeat at the same camera position. To compare against the SDK, relaunch with R and use the same view.
+
+The fields `first_us` and `composite_us` are mean microseconds for the first scene and the copy plus glass pass. The latter is zero when `glass=0`. The fields `mean_us` and `peak_us` cover both passes together. Timing starts after draining pending display work and ends after GXM completes the last pass, before presentation. These serialized measurements include CPU submission and GPU work. They exclude the display wait and cannot predict normal frame rate. Compare runs on the same hardware.
 
 ## Renderer
 
@@ -47,7 +54,7 @@ On physical Vita, 01.40 showed a black screen with the generated GGX program. Th
 
 ## Pixel stability on hardware
 
-In 03.00, position the camera where pixels blink. Hold R and tap Select, then release both buttons. The camera and animation stay fixed for 16 submissions. The renderer waits for each completed display buffer, compares its visible RGB pixels against the first frame and writes a line like this to `ux0:data/gxputils/prism.txt`.
+In 03.20, position the camera where pixels blink. Hold R and tap Select, then release both buttons. The camera and animation stay fixed for 16 submissions. The renderer waits for each completed display buffer, compares its visible RGB pixels against the first frame and writes a line like this to `ux0:data/gxputils/prism.txt`.
 
 ```text
 stability frames=16 max_changed_rgb_pixels=0 glass=1
@@ -74,6 +81,6 @@ Install `build/prism-capture/examples/vita/prism/gxp-prism.vpk`, launch it and w
 python3 tools/check_prism.py /path/to/storage/ux0/data/gxputils
 ```
 
-The checker verifies a separate 16-frame stability run per mode and compares fifteen views across all four compiler paths, checks native frame size, material variation, motion, camera orbit, localized refraction, single-pass glass and compiler profiles. A successful emulator capture does not establish physical Vita performance.
+The checker verifies a 16-frame stability run and a 32-frame two-pass timing report per mode and compares fifteen views across all four compiler paths, checks native frame size, material variation, motion, camera orbit, localized refraction, single-pass glass and compiler profiles. A successful emulator capture does not establish physical Vita performance.
 
 For hardware testing, compare Cross with R if available. Record the menu choice and last lines of `ux0:data/gxputils/prism.txt`. A failure before the scene may indicate a missing file, compiler error or binding mismatch. GXM failures log the failed operation and error code. The interactive build displays the error until Start when scanout is available. Memory mapping failures include the requested and mapped byte counts. Frame checkpoints at 1, 60 and 300 record cumulative time, average FPS in tenths and two framebuffer pixels. The first frame includes startup synchronization.

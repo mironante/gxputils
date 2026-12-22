@@ -29,7 +29,7 @@ namespace {
 #ifdef GXP_PRISM
 using namespace prism;
 constexpr auto logPath = "ux0:data/gxputils/prism.txt";
-constexpr auto appName = "PRISM GPU 03.00";
+constexpr auto appName = "PRISM GPU 03.20";
 constexpr auto capturePath = "ux0:data/gxputils/prism-%s-%s.rgba";
 #else
 using namespace cube;
@@ -499,6 +499,34 @@ struct Renderer {
     // animated highlights. Only read completed display buffers in this mode.
     Pixel* baseline=nullptr;
     unsigned frozen=0, peakChanges=0;
+    // Measure submission through GXM completion, excluding presentation.
+    // These are serialized wall times, not GPU timestamp queries.
+    struct PassTiming {
+        static constexpr unsigned samples=32;
+        unsigned left=0;
+        unsigned long long start=0, split=0, first=0, second=0, peak=0;
+
+        void begin() {
+            *this={};
+            left=samples+4;
+            checkpoint("Render timing started");
+        }
+        void record(bool glassPass) {
+            const auto end=sceKernelGetProcessTimeWide();
+            if (left<=samples) {
+                first+=(glassPass ? split : end)-start;
+                if (glassPass) second+=end-split;
+                peak=std::max<unsigned long long>(peak,end-start);
+            }
+            if (--left) return;
+            char msg[192];
+            std::snprintf(msg,sizeof msg,
+                "timing frames=%u glass=%u first_us=%llu composite_us=%llu mean_us=%llu peak_us=%llu",
+                samples,unsigned(glassPass),first/samples,second/samples,(first+second)/samples,peak);
+            checkpoint(msg);
+        }
+    } timing;
+
     bool stabilityFrame(const Buffer& buffer) {
         sceGxmDisplayQueueFinish();
         sceGxmFinish(context);
@@ -639,13 +667,17 @@ struct Renderer {
                 if (pad.buttons & SCE_CTRL_START) return true;
 #ifdef GXP_PRISM
 #ifndef GXP_CUBE_CAPTURE
-                if (!frozen && (pad.buttons & SCE_CTRL_RTRIGGER) && (pad.buttons & ~previous & SCE_CTRL_SELECT)) {
+                const bool select=!frozen && !timing.left && (pad.buttons & ~previous & SCE_CTRL_SELECT);
+                if (select && (pad.buttons & SCE_CTRL_CROSS)) {
+                    paused=true;
+                    timing.begin();
+                } else if (select && (pad.buttons & SCE_CTRL_RTRIGGER)) {
                     frozen=16;
                     paused=true;
                     checkpoint("Stability check started");
                 }
 #endif
-                if (!frozen) {
+                if (!frozen && !timing.left) {
 #endif
                 if (pad.buttons & ~previous & SCE_CTRL_CROSS) paused = !paused;
 #ifdef GXP_PRISM
@@ -690,6 +722,11 @@ struct Renderer {
                 loggedGlass=true;
             }
             auto& first=refract ? opaque : buffer;
+            if (timing.left) {
+                sceGxmDisplayQueueFinish();
+                sceGxmFinish(context);
+                timing.start=sceKernelGetProcessTimeWide();
+            }
 #else
             auto& first=buffer;
             SceGxmDepthStencilSurface* depthTarget=nullptr;
@@ -704,10 +741,15 @@ struct Renderer {
                 // The same allocation switches from render target to sampled texture.
                 // Complete the scene before binding it as input on physical SGX.
                 sceGxmFinish(context);
+                if (timing.left) timing.split=sceKernelGetProcessTimeWide();
                 TRY(sceGxmBeginScene(context,0,target,nullptr,nullptr,buffer.sync,&buffer.color,nullptr));
                 bool composed=drawGlass();
                 TRY(sceGxmEndScene(context,nullptr,nullptr));
                 if (!composed) return false;
+            }
+            if (timing.left) {
+                sceGxmFinish(context);
+                timing.record(refract);
             }
 #endif
             TRY(sceGxmPadHeartbeat(&buffer.color, buffer.sync));
@@ -717,11 +759,18 @@ struct Renderer {
             if (frozen) {
                 if (!stabilityFrame(buffer)) return false;
 #ifdef GXP_CUBE_CAPTURE
-                if (!frozen) return true;
+                if (!frozen) timing.begin();
                 back=1-back;
                 continue;
 #endif
             }
+#ifdef GXP_CUBE_CAPTURE
+            if (frame>=captureCount) {
+                if (!timing.left) return true;
+                back=1-back;
+                continue;
+            }
+#endif
             if (frame==0 || frame==59 || frame==299) {
                 sceGxmDisplayQueueFinish();
                 sceGxmFinish(context);
@@ -736,7 +785,6 @@ struct Renderer {
 #endif
 #ifdef GXP_CUBE_CAPTURE
 #ifdef GXP_PRISM
-            if (frame>=captureCount) return check(-1,"capture index");
             const char* snapshot = views[frame];
 
 #else

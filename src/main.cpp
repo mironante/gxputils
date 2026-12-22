@@ -15,7 +15,7 @@ constexpr auto usage = "Usage: gxputils info FILE.gxp [--json]\n"
                        "       gxputils validate|bindings|ir|ssa|values|pseudocode|disasm|cfg FILE.gxp\n"
                        "       gxputils decompile FILE.gxp --target cg|glsl [-o NEW]\n"
                        "       gxputils decompile FILE.gxp --target spirv -o NEW.spv\n"
-                       "       gxputils compile FILE.cg|.vert|.frag|.glsl|.spv --stage vertex|fragment -o NEW.gxp\n"
+                       "       gxputils compile FILE.cg|.vert|.frag|.glsl|.spv --stage vertex|fragment -o NEW.gxp [--sdk-header]\n"
                        "       gxputils compare A.gxp B.gxp [--match file|streams|bindings] [--json]\n"
                        "       gxputils batch compile DIR -o NEW_DIR [--from cg|glsl|spirv] [--stage vertex|fragment] [--recursive]\n"
                        "       gxputils batch decompile DIR --target cg|glsl|spirv -o NEW_DIR [--recursive]\n"
@@ -398,7 +398,9 @@ int main(int argc, char** argv) try {
         (argc == 5 || (argc == 7 && std::string_view(argv[5]) == "-o")) &&
         std::string_view(argv[3]) == "--target" &&
         (target == "cg" || target == "glsl" || (target == "spirv" && argc == 7));
-    const bool compile = command == "compile" && argc == 7 && std::string_view(argv[3]) == "--stage" &&
+    const bool compile = command == "compile" &&
+        (argc == 7 || (argc == 8 && std::string_view(argv[7]) == "--sdk-header")) &&
+        std::string_view(argv[3]) == "--stage" &&
         (std::string_view(argv[4]) == "vertex" || std::string_view(argv[4]) == "fragment") &&
         std::string_view(argv[5]) == "-o";
     if ((argc != 3 && !json && !expand && !deps && !decompile && !compile) ||
@@ -411,7 +413,7 @@ int main(int argc, char** argv) try {
     if (!file.read(argv[2])) return 1;
     if (compile) {
         auto stage = std::string_view(argv[4]) == "vertex" ? GXP_STAGE_VERTEX : GXP_STAGE_FRAGMENT;
-        return compile_shader(file.data, argv[2], stage, argv[6]) ? 0 : 1;
+        return compile_shader(file.data, argv[2], stage, argv[6], argc == 8) ? 0 : 1;
     }
     if (!file.parse(argv[2])) return 1;
     const auto& program = file.program;
