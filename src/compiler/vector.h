@@ -1,3 +1,26 @@
+/* F32 scalar forms shared by color, refraction and lighting. Operands
+ * use physical word addresses. Internal i0..i2 alias pairs 60..62. */
+static uint64_t f32_dst(unsigned word) {
+    return (word/2<<22) | (UINT64_C(1)<<(39+(word&1)));
+}
+
+static uint64_t f32_mul(unsigned dst, unsigned a, unsigned b) {
+    return UINT64_C(0x0880080000000000) | f32_dst(dst) | (a/2<<6) | b/2 |
+           ((a&1) ? UINT64_C(0x0004000000248000) : 0) | ((uint64_t)(b&1)<<44);
+}
+
+/* MAD with two register inputs and a register or SA addend. */
+static uint64_t f32_mad(unsigned dst, unsigned a, unsigned b, Reg c) {
+    return UINT64_C(0x0080080000000000) | f32_dst(dst) | (a/2<<12) | ((a&1)<<18) |
+           (b/2<<6) | ((b&1)<<20) | c.word/2 | ((uint64_t)(c.word&1)<<45) |
+           ((uint64_t)c.bank<<28);
+}
+
+static uint64_t f32_scale(unsigned dst, unsigned internal, unsigned factor) {
+    return UINT64_C(0x18e1880000018000) | f32_dst(dst) | (internal<<28) |
+           ((factor&1)<<6) | factor/2;
+}
+
 /* Final scheduling uses physical word numbers. Do not pair across branch
  * targets or when a second lane needs the result of the first lane. */
 static int adjacent(Reg x, Reg y) {
@@ -1533,8 +1556,9 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
             im->loaded_words += 4;
         else local = 0;
     }
-    unsigned glossy_tail = selections == 5 ? surface_lights(im,ops,tail) : 0;
-    if (glossy_tail && glossy_tail < 4 && schedule_short_lights(im,ops+tail,glossy_tail)) return;
+    unsigned exponent = 0;
+    unsigned glossy_tail = selections == 5 ? surface_lights(im,ops,tail,&exponent) : 0;
+    if (glossy_tail && glossy_tail < 4 && schedule_short_lights(im,ops+tail,glossy_tail,exponent)) return;
     forward_destinations(im,ops,tail,label,live);
     physical_liveness(im,ops,live,0,NULL);
     ColorSum colors = delay_colors(im,ops,tail,label,live);
@@ -1920,6 +1944,6 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
     im->count = out;
     layout_returns(im,ops,pc,folded,&normal_pc);
     if (local) stage_return_inputs(im);
-    if (glossy_tail == 4) schedule_final_gloss(im);
+    if (glossy_tail == 4) schedule_final_gloss(im,exponent);
     else if (projection) schedule_surface(im,ops,count,normal_start,normal_pc-1,projection);
 }

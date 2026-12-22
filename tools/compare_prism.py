@@ -1,4 +1,4 @@
-"""Rebuild Prism lighting variants and compare full files and USSE with a local SDK."""
+"""Compare Prism variants and independent color expressions with a local SDK."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -6,7 +6,37 @@ import tempfile
 from compare_cg import compile_sdk, instruction_streams, run
 
 
-def variants(folder):
+def powers(count):
+    if count == 1:
+        return range(3, 8)
+    if count == 2:
+        return range(4, 8)
+    if count == 3:
+        return range(4, 7)
+    return range(2, 9)
+
+
+def color_expressions():
+    for lane in ("uv.x", "uv.y"):
+        for op in ("*", "+", "-"):
+            yield f"gain {op} {lane}"
+        yield f"{lane} - gain"
+        for other in ("uv.x", "uv.y"):
+            yield f"{lane} * gain + {other}"
+            yield f"gain + {lane} * {other}"
+            yield f"gain * ({lane} + {other})"
+            yield f"gain * ({lane} - {other})"
+        for exponent in range(2, 9):
+            yield "gain * (" + "*".join([lane] * exponent) + ")"
+    # Exercise every X/Y split and a second source order.
+    for n in range(2, 9):
+        for split in range(1, n):
+            factors = ["uv.x"] * split + ["uv.y"] * (n - split)
+            for order in (factors, reversed(factors)):
+                yield "gain * (" + "*".join(order) + ")"
+
+
+def variants(folder, all_powers=False):
     root = Path(__file__).resolve().parents[1] / "examples/vita/prism"
     source = (root / "prism_f.cg").read_text()
     matched = []
@@ -33,23 +63,40 @@ def variants(folder):
             path.write_text(changed)
             yield path
     yield root / "prism_f.cg"
-    for power in (2, 3, 4, 6, 7, 8):
-        path = folder / f"power{power}.cg"
-        path.write_text(source.replace("x*x*x*x*x", "*".join(["x"] * power)))
-        yield path
+    for count, text in matched:
+        changed = (text.replace("0.045", "0.065").replace("0.31831", "0.29")
+                   .replace("6.0", "5.2").replace("0.39", "0.38")
+                   .replace("tint[6]", "ambient_row").replace("tint[7]", "tint[6]")
+                   .replace("ambient_row", "tint[7]"))
+        for power in (range(2, 9) if all_powers else powers(count)):
+            for label, shader in (("power", text), ("mixed", changed)):
+                if power == 5 and label == "power":
+                    continue
+                path = folder / f"{label}{count}_{power}.cg"
+                path.write_text(shader.replace("x*x*x*x*x", "*".join(["x"] * power)))
+                yield path
     yield root / "glass_f.cg"
+    for i, expr in enumerate(color_expressions()):
+        path = folder / f"color_math{i}.cg"
+        path.write_text("float4 main(float2 uv : TEXCOORD0, uniform float4 gain) : COLOR {"
+                        f" return {expr}; }}")
+        yield path
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gxputils")
     parser.add_argument("psp2cgc")
+    parser.add_argument("--all-powers", action="store_true",
+                        help="include unmatched light/power pairs and fail on any difference")
     args = parser.parse_args()
     failed = []
+    total = 0
     print("Variant          Primary    Secondary  File    (generated/SDK counts, = identical)")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        for path in variants(folder):
+        for path in variants(folder, args.all_powers):
+            total += 1
             ours = folder / (path.stem + ".gxp")
             sdk = folder / (path.stem + ".sdk.gxp")
             compile_sdk(args.psp2cgc, path, "fragment", sdk)
@@ -65,8 +112,9 @@ def main():
             print(f"{path.stem:16} {fields[0]:10} {fields[1]:10} {'exact' if same else 'diff'}")
             if not same:
                 failed.append(path.stem)
+    print(f"{total-len(failed)}/{total} identical GXP files")
     if failed:
-        raise SystemExit("Lost SDK parity for " + ", ".join(failed))
+        raise SystemExit("SDK differences for " + ", ".join(failed))
 
 
 if __name__ == "__main__":

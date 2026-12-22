@@ -133,7 +133,9 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Match complete named SDK binaries for five and six lights, three material or uniform variants of each, and six-light environment Fresnel powers two through eight.
 - [x] Match complete named SDK binaries for one through four lights. Compare live Cg and GLSL with all 15 SDK RGB views per layout in Vita3K OpenGL.
 - [x] Verify swapped ambient and key color bindings for all six light counts against the SDK.
-- [ ] Extend alternate Fresnel powers to shorter lighting layouts and test combinations of changes.
+- [x] Schedule uniform RGBA arithmetic and UV products outside the lighting pass. Match the SDK on 94 independent color expressions.
+- [x] Match original and combined material, environment and binding changes on 33 of 42 light count and Fresnel power pairs. Four through six lights cover powers two through eight.
+- [ ] Close the remaining nine pairs in [the full SDK comparison](docs/COMPILER.md#ggx-variant-comparisons). One light lacks powers 2 and 8, two lights lack 2, 3 and 8, and three lights lack 2, 3, 7 and 8.
 - [ ] Check the three-highlight schedule on physical Vita hardware.
 - [x] Confirm that 01.50 renders on physical Vita.
 - [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.

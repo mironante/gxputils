@@ -3,27 +3,6 @@
  * i2 at pairs 61 and 62. */
 enum { LIGHT_I1 = 122, LIGHT_I2 = 124 };
 
-static uint64_t light_dst(unsigned word) {
-    return (word/2<<22) | (UINT64_C(1)<<(39+(word&1)));
-}
-
-static uint64_t light_mul(unsigned dst, unsigned a, unsigned b) {
-    return UINT64_C(0x0880080000000000) | light_dst(dst) | (a/2<<6) | b/2 |
-           ((a&1) ? UINT64_C(0x0004000000248000) : 0) | ((uint64_t)(b&1)<<44);
-}
-
-/* MAD with two register inputs and a register or SA addend. */
-static uint64_t light_mad(unsigned dst, unsigned a, unsigned b, Reg c) {
-    return UINT64_C(0x0080080000000000) | light_dst(dst) | (a/2<<12) | ((a&1)<<18) |
-           (b/2<<6) | ((b&1)<<20) | c.word/2 | ((uint64_t)(c.word&1)<<45) |
-           ((uint64_t)c.bank<<28);
-}
-
-static uint64_t light_scale(unsigned dst, unsigned internal, unsigned factor) {
-    return UINT64_C(0x18e1880000018000) | light_dst(dst) | (internal<<28) |
-           ((factor&1)<<6) | factor/2;
-}
-
 static uint64_t light_rcp_dot(unsigned dst, unsigned direction) {
     return UINT64_C(0x20847010e0050880) | (dst<<21) | direction/2 |
            ((uint64_t)(direction&1)<<48);
@@ -57,7 +36,19 @@ static const LightRegs *light_registers(unsigned fills, unsigned power) {
         {{28,30},  12,  4, 24, 20, 8,  14,10,23,36,46,44,  40,38,20,32},
         {{36,42},  14,  4, 30,  8,22,  12, 2,21,34,38,44,  26,46, 4,22}
     };
-    if (fills == 4) return plans;
+    if (fills == 4) {
+        static const LightRegs compact[] = {
+            {{32,36},6,12,28,8,4,22,20,23,34,42,44,38,46,24,20},
+            {{32,36},6,8,28,12,4,22,20,23,34,42,46,38,44,24,20},
+            {{28,34},12,4,24,20,8,14,10,23,36,44,46,38,42,20,30},
+            {{28,30},12,4,24,20,8,14,10,23,36,46,44,38,42,20,32}
+        };
+        static const LightRegs quadratic = {{40,44},12,4,34,8,20,14,2,21,28,38,46,30,48,4,24};
+        if (power == 2) return &quadratic;
+        if (power == 3 || power == 4) return compact+power-3;
+        if (power >= 6) return compact+(power == 8 ? 3 : 2);
+        return plans;
+    }
     /* The quadratic case pairs its only multiply with the complement
      * move. Longer chains share a plan once their live ranges stabilize. */
     if (power == 2) return plans+6;
@@ -77,13 +68,13 @@ typedef struct {
 static int highlight(const uint64_t *p, const Lighting *l, unsigned index) {
     unsigned v = 42+index;
     return p[0] == dot_xyz(LIGHT_I1,(Reg){SA,l->half_vector[index]},0) &&
-           p[1] == clamp_x(36,61) && p[2] == light_mul(36,36,36) &&
-           p[3] == light_mad(LIGHT_I2,36,15,l->one) &&
-           p[4] == light_mad(LIGHT_I1,v,34,l->k) &&
+           p[1] == clamp_x(36,61) && p[2] == f32_mul(36,36,36) &&
+           p[3] == f32_mad(LIGHT_I2,36,15,l->one) &&
+           p[4] == f32_mad(LIGHT_I1,v,34,l->k) &&
            p[5] == (UINT64_C(0x20c02c001009a480) | (24u<<21) | 20u) &&
-           p[6] == light_mad(LIGHT_I2,LIGHT_I1,24,l->epsilon) &&
+           p[6] == f32_mad(LIGHT_I2,LIGHT_I1,24,l->epsilon) &&
            p[7] == light_rcp_dot(2,l->incidence[index]) &&
-           p[8] == light_mul(36,21,LIGHT_I2);
+           p[8] == f32_mul(36,21,LIGHT_I2);
 }
 
 /* Check the entire material region before moving a dot or delaying a
@@ -114,12 +105,12 @@ static int match_lighting(const uint64_t *p, Lighting *l) {
         p[11] != UINT64_C(0x088418803fa4924f) ||
         p[12] != (UINT64_C(0x20c02c00d009a480) | (21u<<21) | 25u) ||
         p[13] != UINT64_C(0x18e18880d401804e)) return 0;
-    if (h[0] != light_mul(36,15,15) || h[1] != UINT64_C(0x0080290431d0024a) ||
-        h[2] != light_mad(36,36,15,l->one) || h[3] != UINT64_C(0x088018a03440140f) ||
-        h[4] != light_mad(24,14,34,l->k) || h[5] != light_mad(20,0,34,l->k) ||
-        h[6] != light_mul(24,24,20) || h[7] != light_mul(9,36,36) ||
-        h[8] != light_mad(LIGHT_I2,9,24,l->epsilon) ||
-        h[9] != light_rcp_dot(2,l->incidence[0]) || h[10] != light_mul(36,21,LIGHT_I2)) return 0;
+    if (h[0] != f32_mul(36,15,15) || h[1] != UINT64_C(0x0080290431d0024a) ||
+        h[2] != f32_mad(36,36,15,l->one) || h[3] != UINT64_C(0x088018a03440140f) ||
+        h[4] != f32_mad(24,14,34,l->k) || h[5] != f32_mad(20,0,34,l->k) ||
+        h[6] != f32_mul(24,24,20) || h[7] != f32_mul(9,36,36) ||
+        h[8] != f32_mad(LIGHT_I2,9,24,l->epsilon) ||
+        h[9] != light_rcp_dot(2,l->incidence[0]) || h[10] != f32_mul(36,21,LIGHT_I2)) return 0;
     unsigned key = l->color[0];
     if (h[11] != pack_xyz((Reg){TEMP,26},2) || h[12] != UINT64_C(0x08a41ba43f44134f) ||
         h[13] != (UINT64_C(0x18b18b80df512000) | l->fresnel/2 | ((l->fresnel&1)<<6)) ||
@@ -127,11 +118,11 @@ static int match_lighting(const uint64_t *p, Lighting *l) {
         h[16] != pack_xyz((Reg){SA,l->ambient},2) ||
         h[17] != (UINT64_C(0x18b18980d1512100) | ((key&1)<<6) | key/2) ||
         h[18] != (UINT64_C(0x18b18880d3c8a000) | ((key&1)<<6) | (key+2)/2) ||
-        h[19] != clamp_x(42,1) || !highlight(h+20,l,1) || h[29] != light_mul(12,43,36) ||
+        h[19] != clamp_x(42,1) || !highlight(h+20,l,1) || h[29] != f32_mul(12,43,36) ||
         h[30] != clamp_x(44,1) || !highlight(h+31,l,2)) return 0;
     if (!(l->color[2]&1) || (l->color[3]&1) ||
         h[40] != (UINT64_C(0x08805b803f400180) | l->color[2]/2) ||
-        h[41] != light_mul(LIGHT_I2,44,36) || h[42] != light_color(0,l->color[3]) ||
+        h[41] != f32_mul(LIGHT_I2,44,36) || h[42] != light_color(0,l->color[3]) ||
         h[43] != UINT64_C(0x40c00d9c0fc1851e) ||
         h[44] != UINT64_C(0x18b189801151210d) || h[45] != UINT64_C(0x18b1888013c8a08d) ||
         h[46] != clamp_x(45,1)) return 0;
@@ -166,13 +157,23 @@ static int match_lighting(const uint64_t *p, Lighting *l) {
     unsigned src = 14;
     for (unsigned j = 2; j <= l->power; ++j) {
         unsigned dst = j&1 ? 11 : j == l->power ? 14 : 10;
-        if (*f++ != light_mul(dst,src,14)) return 0;
+        if (*f++ != f32_mul(dst,src,14)) return 0;
         src = dst;
     }
     return f[0] == h[11] && f[1] == h[12] &&
            f[2] == (UINT64_C(0x18b18b801f512000) | ((src&1)<<6) | src/2) &&
            f[3] == UINT64_C(0x18e18b800f11813d) && f[4] == UINT64_C(0x40c00d9c0fc18c0c) &&
            (f[5]&~UINT64_C(127)) == UINT64_C(0x18b18b80cf112000);
+}
+
+/* The paired square delays the view subtraction. Preserve these
+ * scalar products through projection and the two dependent taps. */
+static unsigned view_product(const Lighting *l) {
+    return l->fills == 3 ? 36 : l->fills == 4 ? 42 : 40;
+}
+
+static unsigned fill_product(const Lighting *l) {
+    return l->fills == 4 ? 22 : 20;
 }
 
 /* While i0 holds the normal, issue the two half-angle dots back to
@@ -182,49 +183,49 @@ static void schedule_key(uint64_t *out, const uint64_t *p, const Lighting *l) {
     const uint64_t *h = p+14;
     const LightRegs *r = l->regs;
     uint64_t *q = out;
-    *q++ = (h[1]&~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) | light_dst(r->offset);
+    *q++ = (h[1]&~((UINT64_C(63)<<22)|(UINT64_C(3)<<39))) | f32_dst(r->offset);
     *q++ = dot_xyz(LIGHT_I2,(Reg){SA,l->half_vector[1]},0);
     *q++ = clamp_x(124,62);
     *q++ = UINT64_C(0x20841810e0088880) | (r->squares<<21) | l->half_vector[2]/2;
     *q++ = clamp_x(124,62);
-    *q++ = light_scale(r->squares+1,2,LIGHT_I2);
+    *q++ = f32_scale(r->squares+1,2,LIGHT_I2);
 
     /* Reuse the square still in i1 to form 1-k. Keep the view term
      * in PA0.x across the key light, diffuse sum and environment reads. */
-    *q++ = UINT64_C(0x008028a0f003d000) | light_dst(r->visibility) | (29u/2<<6) | l->one.word/2 | (1u<<20);
+    *q++ = UINT64_C(0x008028a0f003d000) | f32_dst(r->visibility) | (29u/2<<6) | l->one.word/2 | (1u<<20);
     if (l->paired_square) {
         /* Delay 1-N.V until the single square can issue with the RGB
          * move. Keep the view and visibility product across diffuse. */
-        *q++ = light_mad(40,r->visibility,r->view,l->k);
+        *q++ = f32_mad(view_product(l),r->visibility,r->view,l->k);
     } else {
-        *q++ = light_mad(0,r->visibility,0,l->k) | (UINT64_C(2)<<32);
+        *q++ = f32_mad(0,r->visibility,0,l->k) | (UINT64_C(2)<<32);
         *q++ = UINT64_C(0x08a418a430041000) | (r->view/2<<22) | l->one.word/2;
     }
     *q++ = UINT64_C(0x08a519a410041001) | (r->complement/2<<22) | (r->reflectance/2<<6);
     *q++ = UINT64_C(0x08c118a810041001) | ((r->complement/2+1)<<22) | ((r->reflectance+2)/2<<6);
     *q++ = p[3];
     *q++ = clamp_x(122,61);
-    *q++ = light_scale(LIGHT_I1,1,LIGHT_I1);
-    *q++ = light_mad(LIGHT_I1,LIGHT_I1,r->offset,l->one);
-    *q++ = light_scale(LIGHT_I1,1,LIGHT_I1);
-    *q++ = light_mad(LIGHT_I2,r->visibility,r->key,l->k);
+    *q++ = f32_scale(LIGHT_I1,1,LIGHT_I1);
+    *q++ = f32_mad(LIGHT_I1,LIGHT_I1,r->offset,l->one);
+    *q++ = f32_scale(LIGHT_I1,1,LIGHT_I1);
+    *q++ = f32_mad(LIGHT_I2,r->visibility,r->key,l->k);
     /* Pair the denominator product with the last fill-light dot,
      * then the reciprocal with the penultimate fill-light dot. */
     unsigned last = l->fills == 4 ? l->incidence[2] : (unsigned)(h[47]&63)*2;
     if (l->paired_square) {
         *q++ = UINT64_C(0x20841812d0088480) | last/2;
-        *q++ = light_mad(LIGHT_I2,0,40,l->epsilon) | (UINT64_C(4)<<32);
-        *q++ = light_rcp_dot(0,l->incidence[2]) | (UINT64_C(2)<<32);
+        *q++ = f32_mad(LIGHT_I2,0,view_product(l),l->epsilon) | (UINT64_C(4)<<32);
+        *q++ = light_rcp_dot(0,l->incidence[l->fills == 4 ? 0 : 2]) | (l->fills == 4 ? 0 : UINT64_C(2)<<32);
     } else {
         *q++ = UINT64_C(0x20841812d0288480) | last/2;
-        *q++ = light_mad(LIGHT_I2,1,0,l->epsilon) | (UINT64_C(4)<<32) | (UINT64_C(2)<<30);
+        *q++ = f32_mad(LIGHT_I2,1,0,l->epsilon) | (UINT64_C(4)<<32) | (UINT64_C(2)<<30);
         *q++ = l->fills == 4 ? light_rcp_dot(2,l->incidence[0]) : light_rcp_dot(0,l->incidence[2]);
     }
-    *q++ = light_scale(LIGHT_I2,2,r->scale);
-    *q++ = light_scale(r->specular,2,r->key);
+    *q++ = f32_scale(LIGHT_I2,2,r->scale);
+    *q++ = f32_scale(r->specular,2,r->key);
     if (l->fills == 4) {
-        *q++ = clamp_x(0,61);
-        *q++ = clamp_x(LIGHT_I1,1);
+        *q++ = clamp_x(0,61) | ((uint64_t)l->paired_square<<33);
+        *q++ = clamp_x(LIGHT_I1,l->paired_square ? 0 : 1);
         return;
     }
     *q++ = clamp_x(l->paired_square ? 0 : 2,61);
@@ -242,7 +243,7 @@ static void schedule_fresnel(uint64_t *out, const uint64_t *p, const Lighting *l
     unsigned key = l->color[0];
     if (l->fills == 4) {
         /* Keep the first fill weight in i1 and seed i2 with key RGB. */
-        *q++ = UINT64_C(0x08c00b84cfa88007) | (key/2<<6);
+        *q++ = UINT64_C(0x08c00b84cfa88000) | (key/2<<6) | r->key/2;
         *q++ = UINT64_C(0x18b18b80df412100) | ((l->color[1]&1)<<6) | l->color[1]/2;
     } else {
         *q++ = UINT64_C(0x08a40b84cf440000) | (key/2<<6) | r->key/2;
@@ -260,26 +261,26 @@ static void schedule_fresnel(uint64_t *out, const uint64_t *p, const Lighting *l
     *q++ = (d[4]&~(UINT64_C(63)<<22)) | ((r->diffuse/2+1)<<22);
 
     if (l->paired_square) {
-        *q++ = light_mad(20,r->visibility,r->direction[1],l->k);
-        *q++ = light_mad(2,r->visibility,r->direction[0],l->k);
+        *q++ = f32_mad(fill_product(l),r->visibility,r->direction[1],l->k);
+        *q++ = f32_mad(2,r->visibility,r->direction[0],l->k);
         *q++ = UINT64_C(0x08a418a43f441000) | (r->view/2<<6) | l->one.word/2;
         *q++ = UINT64_C(0x20c4240220161780) | r->complement/2; /* square || move 1-F0 */
     } else {
-        *q++ = light_mul(l->power == 2 ? 0 : LIGHT_I1,r->view,r->view);
+        *q++ = f32_mul(l->power == 2 ? 0 : LIGHT_I1,r->view,r->view);
         for (unsigned j = 3; j <= l->power; ++j)
-            *q++ = light_scale(j == l->power ? 0 : LIGHT_I1,1,r->view);
+            *q++ = f32_scale(j == l->power ? 0 : LIGHT_I1,1,r->view);
         *q++ = pack_xyz((Reg){TEMP,r->complement},2);
     }
     *q++ = pack_xyz((Reg){TEMP,r->reflectance},1);
     *q++ = UINT64_C(0x18b1898020111000) | ((uint64_t)l->paired_square<<31) | (r->environment/2<<22);
     *q++ = UINT64_C(0x18b1888020089000) | ((uint64_t)l->paired_square<<31) | ((r->environment/2+1)<<22);
     if (!l->paired_square) {
-        *q++ = light_mad(6,r->visibility,r->direction[1],l->k);
-        *q++ = light_mad(2,r->visibility,r->direction[0],l->k);
+        *q++ = f32_mad(6,r->visibility,r->direction[1],l->k);
+        *q++ = f32_mad(2,r->visibility,r->direction[0],l->k);
     }
     *q++ = UINT64_C(0x18b18b80ef511000) | ((l->fresnel&1)<<6) | l->fresnel/2;
     *q++ = UINT64_C(0x18e18980d0118100) | ((key&1)<<6) | (r->key_rgb/2<<22) | key/2;
-    if (key&1) *q++ = UINT64_C(0x08c02088c448803d) | ((key+2)/2<<6);
+    if (key&1) *q++ = UINT64_C(0x08c02088c008803d) | ((r->key_rgb/2+1)<<22) | ((key+2)/2<<6);
     else *q++ = UINT64_C(0x18e18080d0098500) | ((r->key_rgb/2+1)<<22) | (key+2)/2;
 }
 
@@ -294,7 +295,7 @@ static void schedule_reflections(uint64_t *out, const uint64_t *env, const Light
     uint64_t pa = (uint64_t)(l->paired_square || resident_base)<<33;
     if (resident_base) {
         *q++ = UINT64_C(0x08004182b0000000) | (env[0]&63);
-        *q++ = UINT64_C(0x0824418420841000) | (r->projection/2<<6);
+        *q++ = UINT64_C(0x0824418420041000) | (l->paired_square ? 0u : 2u<<22) | (r->projection/2<<6);
     } else {
         *q++ = (env[0]&~(UINT64_C(1)<<43)) | pa;
         *q++ = (l->paired_square ? UINT64_C(0x0824418420041000) : UINT64_C(0x0824418400841000)) | (r->projection/2<<6);
@@ -316,27 +317,27 @@ static void schedule_reflections(uint64_t *out, const uint64_t *env, const Light
         /* Issue the environment product alongside the second GGX
          * denominator. Use i1 for the weighted color after the divide. */
         *q++ = UINT64_C(0x00a0298030000000) | (61u<<22) | (r->squares/2<<12) | (r->offset/2<<6) | l->one.word/2;
-        *q++ = UINT64_C(0x18e188801f858014);
+        *q++ = UINT64_C(0x18e188801f858000) | view_product(l)/2;
         *q++ = UINT64_C(0x2084385200088780) | r->environment/2;
-        *q++ = light_mad(LIGHT_I2,0,20,l->epsilon) | (UINT64_C(4)<<32);
-        *q++ = UINT64_C(0x20807802200918a8);
-        *q++ = light_scale(LIGHT_I2,2,r->direction[1]);
+        *q++ = f32_mad(LIGHT_I2,0,fill_product(l),l->epsilon) | (UINT64_C(4)<<32);
+        *q++ = UINT64_C(0x2080780220091880) | view_product(l);
+        *q++ = f32_scale(LIGHT_I2,2,r->direction[1]);
         *q++ = UINT64_C(0x18e188809f418000);
-        *q++ = light_mad(LIGHT_I1,LIGHT_I1,2,l->epsilon);
+        *q++ = f32_mad(LIGHT_I1,LIGHT_I1,2,l->epsilon);
         *q++ = UINT64_C(0x20c02400101d1880) | r->scale;
     } else {
         *q++ = UINT64_C(0x00a0298030000000) | (2u<<22) | (r->squares/2<<12) | (r->offset/2<<6) | l->one.word/2;
         *q++ = resident_base ? UINT64_C(0x0880190000000002) : UINT64_C(0x0880190280000002); /* PA0.y = PA0.x * r4.y */
         *q++ = resident_base ? UINT64_C(0x08a4498400040002) : UINT64_C(0x08a4498480040002); /* r0.xy = PA0.xy * r4.xy */
-        *q++ = light_mad(LIGHT_I1,1,6,l->epsilon);
+        *q++ = f32_mad(LIGHT_I1,1,6,l->epsilon);
         *q++ = UINT64_C(0x20843012001c0780) | r->environment/2; /* i0 *= environment Fresnel || PA0 = rcp(i1) */
-        *q++ = light_mul(LIGHT_I1,0,r->direction[1]) | (UINT64_C(2)<<30);
-        *q++ = light_mul(LIGHT_I2,0,4);
-        *q++ = light_mad(LIGHT_I2,LIGHT_I2,2,l->epsilon);
+        *q++ = f32_mul(LIGHT_I1,0,r->direction[1]) | (UINT64_C(2)<<30);
+        *q++ = f32_mul(LIGHT_I2,0,4);
+        *q++ = f32_mad(LIGHT_I2,LIGHT_I2,2,l->epsilon);
         *q++ = UINT64_C(0x20c02400101d2480) | r->scale; /* r0 = i1 * scale || i1 = rcp(i2) */
     }
-    *q++ = light_scale(LIGHT_I1,1,r->direction[0]);
-    *q++ = light_scale(LIGHT_I1,1,r->scale);
+    *q++ = f32_scale(LIGHT_I1,1,r->direction[0]);
+    *q++ = f32_scale(LIGHT_I1,1,r->scale);
     unsigned sum = l->paired_square ? 61 : 62;
     *q++ = UINT64_C(0x18e18b80d0018140) | (sum<<22) | l->color[2]/2;
     *q++ = UINT64_C(0x00809982c0000000) | sum | (l->color[3]/2<<6);
@@ -364,8 +365,8 @@ static void schedule_highlights(Image *im, uint64_t *p, unsigned roughness_pc) {
     l.fills = compact ? 4 : 5;
     l.power = roughness_pc-(compact ? 105 : 108);
     if (l.power < 2 || l.power > max_power) return;
-    l.paired_square = !compact && l.power == 2;
-    unsigned shrink = compact || l.paired_square;
+    l.paired_square = l.power == 2;
+    unsigned shrink = (unsigned)compact + l.paired_square;
     unsigned tone = roughness_pc-13;
     if (im->temps > 49 || im->pa < 2 ||
         p[tone+5] != broadcast(2,TEMP,3,7) ||
@@ -406,9 +407,9 @@ static void schedule_highlights(Image *im, uint64_t *p, unsigned roughness_pc) {
     p[tone+17] = pack_xyz((Reg){TEMP,r->reflectance},2);
     if (l.paired_square) p[-4] = clamp_x(r->view,61);
     if (shrink) {
-        memmove(p+tone-1,p+tone,34*sizeof *p);
-        --im->code[2];
-        --im->count;
+        memmove(p+tone-shrink,p+tone,34*sizeof *p);
+        im->code[2] -= shrink;
+        im->count -= shrink;
     }
     memcpy(p,code,(tone-shrink)*sizeof *code);
     /* The paired squares occupy XY. The offset occupies X only. */

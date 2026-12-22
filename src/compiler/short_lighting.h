@@ -59,7 +59,8 @@ static const SurfaceRows surface_rows[] = {
     {18,58,41,78,47,57,82,60,75,63,69,38}
 };
 
-static unsigned surface_lights(const Image *im, const ScalarOp *ops, unsigned tail) {
+static unsigned surface_lights(const Image *im, const ScalarOp *ops, unsigned tail,
+                               unsigned *exponent) {
     unsigned lights = 0;
     for (unsigned i = 0; i < 4; ++i)
         if (im->load_count == surface_rows[i].loads) lights = i+1;
@@ -176,7 +177,13 @@ static unsigned surface_lights(const Image *im, const ScalarOp *ops, unsigned ta
     unsigned x = trace_op(&t,'-',nv,31,0);
     for (unsigned j = 0; j < 3; ++j) f[j] = lights == 1 ? complement[j] : trace_op(&t,'-',f0[j],31,0);
     unsigned power = x;
-    for (unsigned j = 0; j < 4; ++j) power = trace_op(&t,'*',power,x,0);
+    unsigned degree = 1;
+    while (!t.failed && t.pc < tail && ops[t.pc].kind == '*' && degree < 8) {
+        power = trace_op(&t,'*',power,x,0);
+        ++degree;
+    }
+    if (degree < 2 || (lights == 3 && (degree < 4 || degree > 6))) return 0;
+    *exponent = degree;
     for (unsigned j = 0; j < 3; ++j) f[j] = trace_op(&t,'F',f[j],power,f0[j]);
     for (unsigned j = 0; j < 3; ++j) n[j] = trace_op(&t,'*',n[j],n[j],0);
     for (unsigned j = 0; j < 3; ++j) n[j] = trace_op(&t,'*',n[j],f[j],0);
@@ -197,21 +204,46 @@ static unsigned surface_lights(const Image *im, const ScalarOp *ops, unsigned ta
 
 /* Keep base RGB in i1 until the last diffuse multiply. The normal
  * leaves i0 only after its Z lane has been saved for projection. */
-static void schedule_final_gloss(Image *im) {
+static void schedule_final_gloss(Image *im, unsigned power) {
+    unsigned old_tone = 137+power, removed = power < 4 ? 23 : 22;
+    unsigned tone = old_tone-removed;
     uint64_t *w = im->code;
-    if (!im->staged_xy || im->count != 173 || im->predicate_count != 18 ||
+    if (!im->staged_xy || im->count != old_tone+31 || im->predicate_count != 18 ||
         w[2] != (UINT64_C(0xf900004000000000) | (im->count-11)) ||
         w[7] != UINT64_C(0x08244184b3041005) || w[18] != UINT64_C(0x2000390002c6939b) ||
         w[120] != UINT64_C(0x18618180c0098137) || w[122] != UINT64_C(0x00208180f0002384) ||
         w[124] != UINT64_C(0x00208180f0002383) || w[129] != UINT64_C(0x18a18b940f5d0116) ||
         w[130] != UINT64_C(0x18b18b801f11000b) || w[131] != UINT64_C(0x18e18b800f11813c) ||
-        w[142] != UINT64_C(0x18a18b84cf9d0040) || w[155] != broadcast(1,TEMP,22,7) ||
-        w[159] != pack_xyz((Reg){TEMP,8},2)) return;
-    const LightRegs regs = {{32,36},6,4,28,8,4,14,12,38,34,40,46,42,48,20,24};
+        w[old_tone] != UINT64_C(0x18a18b84cf9d0040) || w[old_tone+13] != broadcast(1,TEMP,22,7) ||
+        w[old_tone+17] != pack_xyz((Reg){TEMP,8},2)) return;
+    LightRegs regs = {{32,36},6,4,28,8,4,14,12,38,34,40,46,42,48,20,24};
+    if (power == 2) {
+        regs = (LightRegs){{42,46},12,4,38,4,14,8,2,48,26,32,44,28,34,4,22};
+    } else if (power == 3) {
+        regs = (LightRegs){{34,38},6,4,30,8,4,14,12,44,28,36,46,40,48,20,24};
+    } else if (power == 4) {
+        regs.scale = 40;
+        regs.squares = 38;
+    } else if (power >= 6) {
+        regs.direction[1] = 34;
+        regs.projection = 36;
+        if (power >= 7) {
+            regs.direction[0] = 28;
+            regs.projection = 38;
+            regs.scale = 36;
+            regs.reflectance = 24;
+            regs.key_rgb = 30;
+            if (power == 8) {
+                regs.offset = 48;
+                regs.specular = 46;
+            }
+        }
+    }
     Lighting l = {0};
     l.regs = &regs;
     l.fills = 3;
-    l.power = 5;
+    l.power = power;
+    l.paired_square = power == 2;
     l.color[2] = 63;
     l.color[3] = 66;
     l.ambient = 82;
@@ -220,8 +252,8 @@ static void schedule_final_gloss(Image *im) {
     l.k = (Reg){TEMP,regs.k};
     const uint64_t relaxed = ~(UINT64_C(1)<<55);
     const uint64_t unprotected = ~(UINT64_C(1)<<43);
-    enum { first = 7, tone = 120, old_tone = 142, removed = old_tone-tone };
-    uint64_t code[tone], *q = code+first;
+    enum { first = 7 };
+    uint64_t code[115+8], *q = code+first;
 
     /* Signed normal reconstruction overlaps the independent paint tap. */
     *q++ = w[10]&relaxed;
@@ -238,12 +270,13 @@ static void schedule_final_gloss(Image *im) {
     *q++ = w[16];
     *q++ = w[17]-(8u<<12);
     *q++ = UINT64_C(0x200039000266938b);
-    *q++ = light_mul(LIGHT_I1,19,19)&relaxed;
-    *q++ = light_scale(0,1,19)&relaxed;
+    *q++ = f32_mul(LIGHT_I1,19,19)&relaxed;
+    *q++ = f32_scale(0,1,19)&relaxed;
     *q++ = dot_xyz(LIGHT_I1,(Reg){SA,41},0)&relaxed;
-    *q++ = clamp_x(2,61)&relaxed;
+    unsigned nv = l.paired_square ? regs.view : 2;
+    *q++ = clamp_x(nv,61)&relaxed;
     for (unsigned j = 0; j < 2; ++j)
-        *q++ = UINT64_C(0x18018800c03e4200) | light_dst(regs.projection+j) | (19+3*j);
+        *q++ = UINT64_C(0x18018800c03e4200) | f32_dst(regs.projection+j) | (19+3*j);
     const unsigned rows[] = {51,54,60};
     for (unsigned i = 0; i < 3; ++i) {
         uint64_t mask = i == 2 ? relaxed : ~UINT64_C(0);
@@ -255,38 +288,40 @@ static void schedule_final_gloss(Image *im) {
      * half-vector dot and reuse PA0 after the UV reads. */
     *q++ = pack_xyz((Reg){TEMP,8},1);
     *q++ = UINT64_C(0x18e18b80df518100) | 32u/2;
-    *q++ = light_mul(LIGHT_I2,0,19)&relaxed;
-    *q++ = UINT64_C(0x18618880e0018040) | light_dst(regs.scale) | 25u/2;
+    *q++ = f32_mul(LIGHT_I2,0,19)&relaxed;
+    *q++ = UINT64_C(0x18618880e0018040) | f32_dst(regs.scale) | 25u/2;
     *q++ = UINT64_C(0x008028a0ff84330b);
     *q++ = UINT64_C(0x18b1898010102043) | (regs.reflectance/2<<22);
     *q++ = UINT64_C(0x18b1888010082043) | ((regs.reflectance/2+1)<<22);
     *q++ = UINT64_C(0x080418803fa4924f);
     *q++ = UINT64_C(0x20051812e0088880) | 69u/2;
-    *q++ = UINT64_C(0x08001880b0000000) | light_dst(regs.k) | 29u/2;
-    *q++ = light_mad(regs.offset,0,19,(Reg){SA,21})&relaxed;
+    *q++ = UINT64_C(0x08001880b0000000) | f32_dst(regs.k) | 29u/2;
+    *q++ = f32_mad(regs.offset,0,19,(Reg){SA,21})&relaxed;
     *q++ = clamp_x(LIGHT_I2,62);
     *q++ = UINT64_C(0x20841810e0088880) | (regs.squares<<21) | 72u/2;
     *q++ = clamp_x(LIGHT_I2,62);
-    *q++ = light_scale(regs.squares+1,2,LIGHT_I2);
-    *q++ = UINT64_C(0x0028a4f010038f) | light_dst(regs.visibility);
-    *q++ = light_mad(0,regs.visibility,2,l.k)&relaxed;
-    *q++ = UINT64_C(0x08a418a43004104f) | (regs.view/2<<22);
+    *q++ = f32_scale(regs.squares+1,2,LIGHT_I2);
+    *q++ = UINT64_C(0x0028a4f010038f) | f32_dst(regs.visibility);
+    unsigned product = l.paired_square ? view_product(&l) : 0;
+    *q++ = f32_mad(product,regs.visibility,nv,l.k)&relaxed;
+    if (!l.paired_square) *q++ = UINT64_C(0x08a418a43004104f) | (regs.view/2<<22);
     *q++ = UINT64_C(0x08a519a410041001) | (regs.complement/2<<22) | (regs.reflectance/2<<6);
     *q++ = UINT64_C(0x08c118a810041001) | ((regs.complement/2+1)<<22) | ((regs.reflectance/2+1)<<6);
 
     /* Keep i1 live across the key distribution and visibility terms. */
     *q++ = dot_xyz(LIGHT_I2,(Reg){SA,47},0)&relaxed;
     *q++ = clamp_x(LIGHT_I2,62)&relaxed;
-    *q++ = light_scale(LIGHT_I2,2,LIGHT_I2)&relaxed;
-    *q++ = light_mad(LIGHT_I2,LIGHT_I2,regs.offset,l.one)&relaxed;
-    *q++ = (light_scale(0,2,LIGHT_I2)&relaxed) | (UINT64_C(2)<<32);
-    *q++ = light_mad(LIGHT_I2,regs.visibility,regs.key,l.k)&relaxed;
-    *q++ = (light_scale(LIGHT_I2,2,0)&relaxed) | (UINT64_C(2)<<30);
-    *q++ = light_mad(LIGHT_I2,LIGHT_I2,0,l.epsilon)&relaxed;
-    *q++ = light_rcp_dot(2,78)&relaxed;
+    *q++ = f32_scale(LIGHT_I2,2,LIGHT_I2)&relaxed;
+    *q++ = f32_mad(LIGHT_I2,LIGHT_I2,regs.offset,l.one)&relaxed;
+    *q++ = (f32_scale(0,2,LIGHT_I2)&relaxed) | (UINT64_C(2)<<32);
+    *q++ = f32_mad(LIGHT_I2,regs.visibility,regs.key,l.k)&relaxed;
+    *q++ = (f32_scale(LIGHT_I2,2,0)&relaxed) | (UINT64_C(2)<<30);
+    *q++ = f32_mad(LIGHT_I2,LIGHT_I2,product,l.epsilon)&relaxed;
+    unsigned fill_dot = l.paired_square ? 0 : 2;
+    *q++ = light_rcp_dot(fill_dot,78)&relaxed;
     *q++ = UINT64_C(0x2040200a20150880) | regs.scale; /* scale || save normal Z */
-    *q++ = light_scale(regs.specular,2,regs.key);
-    *q++ = clamp_x(120,1);
+    *q++ = f32_scale(regs.specular,2,regs.key);
+    *q++ = clamp_x(120,fill_dot/2);
     *q++ = UINT64_C(0x08c00b84cfa88000) | (57u/2<<6) | regs.key/2;
     *q++ = UINT64_C(0x18b18b80cf012140) | 75u/2;
     for (unsigned j = 0; j < 2; ++j) {
@@ -295,17 +330,32 @@ static void schedule_final_gloss(Image *im) {
     }
     *q++ = UINT64_C(0x088418a03fa490cf);
     *q++ = UINT64_C(0x20814100cfad6380) | 19u/2; /* diffuse bias || scale base */
-    *q++ = UINT64_C(0x18e181800011813d) | (regs.diffuse/2<<22);
+    /* A cubic chain can issue the F0 move with the diffuse XY
+     * product. For a square, the move pairs with the square itself. */
+    if (power == 3)
+        *q++ = UINT64_C(0x2084351020160780) | (regs.diffuse<<20) | regs.reflectance/2;
+    else *q++ = UINT64_C(0x18e181800011813d) | (regs.diffuse/2<<22);
     *q++ = UINT64_C(0x08802880000d0f7c) | ((regs.diffuse/2+1)<<22);
 
-    *q++ = light_mul(120,regs.view,regs.view);
-    for (unsigned j = 2; j < l.power; ++j) *q++ = light_scale(120,0,regs.view);
-    *q++ = pack_xyz((Reg){TEMP,regs.complement},1);
-    *q++ = pack_xyz((Reg){TEMP,regs.reflectance},2);
+    if (l.paired_square) {
+        /* Both products are independent of the following view subtract. */
+        q[-1] &= unprotected;
+        *q++ = f32_mad(fill_product(&l),regs.visibility,regs.direction[1],l.k)&unprotected;
+        *q++ = f32_mad(2,regs.visibility,regs.direction[0],l.k);
+        *q++ = UINT64_C(0x08a418a43f04100f) | (regs.view/2<<6);
+        *q++ = UINT64_C(0x20c420000fb60080) | regs.complement/2;
+    } else {
+        *q++ = f32_mul(120,regs.view,regs.view);
+        for (unsigned j = 2; j < l.power; ++j) *q++ = f32_scale(120,0,regs.view);
+        *q++ = pack_xyz((Reg){TEMP,regs.complement},1);
+    }
+    if (power != 3) *q++ = pack_xyz((Reg){TEMP,regs.reflectance},2);
     *q++ = UINT64_C(0x18b189801011203c) | (regs.environment/2<<22);
     *q++ = UINT64_C(0x18b188801008a03c) | ((regs.environment/2+1)<<22);
-    *q++ = light_mad(6,regs.visibility,regs.direction[1],l.k);
-    *q++ = light_mad(2,regs.visibility,regs.direction[0],l.k);
+    if (!l.paired_square) {
+        *q++ = f32_mad(6,regs.visibility,regs.direction[1],l.k);
+        *q++ = f32_mad(2,regs.visibility,regs.direction[0],l.k);
+    }
     *q++ = UINT64_C(0x18b18b80df112000) | 50u/2;
     *q++ = UINT64_C(0x18e18180c0118140) | (regs.key_rgb/2<<22) | 57u/2;
     *q++ = UINT64_C(0x08c02088c008803c) | ((regs.key_rgb/2+1)<<22) | (59u/2<<6);
@@ -315,22 +365,24 @@ static void schedule_final_gloss(Image *im) {
     /* Only the skip edge spans this block. Keep the verified tone map,
      * diagnostic selects and both return arms, updating the two moves. */
     im->literals[21-6] = im->literals[27-6] = 0xbf800000u;
-    w[155] = broadcast(1,TEMP,19,7);
-    w[159] = pack_xyz((Reg){TEMP,regs.reflectance},2);
+    w[old_tone+13] = broadcast(1,TEMP,19,7);
+    w[old_tone+17] = pack_xyz((Reg){TEMP,regs.reflectance},2);
     memmove(w+tone,w+old_tone,(im->count-old_tone)*sizeof *w);
     memcpy(w+first,code+first,(tone-first)*sizeof *w);
     w[2] -= removed;
     im->count -= removed;
-    im->temps = regs.specular+1;
+    im->temps = (regs.specular > regs.offset ? regs.specular : regs.offset)+1;
+    if (regs.scale >= im->temps) im->temps = regs.scale+1;
     im->exact_temps = 1;
 }
 
 /* One or two load batches fit behind the staged selector. The complete
  * direction is only needed by the two short returns. Fetch it into the
  * expired selector after the comparisons, then finish on the Z gather. */
-static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights) {
+static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights, int view_first) {
     const SurfaceRows *r = surface_rows+lights-1;
-    unsigned src[14] = {32,36,r->project,r->project+(lights < 3 ? 3 : 6),r->half_row,r->view,
+    unsigned src[14] = {32,36,r->project,r->project+(lights < 3 ? 3 : 6),view_first ? r->view : r->half_row,
+                        view_first ? r->half_row : r->view,
                         lights == 1 ? r->key : r->key_color,lights == 1 ? r->key_color : r->key};
     unsigned n = 8, offsets[14], key = 0;
     if (lights == 3) {
@@ -350,7 +402,7 @@ static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights) {
         offsets[i] = im->loads[j].offset;
         if (src[i] == r->key) key = offsets[i];
         unsigned width = i == 1 ? (lights == 3 ? 2 : 3) :
-                         i == 0 || i == 4 || src[i] == r->key ? 4 : 3;
+                         i == 0 || src[i] == r->half_row || src[i] == r->key ? 4 : 3;
         if (im->loads[j].width != width) return 0;
     }
     if (offsets[1]+4 > im->uniforms || (lights == 3 &&
@@ -382,7 +434,7 @@ static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights) {
     for (unsigned i = 0; i < n; ++i) {
         im->loads[i].offset = offsets[i];
         im->loads[i].dst = i == 1 ? ambient+1 : dst;
-        im->loads[i].width = i < 2 || i == 4 ? 4 : 3;
+        im->loads[i].width = i < 2 || src[i] == r->half_row ? 4 : 3;
         dst += i == 1 ? 2 : im->loads[i].width;
     }
     uint64_t *sec = im->predicates;
@@ -403,6 +455,9 @@ static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights) {
 
 typedef struct {
     unsigned projection, rough, encoded, f0, view, environment, diffuse, key_rgb, temps;
+    unsigned power, nv, cube, key, base_xy, base_z;
+    int view_first;
+    unsigned incidence, scale, k, specular, fill_rgb;
 } ShortRegs;
 
 /* The environment taps share their projection and a single wait. The
@@ -427,10 +482,10 @@ static uint64_t *short_environment(uint64_t *q, const ShortRegs *r, unsigned ful
     *q++ = UINT64_C(0x18b18b80df110047);
     if (lights == 3) {
         *q++ = broadcast(1,TEMP,2,1);
-        *q++ = UINT64_C(0x18b18b801f01010b);
+        *q++ = UINT64_C(0x18b18b801f010100) | r->fill_rgb/2;
     }
     *q++ = pack_xyz((Reg){TEMP,r->key_rgb},1);
-    *q++ = UINT64_C(0x18b18b801f110000) | (lights == 3 ? 22u : 1u);
+    *q++ = UINT64_C(0x18b18b801f110000) | (lights == 3 ? r->specular/2 : 1u);
     *q++ = UINT64_C(0x18a18b84cf5d0040);
     *q++ = UINT64_C(0x20847400e0150780) | (full+22)/2;
     *q++ = UINT64_C(0x3080080800003e82);
@@ -486,7 +541,7 @@ static uint64_t *short_material(uint64_t *q, const ShortRegs *r, unsigned lights
     for (unsigned pass = 0; pass < 2; ++pass) {
         if (pass == fill) {
             for (unsigned j = 0; j < 2; ++j)
-                *q++ = UINT64_C(0x18018800c03e4000) | light_dst(r->projection+j) |
+                *q++ = UINT64_C(0x18018800c03e4000) | f32_dst(r->projection+j) |
                        (j ? 0x454u : 0x213u);
             if (!fill) {
                 *q++ = UINT64_C(0x3880052003080f00);
@@ -504,16 +559,25 @@ static uint64_t *short_material(uint64_t *q, const ShortRegs *r, unsigned lights
             }
         }
     }
-    *q++ = UINT64_C(0x000020a0f0145492) | light_dst(fill ? LIGHT_I1 : 120) |
-           (UINT64_C(1)<<(fill ? 43 : 55));
-    *q++ = UINT64_C(0x18218804001c0045) | light_dst(r->rough) |
-           (fill ? 0x1000u : UINT64_C(1)<<55);
-    if (!fill) *q++ = pack_xyz((Reg){TEMP,4},0);
+    /* A longer dependent chain advances N.V and frees i1 for the
+     * roughness interpolation. Assign the first result the higher pair. */
     uint64_t mask = fill ? relaxed : ~UINT64_C(0);
-    *q++ = dot_xyz(LIGHT_I1,(Reg){SA,48},0)&mask;
-    *q++ = clamp_x(fill ? 2 : 12,61)&mask;
-    *q++ = light_mul(LIGHT_I1,r->rough,r->rough)&mask;
-    *q++ = light_scale(fill ? 0 : 14,1,r->rough)&mask;
+    unsigned lane = fill || r->view_first;
+    if (r->view_first && !fill) {
+        *q++ = pack_xyz((Reg){TEMP,4},0);
+        *q++ = dot_xyz(LIGHT_I1,(Reg){SA,44},0);
+        *q++ = clamp_x(r->nv,61);
+    }
+    *q++ = (UINT64_C(0x008020a0f0145492) | f32_dst(lane ? LIGHT_I1 : 120) |
+            ((uint64_t)lane<<43))&mask;
+    *q++ = (UINT64_C(0x18a18804001c0045) | f32_dst(r->rough) | (lane<<12))&mask;
+    if (!r->view_first || fill) {
+        if (!fill) *q++ = pack_xyz((Reg){TEMP,4},0);
+        *q++ = dot_xyz(LIGHT_I1,(Reg){SA,r->view_first ? 44u : 48u},0)&mask;
+        *q++ = clamp_x(r->nv,61)&mask;
+    }
+    *q++ = f32_mul(LIGHT_I1,r->rough,r->rough)&mask;
+    *q++ = f32_scale(r->cube,1,r->rough)&mask;
     *q++ = pack_xyz((Reg){TEMP,8},2);
     *q++ = UINT64_C(0x18e18b80ef918110);
     return q;
@@ -529,41 +593,43 @@ static uint64_t *short_complement(uint64_t *q, unsigned dst, unsigned f0) {
  * to whether a diffuse fill dot can issue with the reciprocal. */
 static uint64_t *short_key(uint64_t *q, const ShortRegs *r, unsigned lights) {
     int solo = lights == 1;
-    unsigned key = solo ? 18 : 8, lane = solo ? 2 : 1, tmp = 120+2*lane;
-    *q++ = solo ? UINT64_C(0x20851110c0b40899) : dot_xyz(120,(Reg){SA,54},0);
+    unsigned key = r->key, lane = solo ? 2 : 1, tmp = 120+2*lane;
+    *q++ = solo ? UINT64_C(0x20851110c0140899) | (r->base_xy<<20) : dot_xyz(120,(Reg){SA,54},0);
     *q++ = clamp_x(key,60);
     *q++ = UINT64_C(0x008028a0ff04334c);
     if (solo) {
         *q++ = UINT64_C(0x18b18b802f500043);
-        *q++ = UINT64_C(0x38800d1001200f80);
+        *q++ = UINT64_C(0x38800d1001000f80) | (r->base_z/2<<18);
     } else {
-        *q++ = UINT64_C(0x18b1898024900043);
-        *q++ = UINT64_C(0x18b1888024c80043);
+        *q++ = UINT64_C(0x18b1898020100043) | (r->f0/2<<22);
+        *q++ = UINT64_C(0x18b1888020080043) | ((r->f0/2+1)<<22);
     }
-    *q++ = UINT64_C(0x08a418a43004118f) | (r->view/2<<22);
+    uint64_t complement = UINT64_C(0x08a418a43004100f) | (r->view/2<<22) | (r->nv/2<<6);
+    if (r->view >= 8) *q++ = complement;
     *q++ = UINT64_C(0x088018803f00100f) | (r->rough/2<<6);
     *q++ = solo ? UINT64_C(0x20c420000fd60082) : UINT64_C(0x20c420001f960082);
     *q++ = UINT64_C(0x18e18880c041804e) | ((unsigned)!solo<<28);
+    if (r->view < 8) *q++ = complement;
     *q++ = UINT64_C(0x008028a0f010038f) | ((solo ? 60u : 61u)<<12);
     if (solo) *q++ = UINT64_C(0x18a38b944f1d1041);
     else q = short_complement(q,16,r->f0);
-    *q++ = dot_xyz(tmp,(Reg){SA,44},solo ? 2 : 0);
+    *q++ = dot_xyz(tmp,(Reg){SA,r->view_first ? 47u : 44u},solo ? 2 : 0);
     *q++ = clamp_x(tmp,tmp/2);
-    uint64_t square = light_scale(0,lane,tmp) | (UINT64_C(2)<<32);
+    uint64_t square = f32_scale(0,lane,tmp) | (UINT64_C(2)<<32);
     *q++ = square;
-    *q++ = light_mad(tmp,14,r->rough,(Reg){SA,24});
-    *q++ = light_mad(tmp,0,tmp,(Reg){SA,31}) | (UINT64_C(1)<<34);
+    *q++ = f32_mad(tmp,r->cube,r->rough,(Reg){SA,24});
+    *q++ = f32_mad(tmp,0,tmp,(Reg){SA,31}) | (UINT64_C(1)<<34);
     *q++ = square;
-    *q++ = light_mad(tmp,0,key,(Reg){TEMP,2});
-    *q++ = light_scale(0,lane,0) | (UINT64_C(2)<<32) | (UINT64_C(2)<<30);
-    *q++ = light_mad(tmp,0,12,(Reg){TEMP,2});
-    *q++ = light_mad(tmp,0,tmp,(Reg){SA,23}) | (UINT64_C(1)<<34);
+    *q++ = f32_mad(tmp,0,key,(Reg){TEMP,2});
+    *q++ = f32_scale(0,lane,0) | (UINT64_C(2)<<32) | (UINT64_C(2)<<30);
+    *q++ = f32_mad(tmp,0,r->nv,(Reg){TEMP,2});
+    *q++ = f32_mad(tmp,0,tmp,(Reg){SA,23}) | (UINT64_C(1)<<34);
     *q++ = solo ? UINT64_C(0x3080080200003f02) : UINT64_C(0x20847010d005049e);
-    *q++ = light_mul(0,14,r->rough) | (UINT64_C(2)<<32);
+    *q++ = f32_mul(0,r->cube,r->rough) | (UINT64_C(2)<<32);
     unsigned acc = solo ? LIGHT_I2 : 120;
-    *q++ = UINT64_C(0x08840880c0248280) | light_dst(acc) | key/2;
-    *q++ = light_scale(acc,solo ? 2 : 0,0) | (UINT64_C(2)<<30);
-    *q++ = solo ? UINT64_C(0x18e18880a0418040) : light_scale(2,1,120);
+    *q++ = UINT64_C(0x08840880c0248280) | f32_dst(acc) | key/2;
+    *q++ = f32_scale(acc,solo ? 2 : 0,0) | (UINT64_C(2)<<30);
+    *q++ = solo ? UINT64_C(0x18e18880a0418040) : f32_scale(2,1,120);
     return q;
 }
 
@@ -574,35 +640,36 @@ static uint64_t *short_gloss_key(uint64_t *q, const ShortRegs *r) {
     for (unsigned j = 0; j < 2; ++j) {
         uint64_t mask = j ? ~UINT64_C(0) : relaxed;
         *q++ = dot_xyz(LIGHT_I1,(Reg){SA,54+3*j},0)&mask;
-        *q++ = clamp_x(j ? 38 : 4,61)&mask;
+        *q++ = clamp_x(j ? r->incidence : 4,61)&mask;
     }
     *q++ = UINT64_C(0x008008a0ff54330c);
-    *q++ = UINT64_C(0x18b1898024501043);
-    *q++ = UINT64_C(0x18b1888024881043);
-    *q++ = light_mul(LIGHT_I1,0,r->rough)&relaxed;
-    *q++ = UINT64_C(0x18618880d401804b);
-    *q++ = UINT64_C(0x080018803f40134f);
+    *q++ = UINT64_C(0x18b1898020101043) | (r->f0/2<<22);
+    *q++ = UINT64_C(0x18b1888020081043) | ((r->f0/2+1)<<22);
+    *q++ = f32_mul(LIGHT_I1,0,r->rough)&relaxed;
+    *q++ = UINT64_C(0x18618880d001804b) | (r->scale/2<<22);
+    if (r->view_first) *q++ = UINT64_C(0x08a418a430c4104f);
+    *q++ = UINT64_C(0x080018803f40100f) | (r->rough/2<<6);
     *q++ = UINT64_C(0x20051812d008449f);
-    *q++ = UINT64_C(0x08001880b280000e);
-    *q++ = UINT64_C(0x08a418a430c4104f);
-    *q++ = light_mad(0,0,r->rough,(Reg){SA,21})&relaxed;
+    *q++ = UINT64_C(0x08001880b000000e) | (r->k/2<<22);
+    if (!r->view_first) *q++ = UINT64_C(0x08a418a430c4104f);
+    *q++ = f32_mad(0,0,r->rough,(Reg){SA,21})&relaxed;
     *q++ = clamp_x(LIGHT_I1,61);
-    *q++ = light_scale(LIGHT_I1,1,LIGHT_I1);
-    *q++ = light_mad(14,LIGHT_I1,0,(Reg){SA,31});
+    *q++ = f32_scale(LIGHT_I1,1,LIGHT_I1);
+    *q++ = f32_mad(14,LIGHT_I1,0,(Reg){SA,31});
     *q++ = UINT64_C(0x000028a4f190038f);
-    *q++ = light_mad(2,12,2,(Reg){TEMP,20})&relaxed;
+    *q++ = f32_mad(2,12,2,(Reg){TEMP,r->k})&relaxed;
     q = short_complement(q,8,r->f0);
-    *q++ = dot_xyz(LIGHT_I1,(Reg){SA,44},0)&relaxed;
+    *q++ = dot_xyz(LIGHT_I1,(Reg){SA,r->view_first ? 47u : 44u},0)&relaxed;
     *q++ = clamp_x(LIGHT_I1,61)&relaxed;
-    *q++ = light_scale(LIGHT_I1,1,LIGHT_I1)&relaxed;
-    *q++ = light_mad(LIGHT_I1,LIGHT_I1,0,(Reg){SA,31})&relaxed;
-    *q++ = (light_scale(0,1,LIGHT_I1)&relaxed) | (UINT64_C(2)<<32);
-    *q++ = light_mad(LIGHT_I1,12,4,(Reg){TEMP,20})&relaxed;
-    *q++ = (light_scale(LIGHT_I1,1,0)&relaxed) | (UINT64_C(2)<<30);
-    *q++ = light_mad(LIGHT_I1,LIGHT_I1,2,(Reg){SA,28})&relaxed;
+    *q++ = f32_scale(LIGHT_I1,1,LIGHT_I1)&relaxed;
+    *q++ = f32_mad(LIGHT_I1,LIGHT_I1,0,(Reg){SA,31})&relaxed;
+    *q++ = (f32_scale(0,1,LIGHT_I1)&relaxed) | (UINT64_C(2)<<32);
+    *q++ = f32_mad(LIGHT_I1,12,4,(Reg){TEMP,r->k})&relaxed;
+    *q++ = (f32_scale(LIGHT_I1,1,0)&relaxed) | (UINT64_C(2)<<30);
+    *q++ = f32_mad(LIGHT_I1,LIGHT_I1,2,(Reg){SA,28})&relaxed;
     *q++ = UINT64_C(0x20057010d00504a2);
-    *q++ = UINT64_C(0x2040200a101504a0);
-    *q++ = light_scale(44,1,4);
+    *q++ = UINT64_C(0x2040200a10150480) | r->scale;
+    *q++ = f32_scale(r->specular,1,4);
     return q;
 }
 
@@ -613,28 +680,30 @@ static uint64_t *short_accumulate(uint64_t *q, const ShortRegs *r, unsigned ligh
         *q++ = UINT64_C(0x08c00b84cf688640) | (lights == 2 ? 4u : 2u);
         *q++ = light_color(0,lights == 2 ? 57 : 66)&~UINT64_C(0x20400000);
         if (lights == 3) {
-            *q++ = broadcast(1,TEMP,38,1);
+            *q++ = broadcast(1,TEMP,r->incidence,1);
             *q++ = UINT64_C(0x18b18b80df01011e);
         }
         *q++ = UINT64_C(0x088418a03f6490cf);
         *q++ = UINT64_C(0x20814100cfad9389);
-        *q++ = UINT64_C(0x18e181800011813d) | (r->diffuse/2<<22);
+        if (lights == 3 && r->power == 4)
+            *q++ = UINT64_C(0x2084351020160780) | (r->diffuse<<20) | r->f0/2;
+        else *q++ = UINT64_C(0x18e181800011813d) | (r->diffuse/2<<22);
         *q++ = UINT64_C(0x08802880000d0f7c) | ((r->diffuse/2+1)<<22);
     }
-    *q++ = light_mul(dst,r->view,r->view);
-    for (unsigned j = 0; j < 3; ++j) *q++ = light_scale(dst,lane,r->view);
+    *q++ = f32_mul(dst,r->view,r->view);
+    for (unsigned j = 2; j < r->power; ++j) *q++ = f32_scale(dst,lane,r->view);
     unsigned env = r->environment/2;
     if (lights == 1) {
         *q++ = UINT64_C(0x18b189800011103e) | (env<<22);
         *q++ = UINT64_C(0x18b188800008903e) | ((env+1)<<22);
         *q++ = UINT64_C(0x088418a03fa490cf);
-        *q++ = UINT64_C(0x18e1898020018105);
-        *q++ = UINT64_C(0x18e1888220018508);
+        *q++ = UINT64_C(0x18e1898020018100) | r->base_xy/2;
+        *q++ = UINT64_C(0x18e1888220018500) | r->base_z/2;
         *q++ = pack_xyz((Reg){SA,54},2);
-        *q++ = light_mad(LIGHT_I2,LIGHT_I2,18,(Reg){SA,17}) | UINT64_C(0x0020030000000000);
+        *q++ = f32_mad(LIGHT_I2,LIGHT_I2,r->key,(Reg){SA,17}) | UINT64_C(0x0020030000000000);
         *q++ = UINT64_C(0x18e1898022918100);
         *q++ = UINT64_C(0x18e18880a2c98500);
-        *q++ = UINT64_C(0x20810110c1944797); /* key Fresnel || save F0 */
+        *q++ = r->view_first ? UINT64_C(0x20800110c1944799) : UINT64_C(0x20810110c1944797); /* key Fresnel || save F0 */
         *q++ = UINT64_C(0x38800d1001340f40);
         *q++ = UINT64_C(0x18e18180c211811b);
         *q++ = UINT64_C(0x18e18080c249851c);
@@ -645,36 +714,57 @@ static uint64_t *short_accumulate(uint64_t *q, const ShortRegs *r, unsigned ligh
         *q++ = pack_xyz((Reg){TEMP,r->f0},2);
         *q++ = UINT64_C(0x18b189801011203c) | (env<<22);
         *q++ = UINT64_C(0x18b188801008a03c) | ((env+1)<<22);
-        *q++ = UINT64_C(0x18b18b80df112057);
+        *q++ = UINT64_C(0x18b18b80df112000) | (r->view_first ? 25u : 87u);
     } else {
-        *q++ = pack_xyz((Reg){TEMP,r->f0},2);
+        if (r->power != 4) *q++ = pack_xyz((Reg){TEMP,r->f0},2);
         *q++ = UINT64_C(0x18b1898000012104) | (env<<22);
         *q++ = UINT64_C(0x18b188800000a005) | ((env+1)<<22);
-        *q++ = UINT64_C(0x18e18980e2d1811e);
-        *q++ = UINT64_C(0x18e18880e309851f);
-        *q++ = light_mul(120,2,14);
-        *q++ = light_scale(LIGHT_I1,0,14);
-        *q++ = light_mad(120,12,38,(Reg){TEMP,20});
-        *q++ = light_mad(120,LIGHT_I1,120,(Reg){SA,28});
+        *q++ = UINT64_C(0x18e18980e011811e) | (r->fill_rgb/2<<22);
+        *q++ = UINT64_C(0x18e18880e009851f) | ((r->fill_rgb/2+1)<<22);
+        *q++ = f32_mul(120,2,14);
+        *q++ = f32_scale(LIGHT_I1,0,14);
+        *q++ = f32_mad(120,12,r->incidence,(Reg){TEMP,r->k});
+        *q++ = f32_mad(120,LIGHT_I1,120,(Reg){SA,28});
         *q++ = UINT64_C(0x208470001f950084);
-        *q++ = light_scale(LIGHT_I1,1,38);
-        *q++ = light_scale(2,1,32);
-        *q++ = UINT64_C(0x18b18b80cf112057);
+        *q++ = f32_scale(LIGHT_I1,1,r->incidence);
+        *q++ = f32_scale(2,1,r->scale);
+        *q++ = UINT64_C(0x18b18b80cf112000) | (r->view_first ? 25u : 87u);
     }
     *q++ = UINT64_C(0x18e18180c0118159) | (r->key_rgb/2<<22);
     *q++ = UINT64_C(0x08c02088c00886bc) | ((r->key_rgb/2+1)<<22);
     return q;
 }
 
-static int schedule_short_lights(Image *im, const ScalarOp *tail, unsigned lights) {
+static int schedule_short_lights(Image *im, const ScalarOp *tail, unsigned lights, unsigned power) {
     static const ShortRegs plans[] = {
         /* UV rough enc F0 view env diff key temps */
-        {38,36,28,24,8,32,20,16,40},
-        {32,34,28,36,10,20,24,16,39},
-        {46,26,16,34,6,28,40,4,48}
+        {38,36,28,24,8,32,20,16,40,0,12,14,18,10,16,0,0,0,0,0,0},
+        {32,34,28,36,10,20,24,16,39,0,12,14,8,0,0,0,0,0,0,0,0},
+        {46,26,16,34,6,28,40,4,48,0,2,0,4,0,0,0,38,32,20,44,22}
     };
-    const ShortRegs *r = plans+lights-1;
-    unsigned full = short_setup(im,tail,lights);
+    if (power > 7 || power < (lights == 1 ? 3u : 4u)) return 0;
+    ShortRegs plan = plans[lights-1];
+    plan.power = power;
+    if (lights == 3 && power == 4) {
+        plan.incidence = 34;
+        plan.f0 = 36;
+    } else if (lights == 3 && power == 6) {
+        plan = (ShortRegs){44,24,16,32,6,26,40,4,47,6,2,0,4,0,0,1,38,36,30,46,20};
+    } else if (power >= 6) {
+        plan.view_first = 1;
+        plan.nv = 14;
+        plan.cube = 12;
+    } else if (power == 4 && lights == 2) {
+        plan.f0 = 34;
+        plan.rough = 38;
+    } else if (power == 3) {
+        plan.view = 4;
+        plan.key = 16;
+        plan.base_xy = 8;
+        plan.base_z = 10;
+    }
+    const ShortRegs *r = &plan;
+    unsigned full = short_setup(im,tail,lights,r->view_first);
     if (!full) return 0;
     uint64_t *q = im->code+1;
     *q++ = UINT64_C(0x48a9c691d0038880);

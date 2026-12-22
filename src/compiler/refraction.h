@@ -230,7 +230,7 @@ static uint64_t *ray_blend(uint64_t *q, unsigned power) {
     if (power > 2) {
         *q++ = UINT64_C(0x18e188809f018000) | ((power == 3 ? 1u : 2u)<<22);
         for (unsigned i = 4; i <= power; ++i)
-            *q++ = light_scale(i == power ? 122 : 124,1,124);
+            *q++ = f32_scale(i == power ? 122 : 124,1,124);
     }
     *q++ = (power == 2 ? UINT64_C(0x00800886f0100000) : UINT64_C(0x00800882f013d000)) |
            (16u<<6) | 16u;

@@ -1233,6 +1233,7 @@ static int prepare_sampler(Compiler *c) {
 }
 
 #include "compiler/compact.h"
+#include "compiler/color.h"
 
 static int general(Lexer *l, Image *im) {
     Compiler state = {0};
@@ -1533,8 +1534,8 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
             }
         } else if (im->iterator) {
             put(p,vary+12,1);
-            put(p,vary+20,0x0e40000f);
-            put(p,vary+28,0x10);
+            put(p,vary+20,im->pa == 4 ? 0x0e00000f : 0x0e40000f);
+            put(p,vary+28,im->pa == 4 ? 0 : 0x10);
         }
     } else {
         put(p,vary,uv ? 0x3f : (1u << im->position)-1);
@@ -1585,6 +1586,7 @@ static GxpResult compile_source(int extended_only, int is_glsl, const char *name
             return GXP_UNSUPPORTED_SOURCE;
         }
     }
+    if (im.fp && im.iterator && !im.query && !im.dependent) schedule_color(&im);
     if (im.fp && im.dependent) {
         compact_fragment(&im);
         /* Leave the primary output open for the GXM fragment patcher,

@@ -106,6 +106,55 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out.read_bytes() == expected, path
         return expected
 
+    # A single color expression exercises both UV lanes, the PA scratch
+    # choice, a temporary spill and both orientations of subtraction.
+    def color_expression(i, expr):
+        cg = folder / f"color{i}.cg"
+        gl = folder / f"color{i}.frag"
+        cg.write_text("float4 main(float2 uv : TEXCOORD0, uniform float4 tint) : COLOR {"
+                      f" return {expr}; }}")
+        gl.write_text("#version 450\nlayout(location=2) in vec2 uv;"
+                      "layout(binding=17) uniform U { vec4 tint; };"
+                      "layout(location=0) out vec4 color;"
+                      f"void main() {{ color = {expr}; }}")
+        if i == "swizzle":
+            return bytes.fromhex(subprocess.check_output([embedded, cg, "fragment"], text=True))
+        binary = parity(cg, "fragment")
+        assert binary == parity(gl, "fragment")
+        return binary
+
+    def named_payload(stem):
+        out = folder / (stem + "-named.gxp")
+        subprocess.check_call([desktop, "compile", folder / (stem + ".cg"),
+                               "--stage", "fragment", "-o", out, "--sdk-header"])
+        return out.read_bytes()[20:]
+
+    color_digest = hashlib.sha256()
+    for i, expr in enumerate((
+        "tint*uv.x",
+        "tint*uv.x+uv.y",
+        "uv.x*tint+uv.y",
+        "tint*uv.y+uv.x",
+        "tint+uv.x",
+        "tint*(uv.y*uv.y)",
+        "tint*(uv.x*uv.x)",
+        "tint*(uv.x*uv.x*uv.y)",
+        "tint+uv.x*uv.x",
+        "tint*(uv.x-uv.y)",
+        "tint-uv.x",
+        "uv.y-tint",
+        "tint*(uv.x*uv.x*uv.x*uv.x*uv.y*uv.y)",
+        "tint*(uv.x*uv.x*uv.y*uv.y*uv.x)",
+    )):
+        binary = color_expression(i, expr)
+        assert struct.unpack_from("<I", binary, 52)[0] == int(i >= 12)
+        color_digest.update(named_payload(f"color{i}"))
+    assert color_digest.hexdigest() == (
+        "a77b5480eabbcd2ef234fcb32eb90df76a14f02b5d14b5f6ef8db8aba2eb0a64")
+    # A swizzled vector cannot use the contiguous uniform pack.
+    fallback = color_expression("swizzle", "tint.wzyx * uv.x")
+    assert struct.unpack_from("<I", fallback, 52)[0] > 0
+
     # Sparse indirect arrays keep API offsets even when unused float4s
     # disappear and the scheduler loads a wider vector before a scalar.
     sparse = folder / "sparse_f.cg"
@@ -356,6 +405,24 @@ with tempfile.TemporaryDirectory() as tmp:
             return text[:start] + text[text.index("            radiance += diffuse"):]
         code, setup = variant_pair(f"lights{lights}", shorten)
         assert (len(code), len(setup)) == counts
+        # Compare every supported alternate power to the SDK, omitting
+        # the source-dependent identifiers. Cg and GLSL must also agree.
+        low, high, expected = (
+            (3, 7, "ba918599404990da2167942d3bbf207e9820de96f34ee787840e9382e10a1521"),
+            (4, 7, "a58fd3c765b7f0e994201e081e353d20c78cba2636ce765faf3d9e4e46310448"),
+            (4, 6, "ffa4d0c12e53f5bb05b97d0f07326516b0cc7cdd65267a3aa5b211534a12fed2"),
+            (2, 8, "89ed9735b1ae9842f7f55f96f122ddd86fdf8db791de4d3d054fc4c48f7a8880"),
+            (2, 8, "9b03dc416cb29b56ec2e59ef856f389c32bbc4174b624f01adfcf9143754f68d"),
+        )[lights-1]
+        digest = hashlib.sha256()
+        for exponent in range(low, high+1):
+            if exponent == 5:
+                continue
+            stem = f"power{lights}_{exponent}"
+            variant_pair(stem, lambda text: shorten(text).replace(
+                "x*x*x*x*x", "*".join(["x"] * exponent)))
+            digest.update(named_payload(stem))
+        assert digest.hexdigest() == expected, lights
         if lights <= 4:
             named = folder / f"lights{lights}-sdk.gxp"
             subprocess.check_call([desktop, "compile", folder / f"lights{lights}.cg", "--stage",

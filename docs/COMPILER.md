@@ -51,6 +51,12 @@ psp2cgc -profile sce_fp_psp2 -O3 -o sdk.gxp examples/vita/prism/prism_f.cg
 gxputils compare local.gxp sdk.gxp
 ```
 
+### Scheduling uniform color expressions
+
+The [color scheduler](../src/compiler/color.h) follows the four fragment outputs through moves and register reuse. It checks for a contiguous uniform vector and a scalar shared by all four lanes. It supports scaling, addition, subtraction in both directions, multiply-add and UV products. For example, `gain * uv.x + uv.y` uses five instructions and no temporary words. The earlier scalar output needed fourteen instructions and sixteen temporary words. The last operation writes the half-precision color directly.
+
+For a chain of UV products, the scheduler groups X before Y and uses F32 until the output operation. It uses an available PA pair for the first product or reserves one temporary word when X must survive and only two PA words are allocated. Reassociation and multiply-add fusion can change floating-point rounding. Swizzled uniforms, different per-channel factors and unsupported control flow retain the ordinary compiler path.
+
 ### GGX variant comparisons
 
 With SDK 3.5.0 and both executables on PATH, run the [comparison tool](../tools/compare_prism.py) from the repository root.
@@ -59,7 +65,7 @@ With SDK 3.5.0 and both executables on PATH, run the [comparison tool](../tools/
 python tools/compare_prism.py gxputils psp2cgc
 ```
 
-The tool generates variants in a temporary directory. It validates both GXP files, compares the raw streams and checks complete file equality with named Cg input. It fails if any of the 34 cases loses full-file parity. An exclamation mark means the stream differs even when the lengths agree.
+The tool generates variants in a temporary directory. It validates both GXP files, compares the raw streams and checks complete file equality with named Cg input. It fails if any of the 182 cases loses full-file parity. This includes 94 color expressions independent of Prism, 87 GGX variants and glass. An exclamation mark means the stream differs even when the lengths agree.
 
 | Lights | Primary generated / SDK | Secondary generated / SDK | Exact streams |
 | ---: | ---: | ---: | --- |
@@ -70,9 +76,20 @@ The tool generates variants in a temporary directory. It validates both GXP file
 | 5 | 158 / 158 | 42 / 42 | Both |
 | 6 | 162 / 162 | 44 / 44 | Both |
 
-Removing trailing lights preserves the uniform interface. All six light counts match the complete named SDK file at the default fifth power. Each also matches after changing the material weights, changing the environment scale and tone bias, or swapping the key and ambient colors. Four through six lights also match after swapping the two fill half-vectors. The remaining seven cases cover six alternate Fresnel powers and the glass fragment.
+Removing trailing lights preserves the uniform interface. All six light counts match the complete named SDK file at the default fifth power. Each also matches after changing the material weights, changing the environment scale and tone bias, or swapping the key and ambient colors. Four through six lights also match after swapping the two fill half-vectors. The combined variants change all four material and environment constants and exchange the ambient and key bindings together.
 
-The [short lighting pass](../src/compiler/short_lighting.h) checks the scalar data flow from the texture taps through both return paths and the five diagnostic selects. One and two lights spill the normal across the paint tap. Three lights pair the first glossy fill's half-angle dot with the masking square. For four lights, the base color stays in i1 through the diffuse calculation. Changing a predicate or replacing the Schlick product with a different expression prevents the specialized schedule.
+| Lights | Exact environment Fresnel powers, original and combined changes |
+| --- | --- |
+| 1 | 3 through 7 |
+| 2 | 4 through 7 |
+| 3 | 4 through 6 |
+| 4, 5, 6 | 2 through 8 |
+
+Run `python tools/compare_prism.py gxputils psp2cgc --all-powers` to include the other nine light and power pairs with both sets of material inputs. This mode returns a failure status for any mismatch. The narrower regression set above covers every pair currently known to match.
+
+For powers six and seven, one and two lights load the view row ahead of the half vector. This lets the view dot and clamp precede the roughness calculation. With three lights, the fourth power pairs the diffuse product and reflectance move, saving another instruction. The quadratic four- and five-light variants issue the Fresnel square alongside a vector move and retain both visibility products until after sampling.
+
+The [short lighting pass](../src/compiler/short_lighting.h) checks the scalar data flow from the texture taps through both return paths and the five diagnostic selects. One and two lights spill the normal across the paint tap. Three lights pair the first glossy fill's half-angle dot with the masking square. For four lights, the base color stays in i1 through the diffuse calculation. Changing a predicate or introducing a different factor in the Schlick product prevents the specialized schedule.
 
 With five lights, the first load batch after the prefix holds both glossy directions. The scheduler tracks the direction used by the short returns separately from the displaced color. It keeps a clamped incidence in i1 for the next diffuse multiply-add, eliminates a move and shortens the branch over the lighting path by one instruction.
 
