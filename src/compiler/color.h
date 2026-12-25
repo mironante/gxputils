@@ -70,13 +70,16 @@ static unsigned color_product(uint64_t *out, const ScalarOp *ops, Reg result,
     return (unsigned)(q-out);
 }
 
+#include "channels.h"
+
 static void schedule_color(Image *im) {
     if (im->count < 10 || im->count > 120 || im->literal_count || im->uniform_base ||
         im->code[0] != UINT64_C(0xfa44070000000000) ||
         im->code[im->count-1] != UINT64_C(0x40c40d7e00198002)) return;
     ScalarOp ops[120] = {0};
     Reg values[120] = {{0}};
-    for (unsigned i = 1; i+1 < im->count; ++i) {
+    if (im->query && im->code[1] != UINT64_C(0xf800094000000000)) return;
+    for (unsigned i = 1+im->query; i+1 < im->count; ++i) {
         ScalarOp *q = ops+i;
         if (!scalar_op(q,im->code[i],i,im->count) ||
             (q->kind != 'm' && q->kind != '+' && q->kind != '-' && q->kind != '*')) return;
@@ -86,10 +89,11 @@ static void schedule_color(Image *im) {
             if (r->bank == TEMP) {
                 if (values[r->word].bank == TEMP && !values[r->word].word) return;
                 *r = values[r->word];
-            } else if (r->bank != SA && (r->bank != PA || r->word > 1)) return;
+            } else if (r->bank != SA && (r->bank != PA || r->word > (im->query ? 5u : 1u))) return;
         }
         values[q->dst] = q->kind == 'm' ? q->a : (Reg){TEMP,i};
     }
+    if (schedule_channels(im,ops,values) || im->query || !im->iterator) return;
     Reg bias = {0}, scale = {0};
     int add = color_splat(ops,values,'+',&bias);
     int sub = !add ? color_splat(ops,values,'-',&bias) : 0;

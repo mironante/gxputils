@@ -80,17 +80,21 @@ def main():
     parser.add_argument("--all-powers", action="store_true",
                         help="accepted for compatibility, all powers are tested by default")
     args = parser.parse_args()
+    compare(args, lambda folder: ((path, "fragment") for path in variants(folder)))
+
+
+def compare(args, shaders):
     failed = []
     total = 0
     print("Variant          Primary    Secondary  File    (generated/SDK counts, = identical)")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        for path in variants(folder):
+        for path, stage in shaders(folder):
             total += 1
             ours = folder / (path.stem + ".gxp")
             sdk = folder / (path.stem + ".sdk.gxp")
-            compile_sdk(args.psp2cgc, path, "fragment", sdk)
-            run(args.gxputils, "compile", path, "--stage", "fragment", "-o", ours, "--sdk-header")
+            compile_sdk(args.psp2cgc, path, stage, sdk)
+            run(args.gxputils, "compile", path, "--stage", stage, "-o", ours, "--sdk-header")
             for binary in (ours, sdk):
                 run(args.gxputils, "validate", binary)
             a, b = instruction_streams(ours), instruction_streams(sdk)

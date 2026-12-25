@@ -136,6 +136,8 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Schedule uniform RGBA arithmetic and UV products outside the lighting pass. Match the SDK on 94 independent color expressions.
 - [x] Match the SDK for all 42 light count and Fresnel power combinations with both original and combined material, environment and binding changes.
 - [x] Include all 200 named binaries by default in [the SDK comparison](docs/COMPILER.md#ggx-variant-comparisons).
+- [x] Match 77 [standalone SDK binaries](docs/COMPILER.md#standalone-sdk-comparisons) for RGBA arithmetic, early returns, matrix chains, direct texture queries and weighted sums with up to 14 inputs.
+- [ ] Extend standalone comparisons to divergent nested branches, dependent texture reads and mixed matrix and vector expressions.
 - [ ] Check the three-highlight schedule on physical Vita hardware.
 - [x] Confirm that 01.50 renders on physical Vita.
 - [ ] Investigate intermittent blinking pixels with generated shaders. Compare single-pass and refractive glass with generated and SDK fragments and measure frame rate.

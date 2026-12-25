@@ -57,6 +57,23 @@ The [color scheduler](../src/compiler/color.h) follows the four fragment outputs
 
 For a chain of UV products, the scheduler groups X before Y and uses F32 until the output operation. It uses an available PA pair for the first product or reserves one temporary word when X must survive and only two PA words are allocated. Reassociation and multiply-add fusion can change floating-point rounding. Swizzled uniforms, different per-channel factors and unsupported control flow retain the ordinary compiler path.
 
+### Standalone SDK comparisons
+
+Run `python tools/compare_independent.py gxputils psp2cgc` with the local SDK 3.5.0 compiler. The [generator](../tools/compare_independent.py) writes original Cg sources to a temporary directory. Both compilers receive the same source path. The tool validates each output and checks both instruction streams and the entire GXP file, including identifiers and padding.
+
+| Group | Cases | Coverage |
+| --- | ---: | --- |
+| Arithmetic | 22 | Uniform addition, subtraction, multiplication, UV scaling and multiply-add |
+| Branches | 12 | Early returns selecting two colors using UV, uniform or literal comparisons |
+| Matrices | 8 | Row and column products, distinct matrices in both orders and a matrix square |
+| Texture sampling | 16 | One direct texture query, with optional UV arithmetic, gain and bias |
+| Repeated inputs | 7 | Repeated weighted terms and shared vector factors |
+| Register pressure | 12 | Three through fourteen float4 inputs with alternating X and Y weights |
+
+The C99 compiler follows the four output lanes through scalar moves before choosing a vector schedule. Uniform products and sums can run in the secondary program. For matrix products, the order of writes depends on which input rows are still live. Reassociation and fused arithmetic can change floating-point rounding. The tested early returns use one predicate and a conditional pack. Other control flow retains the general lowering path. These cases cover specific expression families and do not establish parity for arbitrary Cg programs.
+
+The `independent_sdk_parity` test compiles from the temporary directory using only the source basename and ASCII bytes without a trailing newline. It checks complete files against [SHA-256 digests](../tests/independent.sha256) recorded from `psp2cgc -O3` using the corresponding vertex or fragment profile. The SDK and reference binaries stay local.
+
 ### GGX variant comparisons
 
 With SDK 3.5.0 and both executables on PATH, run the [comparison tool](../tools/compare_prism.py) from the repository root.

@@ -456,7 +456,7 @@ static unsigned short_setup(Image *im, const ScalarOp *tail, unsigned lights, un
     *sec++ = UINT64_C(0x40800d7ea0198000) | ((full+4)<<21) | (full<<7) | (full+2);
     *sec++ = UINT64_C(0x40840d8ea0021400) | (power == 8 ? 46u : 0x1002au) | ((full+26)<<21);
     im->predicate_count = (unsigned)(sec-im->predicates);
-    im->end_on_projection = 1;
+    im->secondary_has_end = 1;
     return full;
 }
 

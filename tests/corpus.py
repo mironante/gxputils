@@ -31,6 +31,41 @@ def evaluate(ir, uniforms, coord):
     def read(token):
         return (-1 if token.startswith("-") else 1) * regs[address(token.lstrip("-"))]
 
+    def lanes(token, count):
+        bank, base, swizzle = re.fullmatch(r"(sa|pa|i|o)(\d+)(?:\.([xyzw0]+))?:f32", token).groups()
+        start = int(base) * (4 if bank == "i" else 1)
+        return [(bank, start + "xyzw".index(c)) for c in (swizzle or "xyzw")[:count]]
+
+    def vector_op(op):
+        dst, rhs = op.removesuffix(" end").split(" = ")
+        kind, args = rhs.split(" ", 1)
+        width = len(dst.split(".")[1].split(":")[0])
+        inputs = args.split(", ")
+        if kind == "move":
+            result = [regs[key] for key in lanes(args, width)]
+        elif kind == "convert":
+            result = [regs[key] for pair in inputs for key in lanes(pair, 2)]
+        else:
+            size = 4 if kind == "dot4" else width
+            values = [[regs[key] for key in lanes(token, size)] for token in inputs]
+            if kind == "dot4":
+                result = [sum(x*y for x, y in zip(*values))]
+            else:
+                op_fn = {"mul": lambda x, y: x*y, "add": lambda x, y: x+y,
+                         "mad": lambda x, y, z: x*y+z}[kind]
+                result = [op_fn(*args) for args in zip(*values)]
+        regs.update(zip(lanes(dst, width), result, strict=True))
+
+    # Uniform arithmetic runs before the primary program. Only SA survives.
+    if "Secondary IR\n" in ir:
+        secondary = ir.split("Secondary IR\n")[1].split("Primary IR\n")[0]
+        for line in secondary.splitlines():
+            if " = " in line:
+                # The matrix schedule pairs an independent row load with a MAD.
+                for op in line.split(None, 1)[1].split(" || "):
+                    vector_op(op)
+        regs = {key: value for key, value in regs.items() if key[0] != "i"}
+
     blocks = {}
     for line in ir.split("Primary IR\n")[1].splitlines():
         if line.startswith("B"):
@@ -59,7 +94,9 @@ def evaluate(ir, uniforms, coord):
                 predicate = read(a) < read(b) if sign == "1" else read(a) > read(b)
                 continue
             kind, args = rhs.removesuffix(" end").split(" ", 1)
-            if kind == "rcp":
+            if kind == "dot4" or (dst.endswith((".xy:f32", ".xyzw:f32")) and "emit " in ir):
+                vector_op(op)
+            elif kind == "rcp":
                 regs[address(dst)] = 1 / read(args)
             elif kind == "convert":
                 vector = []
@@ -86,6 +123,7 @@ def check_values(name, ir):
         x, y, z, w = v
         count = max(0, (x-z+y-1)//y)
         matrix = list(range(1, 17))
+        outer = list(range(16, 0, -1))
         product = [sum(a*b for a,b in zip(v, matrix[i:i+4])) for i in range(0,16,4)]
         weight, haze = [3, 1, 2, 4], [1, 4, 2, 3]
         scaled = [a*b for a,b in zip(v, weight)]
@@ -110,7 +148,8 @@ def check_values(name, ir):
                 "quad_v": [x,y,1,1],
                 "texture_f": [x*3,y*1,z*3,w*1],
                 "row_v": [sum(a*b for a,b in zip(v,matrix[i::4])) for i in range(4)],
-                "chain_v": [sum(a*b for a,b in zip(product,matrix[i:i+4])) for i in range(0,16,4)],
+                "square_v": [sum(a*b for a,b in zip(product,matrix[i:i+4])) for i in range(0,16,4)],
+                "chain_v": [sum(a*b for a,b in zip(product,outer[i:i+4])) for i in range(0,16,4)],
                 "swap_f": [y,x,z,w],
                 "divide_f": [a/b for a,b in zip(v,[2,4,1,2])],
                 "math_f": [(a+b)*y-b for a,b in zip(v,weight)],
@@ -118,8 +157,8 @@ def check_values(name, ir):
         if name not in expected:
             return
         uniforms = v+weight+haze
-        if name in ("mirror_v", "row_v", "chain_v"):
-            uniforms = matrix + matrix
+        if name in ("mirror_v", "row_v", "chain_v", "square_v"):
+            uniforms = matrix + outer
         elif name == "divide_f":
             uniforms = v + [2,4,1,2]
         elif name.endswith("_v"):
@@ -177,6 +216,7 @@ for shader in sources:
 if embedded:
     for name, source in {
         "row_v": "uniform float4x4 m; float4 main(float4 p:POSITION):POSITION{return mul(p,m);}",
+        "square_v": "uniform float4x4 m; float4 main(float4 p:POSITION):POSITION{return mul(m,mul(m,p));}",
         "chain_v": "uniform float4x4 m; uniform float4x4 n;"
                    "float4 main(float4 p:POSITION):POSITION{return mul(n,mul(m,p));}",
         "swap_f": "uniform float4 u; half4 main():COLOR{float4 t=u; t.xy=t.yx; return half4(t);}",

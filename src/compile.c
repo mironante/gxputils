@@ -172,18 +172,18 @@ enum { MAX_CODE = 768 };
 
 typedef struct {
     uint64_t code[MAX_CODE];
-    uint64_t predicates[26]; /* setup plus six four-instruction comparisons */
+    uint64_t predicates[32]; /* secondary arithmetic or comparison setup */
     unsigned predicate_count, mask_words, mask_offset, literal_one, one_word;
     uint32_t head_literal;
     unsigned project_slots, exact_temps;
     uint64_t projection_pack;
-    unsigned load_count, loaded_words, load_prefix, direction_row, overlap_masks, staged_xy, end_on_projection;
+    unsigned load_count, loaded_words, load_prefix, direction_row, overlap_masks, staged_xy, secondary_has_end;
     struct { unsigned offset, width, dst; } loads[30];
     Parameter params[18];
     uint32_t literals[120];
     unsigned literal_count, dependent, extended, uniform_base;
     unsigned count, num, fp, uniforms, temps, pa, v15, flags;
-    unsigned position, uv, color, query, iterator, packed;
+    unsigned position, uv, color, query, iterator, packed, uniform_output;
 } Image;
 
 /* The general path assigns one scalar word per lane. r0..3 hold the
@@ -200,6 +200,8 @@ typedef struct {
     unsigned symbols_used, next, depth;
     unsigned returns[64], return_count;
     Token sampler, uv, result, varying, instance;
+    unsigned matrices[4], matrix_count, row_vector;
+    Value transformed;
     unsigned written; /* Definite assignments on every path reaching this statement. */
     int failed;
 } Compiler;
@@ -239,10 +241,14 @@ static int bind_value(Compiler *c, Token name, Value v, int writable) {
     return 1;
 }
 
-static void move(Compiler *c, Reg d, Reg a) {
-    instruction(c,UINT64_C(0x3880050000000000) | ((uint64_t)d.bank << 32) |
+static uint64_t move_word(Reg d, Reg a) {
+    return UINT64_C(0x3880050000000000) | ((uint64_t)d.bank << 32) |
         ((uint64_t)(a.word & 1) << 35) | ((uint64_t)a.bank << 30) |
-        (1u << (24+(d.word & 1))) | (d.word/2 << 18) | (a.word/2 << 6));
+        (1u << (24+(d.word & 1))) | (d.word/2 << 18) | (a.word/2 << 6);
+}
+
+static void move(Compiler *c, Reg d, Reg a) {
+    instruction(c,move_word(d,a));
 }
 
 static void alu(Compiler *c, Reg d, char op, Reg a, Reg b) {
@@ -337,6 +343,13 @@ static const Parameter *matrix(Compiler *c, Token name) {
 
 static int transform(Compiler *c, Value *v, const Parameter *m, Value x, int transpose) {
     NEED(x.width == 4);
+    /* Track only uninterrupted products starting at the position input. */
+    unsigned n = c->matrix_count;
+    int chain = (!n || c->row_vector == (unsigned)transpose) && !c->image->fp && n < 4 && c->image->count == 1+28*n;
+    for (unsigned j = 0; chain && j < 4; ++j) {
+        Reg expected = n ? c->transformed.lane[j] : (Reg){PA,j};
+        chain = expected.bank == x.lane[j].bank && expected.word == x.lane[j].word;
+    }
     v->width = 4;
     v->integral = 0;
     for (unsigned row = 0; row < 4; ++row) {
@@ -347,6 +360,11 @@ static int transform(Compiler *c, Value *v, const Parameter *m, Value x, int tra
             sum = col ? arithmetic(c,'+',sum,term) : term;
         }
         v->lane[row] = sum;
+    }
+    if (chain) {
+        c->row_vector = (unsigned)transpose;
+        c->matrices[c->matrix_count++] = m->resource;
+        c->transformed = *v;
     }
     return !c->failed;
 }
@@ -1234,6 +1252,7 @@ static int prepare_sampler(Compiler *c) {
 
 #include "compiler/compact.h"
 #include "compiler/color.h"
+#include "compiler/matrix.h"
 
 static int general(Lexer *l, Image *im) {
     Compiler state = {0};
@@ -1304,6 +1323,7 @@ static int general(Lexer *l, Image *im) {
         instruction(c,UINT64_C(0x40c40d7e00198002));
     } else {
         im->pa = 4;
+        schedule_matrix_chain(c);
         instruction(c,UINT64_C(0xfb275000a0200000));
     }
     im->flags = im->fp ? (im->dependent ? 0x181005 : im->query ? 0x180805 : 0x181001) : 0x190000;
@@ -1373,7 +1393,10 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     unsigned fp = im->fp, uv = im->uv, v15 = im->v15;
     unsigned vary = v15 ? 0x9c : 0x98;
     unsigned dependent = 4*im->dependent, extra = dependent + im->literal_count;
-    unsigned primary = vary + (fp ? (im->iterator && im->query && !dependent ? 56 : 40) : 36);
+    int combined = im->query && !dependent && im->iterator && im->pa == 6;
+    unsigned descriptors = im->iterator && im->query && !dependent && !combined ? 2 :
+                           im->uniform_output ? 0 : 1;
+    unsigned primary = vary + (fp ? 24+16*descriptors : 36);
     /* Large fragment blocks are addressed through the default buffer.
      * sa0 holds the address, sa2..5 the sampler, followed by literals. */
     unsigned base = im->uniform_base, loads = im->load_count;
@@ -1381,9 +1404,9 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
     unsigned prefix = early_selector ? 4 : im->load_prefix;
     unsigned batches = (loads-prefix+LOAD_BATCH-1)/LOAD_BATCH;
     unsigned secondary = primary-4, secondary_count = loads ? loads+batches+(prefix != 0)+im->predicate_count+1+(im->staged_xy != 0) :
-                               im->predicate_count ? im->predicate_count+1 : 0;
+                               im->predicate_count ? im->predicate_count + !im->secondary_has_end : 0;
     /* Short lighting programs drain their return load and end on VPCK. */
-    if (im->end_on_projection) secondary_count = loads+3+im->predicate_count;
+    if (loads && im->secondary_has_end) secondary_count = loads+3+im->predicate_count;
     primary += 8*secondary_count;
     unsigned literals = primary + 8*count;
     unsigned literal_count = im->literal_count+im->literal_one;
@@ -1464,7 +1487,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
      * schedule either drains DRC0 early or leaves its primary-only
      * loads to complete at the end of the secondary program. */
     unsigned pending = early_selector || im->staged_xy || batches < 2 ? 1 : 2;
-    if (im->end_on_projection) pending = 0;
+    if (im->secondary_has_end) pending = 0;
     for (unsigned i = 0; i <= im->predicate_count; ++i) {
         if (i == (im->overlap_masks ? im->predicate_count : 0)) {
             for (unsigned j = batches >= pending ? batches-pending : 0; j < batches; ++j) {
@@ -1477,7 +1500,7 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
         put(p,cursor+4,(uint32_t)(im->predicates[i]>>32));
         cursor += 8;
     }
-    if (secondary_count && !im->end_on_projection) put(p,cursor+4,0xf8040140); /* NOP end */
+    if (secondary_count && !im->secondary_has_end) put(p,cursor+4,0xf8040140); /* NOP end */
     put(p,0x4c,primary-4-0x4c);
     put(p,0x5c,base ? base : extra);
     put(p,0x64,uniforms);
@@ -1524,13 +1547,13 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
             put(p,queries,im->packed ? 0x302 : 0x301);
         }
         if (im->query && !dependent) {
-            put(p,vary+12,0x10001+im->iterator);
-            put(p,vary+20,0xf900);
-            put(p,vary+28,im->packed ? 0x40 : 0xc0);
+            put(p,vary+12,0x10000+descriptors);
+            put(p,vary+20,combined ? 0x0e400900 : 0xf900);
+            put(p,vary+28,im->packed ? 0x40 : combined ? 0xd0 : 0xc0);
             put(p,vary+32,im->packed ? 0x20 : 0x30);
-            if (im->iterator) {
-                put(p,vary+36,0x0e40000f);
-                put(p,vary+44,0x30);
+            if (descriptors == 2) {
+                put(p,vary+36,im->pa == 5 ? 0x0e00000f : 0x0e40000f);
+                put(p,vary+44,im->pa == 5 ? 0 : 0x30);
             }
         } else if (im->iterator) {
             put(p,vary+12,1);
@@ -1586,7 +1609,12 @@ static GxpResult compile_source(int extended_only, int is_glsl, const char *name
             return GXP_UNSUPPORTED_SOURCE;
         }
     }
-    if (im.fp && im.iterator && !im.query && !im.dependent) schedule_color(&im);
+    if (im.fp && !im.dependent && !im.uniform_base && !schedule_select(&im)) schedule_color(&im);
+    if (name && !im.fp && !im.v15 && im.uniforms) {
+        im.v15 = 1;
+        im.flags |= 0x100000;
+    }
+    if (name && im.query && !im.iterator && !im.dependent) im.flags &= ~0x1000u;
     if (im.fp && im.dependent) {
         compact_fragment(&im);
         /* Leave the primary output open for the GXM fragment patcher,

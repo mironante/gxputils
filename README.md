@@ -200,6 +200,8 @@ This option requires embedded GXP 1.5 support. Both files match `psp2cgc` 3.5.0 
 
 With both executables on PATH, run `python tools/compare_prism.py gxputils psp2cgc` to compare [200 complete GXP files](docs/COMPILER.md#ggx-variant-comparisons). The suite includes all 42 combinations of one to six lights and Fresnel powers two to eight, with original and modified material settings.
 
+Run `python tools/compare_independent.py gxputils psp2cgc` for [77 standalone shaders](docs/COMPILER.md#standalone-sdk-comparisons) covering arithmetic, branches, matrices, texture sampling and register pressure. Without the SDK, `ctest --preset desktop -R independent_sdk_parity` checks the complete files against recorded digests.
+
 ## Embed libgxp
 
 After building the desktop preset, install the library, public header, CMake package and CLI into a local prefix. Replace `Windows` with `Linux` or `Darwin` on those hosts.

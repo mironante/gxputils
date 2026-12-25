@@ -148,6 +148,8 @@ if(GXP_BUILD_TESTS)
         target_link_libraries(gxp_module_tests PRIVATE openshacccg_core)
         add_test(NAME module_ops COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/module.py" $<TARGET_FILE:gxp_module_tests> $<TARGET_FILE:gxputils>)
+        add_test(NAME independent_sdk_parity COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/independent.py" $<TARGET_FILE:gxputils>)
         add_test(NAME embedded_compare COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME cli_workflows COMMAND Python3::Interpreter
