@@ -288,11 +288,69 @@ static int check_waits(void) {
     return 0;
 }
 
+static int constants(void) {
+    GxpOperand source = {0};
+    float value = 7.0f;
+    source.bank = GXP_BANK_CONSTANT;
+    source.format = GXP_FMT_F32;
+    source.value = 1;
+    CHECK(gxp_constant(&source,0,&value) && value == 0.0f);
+    CHECK(gxp_constant(&source,1,&value) && value == 1.0f);
+    source.value = 12;
+    CHECK(gxp_constant(&source,0,&value) && value == 0.5f);
+    CHECK(gxp_constant(&source,1,&value) && value == 0.25f);
+
+    /* A slot has two F32 or four F16 components. */
+    CHECK(!gxp_constant(&source,2,&value) && value == 0.25f);
+    source.format = GXP_FMT_F16;
+    source.value = 35;
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(gxp_constant(&source,i,&value) && value == (float)(2u << i));
+    CHECK(!gxp_constant(&source,4,&value));
+    source.value = 50;
+    CHECK(!gxp_constant(&source,0,&value));
+
+    /* Halves with a sign, the smallest subnormal, and infinity. */
+    source.bank = GXP_BANK_IMMEDIATE;
+    source.value = 0x0001c000;
+    CHECK(gxp_constant(&source,0,&value) && value == -2.0f);
+    CHECK(gxp_constant(&source,1,&value) && value == 1.0f/16777216.0f);
+    source.value = 0x7c00;
+    CHECK(gxp_constant(&source,0,&value) && value > 3.4e38f);
+    source.format = GXP_FMT_F32;
+    source.value = 0x3fc00000;
+    CHECK(gxp_constant(&source,0,&value) && value == 1.5f);
+    CHECK(!gxp_constant(&source,1,&value));
+    source.format = GXP_FMT_U32;
+    CHECK(!gxp_constant(&source,0,&value));
+    source.format = GXP_FMT_F32;
+    source.bank = GXP_BANK_TEMP;
+    CHECK(!gxp_constant(&source,0,&value) && !gxp_constant(NULL,0,&value) && !gxp_constant(&source,0,NULL));
+    return 0;
+}
+
+/* KILL has its own predicate numbers. */
+static int kill_predicates(void) {
+    static const GxpPredicate expected[] = {GXP_PRED_ALWAYS, GXP_PRED_NOT_P0, GXP_PRED_NOT_P1, GXP_PRED_P0};
+    uint8_t bytes[8];
+    GxpBytes code = {bytes, sizeof bytes};
+    GxpInstruction inst;
+    for (unsigned i = 0; i < 4; ++i) {
+        encode(bytes, SPECIAL(1,3) | F(0x6f,28) | F(i,41));
+        CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+        CHECK(inst.status == GXP_USSE_DECODED && inst.operations[0].opcode == GXP_OP_KILL);
+        CHECK(inst.condition == expected[i]);
+    }
+    return 0;
+}
+
 int main(void) {
     CHECK(!check_waits());
     CHECK(check_operations() == 0);
     CHECK(check_dual() == 0);
     CHECK(check_formats() == 0);
+    CHECK(constants() == 0);
+    CHECK(kill_predicates() == 0);
     uint8_t bytes[17] = {0};
     GxpBytes code = {bytes + 1, 16};
     GxpInstruction inst;

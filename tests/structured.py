@@ -100,6 +100,15 @@ with tempfile.TemporaryDirectory() as tmp:
     cg = run("decompile", "--target", "cg")
     check("if (" in cg and "half4(testTint.zwxy)" in cg and "half4(testTint)" in cg, cg)
 
+    # A predicated KILL becomes a discard and surviving fragments continue.
+    kill = (31 << 59) | (1 << 56) | (3 << 52) | (0x6F << 28)
+    for number, sign in (3, ""), (1, "!"):
+        write(test, kill | (number << 41), pack)
+        cg = run("decompile", "--target", "cg")
+        check(cg.count("discard;") == 1 and cg.index("discard;") < cg.index("return "), cg)
+        check((f"if ({sign}" in cg) and ("(testTint.x + testTint.z) > 0.0" in cg), cg)
+        exports()
+
     # Independent exits have no concrete post-dominator.
     write(test, branch | p0 | 3, pack | (1 << 50), swap)
     cg = run("decompile", "--target", "cg")

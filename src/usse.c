@@ -1,5 +1,6 @@
 #include <gxp.h>
 #include <stdio.h>
+#include <string.h>
 
 /* Bit positions count from the low end of the little-endian instruction. */
 static unsigned bits(uint64_t word, unsigned low, unsigned width) {
@@ -105,6 +106,55 @@ static GxpOperand reg(char dst[16], GxpStream stream, int dest, unsigned bank,
     GxpOperand result = operand(kind, number);
     format_register(dst, result);
     return result;
+}
+
+/* Each constant slot stores 64 bits, read as two F32 or four F16 components.
+ * Slots 0..33 hold F32 values: 0 and 1, powers of two from 2 to 65536 and from
+ * 1/2 to 1/65536, then e, sqrt(2), pi, integer range scales and sine series
+ * coefficients. Slots 34..49 repeat the useful ones in half precision. */
+static const uint32_t constants[50][2] = {
+    {0x00000000, 0x00000000}, {0x00000000, 0x3f800000}, {0x3f800000, 0x00000000}, {0x3f800000, 0x3f800000},
+    {0x40000000, 0x40800000}, {0x41000000, 0x41800000}, {0x42000000, 0x42800000}, {0x43000000, 0x43800000},
+    {0x44000000, 0x44800000}, {0x45000000, 0x45800000}, {0x46000000, 0x46800000}, {0x47000000, 0x47800000},
+    {0x3f000000, 0x3e800000}, {0x3e000000, 0x3d800000}, {0x3d000000, 0x3c800000}, {0x3c000000, 0x3b800000},
+    {0x3b000000, 0x3a800000}, {0x3a000000, 0x39800000}, {0x39000000, 0x38800000}, {0x38000000, 0x37800000},
+    {0x402df854, 0x3ebc5ab2}, {0x3fb504f3, 0x3f3504f3}, {0x40490fdb, 0x3fc90fdb}, {0x3f490fdb, 0x3ec90fdb},
+    {0x40c90fdb, 0x41490fdb}, {0x41c90fdb, 0x00000000}, {0x37800000, 0x38000000}, {0x37800080, 0x38000100},
+    {0x35d00d01, 0x37b60b61}, {0x39888889, 0x3b2aaaab}, {0x3caaaaab, 0x3e000000}, {0x3f000000, 0x3f800000},
+    {0x00000000, 0x3c000000}, {0x00000000, 0x00000000}, {0x3c003c00, 0x3c003c00}, {0x44004000, 0x4c004800},
+    {0x54005000, 0x5c005800}, {0x64006000, 0x6c006800}, {0x74007000, 0x00007800}, {0x34003800, 0x2c003000},
+    {0x24002800, 0x1c002000}, {0x14001800, 0x0c001000}, {0x04000800, 0x00000000}, {0x35e2416f, 0x00000000},
+    {0x39a83da8, 0x00000000}, {0x3e484248, 0x36483a48}, {0x4a484648, 0x00004e48}, {0x00000000, 0x00000000},
+    {0x00000000, 0x19550c44}, {0x30002555, 0x3c003800}
+};
+
+int gxp_constant(const GxpOperand *operand, unsigned component, float *value) {
+    if (!operand || !value || component > 3) return 0;
+    int half = operand->format == GXP_FMT_F16;
+    if (!half && operand->format != GXP_FMT_F32) return 0;
+    unsigned word = component >> half;
+    uint32_t raw;
+    if (operand->bank == GXP_BANK_IMMEDIATE && !word) {
+        raw = operand->value;
+    } else if (operand->bank == GXP_BANK_CONSTANT && word < 2 &&
+               operand->value < sizeof constants / sizeof *constants) {
+        raw = constants[operand->value][word];
+    } else return 0;
+    if (half) {
+        /* Rebias a binary16 value. Subnormal halves are normal floats. */
+        unsigned h = raw >> (16 * (component & 1)) & 0xffff;
+        unsigned exponent = h >> 10 & 31, fraction = h & 1023;
+        raw = (h & 0x8000u) << 16;
+        if (exponent == 31) raw |= 0x7f800000u | fraction << 13;
+        else if (exponent) raw |= (exponent + 112) << 23 | fraction << 13;
+        else if (fraction) {
+            exponent = 113;
+            while (!(fraction & 1024)) { fraction <<= 1; --exponent; }
+            raw |= exponent << 23 | (fraction & 1023) << 13;
+        }
+    }
+    memcpy(value, &raw, sizeof *value);
+    return 1;
 }
 
 #define FIELD(low, width) bits(w, low, width)
@@ -714,7 +764,9 @@ static void special(GxpInstruction *out, GxpStream stream) {
              FIELD(12, 12), FIELD(0, 12));
     } else if (op == 1 && category == 3) {
         ir->opcode = GXP_OP_KILL;
-        out->condition = short_pred[FIELD(41, 2)];
+        /* KILL numbers its predicates differently from the short form. */
+        static const GxpPredicate kill[] = {GXP_PRED_ALWAYS, GXP_PRED_NOT_P0, GXP_PRED_NOT_P1, GXP_PRED_P0};
+        out->condition = kill[FIELD(41, 2)];
         if (FIELD(43, 9) || FIELD(28, 13) != 0x06f) out->status = GXP_USSE_PARTIAL;
     } else if (op == 3 && category == 3) {
         ir->opcode = GXP_OP_DEPTHF;

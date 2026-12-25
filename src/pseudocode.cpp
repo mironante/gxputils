@@ -137,7 +137,11 @@ std::string operation(const std::vector<GxpValue>& nodes, std::size_t start,
     if (op == "mul") return args[0] + " * " + args[1];
     if (op == "add") return args[0] + " + " + args[1];
     if (op == "neg") return "-" + args[0];
-    if (cg && op == "fract") op = "frac";
+    if (op == "fract" && v.argument_count == 2) {
+        // The hardware subtracts the floor of the second operand.
+        if (args[0] == args[1]) return (cg ? "frac(" : "fract(") + args[0] + ")";
+        return "(" + args[0] + " - floor(" + args[1] + "))";
+    }
     if (cg && op == "rcp") return "(1.0 / " + args[0] + ")";
     if (cg && op == "mad") return "(" + args[0] + " * " + args[1] + " + " + args[2] + ")";
     if (op == "half" || op == "float") op = type(v.format, width);
@@ -394,7 +398,8 @@ std::optional<ScaledPower> scaled_power(const listing::VectorOp& inner,
 } // namespace
 
 static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
-                      const Bindings& original, std::ostream& out, cg::Interface* target) {
+                      const Bindings& original, std::ostream& stream, cg::Interface* target) {
+    std::ostringstream out;
     auto count = nodes.size();
     std::vector<uint32_t> scratch(count);
     if (gxp_simplify_values(nodes.data(), &count, scratch.data(), count) != GXP_SUCCESS)
@@ -459,8 +464,8 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
     std::map<Lanes, std::string> transformed;
     std::multimap<uint32_t, std::string> stores;
     std::map<uint32_t, ScaledPower> scales;
+    std::map<std::string, GxpFormat> queries;
     bool outputs = false, partial = false;
-    if (!target) out << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment") << " {\n";
     for (std::size_t i = 0; i < count;) {
         const auto& v = nodes[i];
         auto& ref = refs[i + 1];
@@ -586,6 +591,7 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
                 auto name = it == samplers.end() ? "unit" + std::to_string(b.resource) : it->second;
                 ref.base = target ? "tex2D(" + name + ", " + ref.base + ".xy)" :
                                     "sample(" + name + ", " + ref.base + ")";
+                queries.emplace(ref.base, v.format);
                 if (target && b.type == 1) ref.base = "half4(" + ref.base + ")";
             }
         } else if (v.kind == GXP_VALUE_CONSTANT) {
@@ -634,10 +640,25 @@ static bool render(const GxpProgram& program, std::vector<GxpValue>& nodes,
         i += width;
     }
     for (const auto& store : stores) out << store.second;
+    // The hardware samples once per query. Name a result that is read again
+    // instead of repeating the call at every use.
+    auto text = out.str();
+    std::string declarations;
+    for (const auto& [query, format] : queries) {
+        auto first = text.find(query);
+        if (first == std::string::npos || text.find(query, first + query.size()) == std::string::npos) continue;
+        auto wrapped = target && format == GXP_FMT_F16 ? "half4(" + query + ")" : query;
+        auto name = names.make("texel");
+        for (auto at = text.find(wrapped); at != std::string::npos; at = text.find(wrapped, at + name.size()))
+            text.replace(at, wrapped.size(), name);
+        declarations += "    " + type(format, 4) + " " + name + " = " + query + ";\n";
+    }
+    if (!target) stream << (program.stage == GXP_STAGE_VERTEX ? "vertex" : "fragment") << " {\n";
+    stream << declarations << text;
     if (target) return outputs && !partial;
-    if (!outputs) out << "    // No reflected outputs\n";
-    if (partial) out << "    // Partial reconstruction\n";
-    out << "}\n";
+    if (!outputs) stream << "    // No reflected outputs\n";
+    if (partial) stream << "    // Partial reconstruction\n";
+    stream << "}\n";
     return true;
 }
 

@@ -76,7 +76,7 @@ static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned majo
         dst->write_mask = 0;
         if (op->details.sample.dimension == 1 && !op->details.sample.mode &&
             !op->details.sample.lod && !op->details.sample.mask && !op->details.sample.minpack &&
-            !op->details.sample.drc && op->sources[0].format == GXP_FMT_F32 &&
+            op->sources[0].format == GXP_FMT_F32 &&
             (op->sources[0].bank == GXP_BANK_PRIMARY || op->sources[0].bank == GXP_BANK_TEMP) &&
             op->sources[1].bank == GXP_BANK_SECONDARY && op->sources[2].bank == GXP_BANK_IMMEDIATE &&
             !op->sources[2].value && (op->destination.format == GXP_FMT_F16 || op->destination.format == GXP_FMT_F32))
@@ -94,8 +94,16 @@ static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned majo
         dst->destination.format = GXP_FMT_U8;
         dst->write_mask = 15;
     }
+    /* Mask type 2 stores 1.0 or 0.0 in each internal register lane. */
+    if (op->opcode == GXP_OP_VTSTMSK && !op->details.test.group && op->details.test.mask_type == 2 &&
+        op->destination.bank == GXP_BANK_INTERNAL) {
+        dst->destination.format = GXP_FMT_F32;
+        dst->write_mask = 15;
+    }
     if (op->opcode == GXP_OP_VMOVCU8) dst->sources[0].format = GXP_FMT_U8;
-    if ((major <= 2 || major == 7) && dst->destination.bank != GXP_BANK_INTERNAL &&
+    /* VMAD2 and moves enable whole words of a half vector, using bits x and z.
+     * V16NMAD arithmetic and packs enable each half lane separately. */
+    if ((!major || major == 7) && dst->destination.bank != GXP_BANK_INTERNAL &&
         dst->destination.format == GXP_FMT_F16) {
         unsigned mask = dst->write_mask;
         dst->write_mask = (uint8_t)((mask & 1 ? 3 : 0) | (mask & 4 ? 12 : 0));

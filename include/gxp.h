@@ -190,6 +190,11 @@ typedef struct {
     uint8_t negate, absolute, invert, rotate;
 } GxpOperand;
 
+/* Read one component of a hardware constant (bank CONSTANT) or raw literal
+ * bits (bank IMMEDIATE) in the operand's F32 or F16 format, ignoring swizzle
+ * and modifiers. Returns zero for unlisted slots and leaves *value unchanged. */
+int gxp_constant(const GxpOperand *operand, unsigned component, float *value);
+
 typedef enum {
     GXP_COMPARE_NONE, GXP_COMPARE_EQ, GXP_COMPARE_NE, GXP_COMPARE_LT, GXP_COMPARE_LE
 } GxpComparison;

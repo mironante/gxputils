@@ -229,10 +229,15 @@ static int check_ir(void) {
     GxpRepeatState state = {0};
     GxpInstruction inst;
     GxpIrPacket packet;
-    put(bytes, 0, (UINT64_C(2) << 59) | BIT(39) | BIT(41));
+    /* VMAD2.F16 writes half pairs. V16NMAD with the same mask writes x and z. */
+    put(bytes, 0, BIT(58) | BIT(39) | BIT(41));
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(gxp_lift(&inst, &state, 0, &packet) == GXP_SUCCESS);
     CHECK(packet.operations[0].write_mask == 15 && packet.operations[0].destination.format == GXP_FMT_F16);
+    put(bytes, 0, (UINT64_C(2) << 59) | BIT(39) | BIT(41));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_lift(&inst, &state, 0, &packet) == GXP_SUCCESS);
+    CHECK(packet.operations[0].write_mask == 5 && packet.operations[0].destination.format == GXP_FMT_F16);
     CHECK(gxp_lift(&inst, &state, 1, &packet) == GXP_OUT_OF_RANGE && !packet.operation_count);
     CHECK(gxp_lift(NULL, &state, 0, &packet) == GXP_INVALID_ARGUMENT);
     return 0;
@@ -305,6 +310,33 @@ int main(void) {
     CHECK(b[1].incomplete && b[1].target == UINT32_MAX && b[1].fallthrough);
     CHECK(b[2].exit_kind == GXP_FLOW_UNKNOWN && b[2].incomplete && b[2].fallthrough);
     CHECK(b[3].exit_kind == GXP_FLOW_KILL && b[3].reachable);
+
+    /* An end marker continues when PHAS announced another phase. */
+    code.size = 24;
+    put(data, 0, BA | BIT(57) | BIT(54) | BIT(50) | (UINT64_C(1) << 40));
+    put(data, 1, NOP | BIT(50));
+    put(data, 2, BA | BIT(57) | BIT(54) | BIT(50) | (UINT64_C(7) << 40));
+    GxpInstruction phase;
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &phase) == GXP_SUCCESS);
+    CHECK(phase.operations[0].opcode == GXP_OP_PHAS && phase.operations[0].details.phase.wait == 1);
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS);
+    CHECK(b[0].exit_kind == GXP_FLOW_NEXT && b[n-1].reachable);
+    put(data, 0, BA | BIT(57) | BIT(54) | BIT(50) | (UINT64_C(7) << 40));
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS);
+    CHECK(b[0].exit_kind == GXP_FLOW_END && !b[n-1].reachable);
+
+    /* A branch past the last word leaves only after a complete color pack. */
+    code.size = 32;
+    put(data, 0, BR | P0 | 3);
+    put(data, 1, UINT64_C(0x40810d7e2019bc00));
+    put(data, 2, BR | 2);
+    put(data, 3, NOP | BIT(50));
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS && n == 3);
+    CHECK(b[1].exit_kind == GXP_FLOW_END && !b[1].incomplete);
+    put(data, 1, UINT64_C(0x40810d7e2019bc00) & ~BIT(37)); /* Without W */
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS && n == 3);
+    CHECK(b[1].exit_kind != GXP_FLOW_END && b[1].incomplete);
+    code.size = 32;
 
     /* A backward address alone does not prove a cycle. */
     put(data, 0, BA | 3);

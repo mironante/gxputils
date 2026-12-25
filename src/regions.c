@@ -10,8 +10,9 @@ typedef struct {
 } Graph;
 
 static int terminal(const GxpBasicBlock *b) {
+    /* A predicated KILL is a side effect. Surviving fragments always continue. */
     return (!b->fallthrough && b->target == NONE) || b->exit_kind == GXP_FLOW_END ||
-           b->exit_kind == GXP_FLOW_KILL || b->exit_kind == GXP_FLOW_RETURN;
+           b->exit_kind == GXP_FLOW_RETURN;
 }
 
 static uint32_t parent(const Graph *g, uint32_t v, int reverse) {

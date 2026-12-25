@@ -10,8 +10,9 @@ typedef struct {
 typedef struct {
     Word regs[4][256];
     uint32_t internal[4][4];
-    uint8_t pa_written[256];
     uint8_t output_written[256];
+    uint32_t literals[256]; /* Raw bits of SA literals, readable as F32 or two F16. */
+    uint8_t literal[256];
     GxpValue *values;
     size_t capacity;
     uint32_t count, binding, pc;
@@ -47,8 +48,8 @@ static void write_lane(Builder *b, GxpOperand dst, unsigned lane, uint32_t id) {
     if (!w) return;
     if (dst.bank == GXP_BANK_OUTPUT && b->pc != UINT32_MAX)
         b->output_written[dst.value + (lane >> half)] = 1;
-    if (dst.bank == GXP_BANK_PRIMARY && b->pc != UINT32_MAX)
-        b->pa_written[dst.value + (lane >> half)] |= (uint8_t)(half ? 1u << (lane & 1) : 3u);
+    if (dst.bank == GXP_BANK_SECONDARY && b->pc != UINT32_MAX)
+        b->literal[dst.value + (lane >> half)] = 0;
     if (!half) {
         w->id[0] = id;
         w->id[1] = UINT32_MAX;
@@ -62,9 +63,22 @@ static uint32_t read_lane(Builder *b, GxpOperand src, unsigned lane) {
     if (src.bank == GXP_BANK_INTERNAL && src.value < 4) return b->internal[src.value][lane];
     int half = src.format == GXP_FMT_F16;
     Word *w = address(b, src.bank, src.value, lane, half);
-    if (!w || (half && w->id[1] == UINT32_MAX) || (!half && w->id[1] != UINT32_MAX)) return 0;
-    if (b->outputs && src.bank == GXP_BANK_PRIMARY &&
-        !(b->pa_written[src.value + (lane >> half)] & (1u << (lane & 1)))) return 0;
+    /* A fragment that never writes PA0 returns the interpolated or sampled
+     * value already stored there, so outputs may resolve to an input. */
+    if (!w) return 0;
+    unsigned number = src.value + (lane >> half);
+    if (half && src.bank == GXP_BANK_SECONDARY && b->literal[number]) {
+        /* The compiler packs two half literals into one table entry. */
+        GxpOperand bits = {0};
+        GxpValue v = {0};
+        bits.bank = GXP_BANK_IMMEDIATE;
+        bits.value = b->literals[number];
+        bits.format = GXP_FMT_F16;
+        v.kind = GXP_VALUE_CONSTANT;
+        v.format = GXP_FMT_F16;
+        return gxp_constant(&bits, lane & 1, &v.constant) ? emit(b, v) : 0;
+    }
+    if ((half && w->id[1] == UINT32_MAX) || (!half && w->id[1] != UINT32_MAX)) return 0;
     return w->id[half ? lane & 1 : 0];
 }
 
@@ -112,6 +126,10 @@ static void binding(const GxpBinding *row, void *context) {
                 if (sizeof v.constant != sizeof row->literal_bits) return;
                 v.kind = GXP_VALUE_CONSTANT;
                 memcpy(&v.constant, &row->literal_bits, sizeof row->literal_bits);
+                if (row->bank == GXP_BANK_SECONDARY && row->first < 256) {
+                    b->literals[row->first] = row->literal_bits;
+                    b->literal[row->first] = 1;
+                }
             }
             if (output) {
                 v.argument_count = 1;
@@ -147,11 +165,9 @@ static uint32_t source(Builder *b, const GxpIrOperation *op, unsigned j, unsigne
                 n -= 2;
             }
         }
-        if (src->bank == GXP_BANK_CONSTANT && src->format == GXP_FMT_F32 &&
-            src->value < 4 && n < 2) {
-            v.constant = (float)((src->value >> (1 - n)) & 1);
-            id = emit(b, v);
-        } else id = read_lane(b, *src, n);
+        if (src->bank == GXP_BANK_CONSTANT)
+            id = gxp_constant(src, n, &v.constant) ? emit(b, v) : 0;
+        else id = read_lane(b, *src, n);
     }
     if (!id) return 0;
     v.argument_count = 1;

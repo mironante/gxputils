@@ -143,6 +143,12 @@ static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned 
             }
             if (src->bank == GXP_BANK_IMMEDIATE || src->bank == GXP_BANK_NONE) continue;
             GxpSsaNode key = location(block, *src, index);
+            if (src->bank == GXP_BANK_CONSTANT && gxp_constant(src, index, &key.constant)) {
+                /* Hardware constants never change, so they need no lookup. */
+                key.known = 1;
+                edge(b, id, append(b, key), UINT32_MAX, slot, index);
+                continue;
+            }
             edge(b, id, read_reg(b, block, &key), UINT32_MAX, slot, index);
         }
     }
