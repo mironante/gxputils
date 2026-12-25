@@ -150,6 +150,11 @@ if(GXP_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/module.py" $<TARGET_FILE:gxp_module_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME independent_sdk_parity COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/independent.py" $<TARGET_FILE:gxputils>)
+        add_test(NAME semantics COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/semantics.py" $<TARGET_FILE:gxputils>)
+        add_test(NAME pairs COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/pairs.py" $<TARGET_FILE:gxputils>)
+        set_tests_properties(semantics pairs PROPERTIES PROCESSORS 8)
         add_test(NAME embedded_compare COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME cli_workflows COMMAND Python3::Interpreter

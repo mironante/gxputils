@@ -32,4 +32,5 @@ execute_process(COMMAND "${CLI}" compile "${dir}/bad.cg" --stage vertex -o "${di
 if(NOT rc EQUAL 1 OR EXISTS "${dir}/bad.gxp" OR NOT diagnostic MATCHES "open-shacccg")
     message(FATAL_ERROR "Invalid Cg was not rejected: ${diagnostic}")
 endif()
-file(REMOVE "${dir}/bad.cg")
+# A failed run stops earlier and keeps its folder for inspection.
+file(REMOVE_RECURSE "${dir}")
