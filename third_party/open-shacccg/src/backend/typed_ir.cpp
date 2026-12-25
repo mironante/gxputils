@@ -225,6 +225,10 @@ MachineOperand lower_value(const TypedProgram &typed, const TypedValue &value,
     return literals[value.id()];
 }
 
+// Cg locations only count parameters, so TEXCOORD inputs go by their semantic.
+uint32_t texcoord_number(const TypedResource &input) {
+    return input.semantic==TypedSemantic::TexCoord ? input.semantic_index : input.index;
+}
 } // namespace
 
 uint8_t typed_component_count(TypedType type) {
@@ -3205,7 +3209,7 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
             const auto *coordinate=sample ? resource_for_value(sample->src1) : nullptr;
             profile=profile && sample && sample->opcode()==TypedOpcode::Sample2D && sampler && coordinate &&
                 sampler->kind==TypedResourceKind::Sampler2D && sampler->index==0 &&
-                coordinate->kind==TypedResourceKind::Input && coordinate->index==0 && coordinate->type==TypedType::F32x2;
+                coordinate->kind==TypedResourceKind::Input && texcoord_number(*coordinate)==0 && coordinate->type==TypedType::F32x2;
         }
         if (profile)
             return compile_fragment_texture_alpha_select_machine(fragment_float_uniforms[0],fragment_samplers[0],0,0,out);
@@ -3244,12 +3248,14 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
     if (root_def->opcode() == TypedOpcode::Sample2D) {
         const auto *sampler_resource=resource_for_value(root_def->src0);
         const auto *coordinate_resource=resource_for_value(root_def->src1);
+        const uint32_t coordinate_index=coordinate_resource ? texcoord_number(*coordinate_resource) : 0u;
         if (!sampler_resource || sampler_resource->kind!=TypedResourceKind::Sampler2D ||
             !coordinate_resource || coordinate_resource->kind!=TypedResourceKind::Input ||
-            coordinate_resource->type!=TypedType::F32x2 || coordinate_resource->index>1 ||
+            coordinate_resource->type!=TypedType::F32x2 || coordinate_index>9 ||
+            coordinate_resource->semantic==TypedSemantic::Color ||
             sampler_resource->index>1 ||
             coordinate_resource->semantic==TypedSemantic::PointCoord) {
-            out.error="typed direct texture profile requires sampler2D + TEXCOORD float2 index 0/1";
+            out.error="typed direct texture profile requires sampler2D 0/1 + TEXCOORD float2 index 0..9";
             return false;
         }
         auto direct_samplers=fragment_samplers;
@@ -3257,7 +3263,7 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
             out.error="typed direct texture profile requires exactly one active sampler";
             return false;
         }
-        direct_samplers[0].texcoord_index=static_cast<uint8_t>(coordinate_resource->index);
+        direct_samplers[0].texcoord_index=static_cast<uint8_t>(coordinate_index);
         return compile_fragment_machine_profile(FragmentMachineProfile::Texture2D,
                                                 fragment_uniforms,direct_samplers,0,0,out);
     }
@@ -3375,7 +3381,7 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
                 coordinate_resource->semantic==TypedSemantic::PointCoord;
             if (!sampler_resource || sampler_resource->kind!=TypedResourceKind::Sampler2D ||
                 !coordinate_resource || coordinate_resource->kind!=TypedResourceKind::Input ||
-                coordinate_resource->type!=TypedType::F32x2 || (!point_coord && coordinate_resource->index!=0) ||
+                coordinate_resource->type!=TypedType::F32x2 || (!point_coord && texcoord_number(*coordinate_resource)!=0) ||
                 (coordinate_resource->semantic!=TypedSemantic::None &&
                  coordinate_resource->semantic!=TypedSemantic::TexCoord &&
                  coordinate_resource->semantic!=TypedSemantic::PointCoord)) {

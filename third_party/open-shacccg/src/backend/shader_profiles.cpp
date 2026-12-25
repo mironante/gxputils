@@ -2528,8 +2528,8 @@ bool compile_fragment_machine_profile(FragmentMachineProfile profile,
 
     case FragmentMachineProfile::Texture2D:
         if (!uniforms.empty() || samplers.size()!=1 || samplers[0].name.empty() ||
-            samplers[0].resource_index>1 || samplers[0].texcoord_index>1) {
-            out.error="texture fragment profile requires sampler2D/TEXCOORD index 0 or 1";
+            samplers[0].resource_index>1 || samplers[0].texcoord_index>9) {
+            out.error="texture fragment profile requires sampler2D index 0 or 1 and TEXCOORD index 0 to 9";
             return false;
         }
         interface_block[10]=1; interface_block[11]=4; interface_block[12]=1; interface_block[14]=1; interface_block[16]=4;

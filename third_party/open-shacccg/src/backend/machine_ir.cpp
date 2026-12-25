@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <utility>
 
 namespace vsc::backend {
 namespace {
@@ -830,6 +831,11 @@ bool compile_machine_program(const MachineProgram &program, MachineCompileResult
             move.data_type = data_type;
             move.dest_mask = static_cast<uint8_t>(config & 0x0f);
             move.swizzle = static_cast<uint8_t>((config >> 4) & 0x0f);
+            // A scalar source names its own lane, so a splat must repeat it.
+            if (const uint8_t lane = instruction.src0.physical_component(); lane != 0xff && !move.swizzle) {
+                move.src.num = static_cast<uint8_t>(move.src.num + lane / 2);
+                move.swizzle = lane % 2;
+            }
             move.repeat_count = static_cast<uint8_t>((config >> 8) & 0x03);
             move.skip_invalid = (config & 0x0400u) != 0;
             move.no_schedule = (config & 0x0800u) != 0;
@@ -1645,6 +1651,8 @@ bool compile_machine_program(const MachineProgram &program, MachineCompileResult
                     reg={usse::RegisterBank::Immediate,static_cast<uint8_t>(value)};
                     return true;
                 }
+                // Integer compares have no lane selector in this lowering.
+                if (operand.physical_component()!=0xff && operand.physical_component()!=0) return false;
                 return resolve_register_value(operand,type,out.value_registers,&reg);
             };
             if (instruction.src0.type() == MachineType::U32) {
@@ -1665,8 +1673,32 @@ bool compile_machine_program(const MachineProgram &program, MachineCompileResult
                     out.error = "machine compare requires register-backed F32 sources";
                     return false;
                 }
+                // Lanes z and w live in the next register pair. The channel
+                // selects one lane for both sources, or rhs reads its x lane.
+                auto lane = [](const MachineOperand &operand, usse::RegisterRef &reg) -> uint8_t {
+                    const uint8_t component = operand.physical_component();
+                    if (component == 0xff) return 0;
+                    reg.num = static_cast<uint8_t>(reg.num + component / 2);
+                    return component % 2;
+                };
+                uint8_t left = lane(instruction.src0, compare.lhs);
+                uint8_t right = lane(instruction.src1, compare.rhs);
+                auto op = static_cast<usse::CompareOp>(instruction.subop());
+                if (right && !left) {
+                    std::swap(compare.lhs, compare.rhs);
+                    std::swap(left, right);
+                    switch (op) {
+                    case usse::CompareOp::Less: op = usse::CompareOp::Greater; break;
+                    case usse::CompareOp::LessEqual: op = usse::CompareOp::GreaterEqual; break;
+                    case usse::CompareOp::Greater: op = usse::CompareOp::Less; break;
+                    case usse::CompareOp::GreaterEqual: op = usse::CompareOp::LessEqual; break;
+                    default: break;
+                    }
+                }
+                compare.component = left;
+                compare.rhs_scalar = left && !right;
                 compare.predicate = guard;
-                compare.op = static_cast<usse::CompareOp>(instruction.subop());
+                compare.op = op;
                 compare.predicate_destination = out.predicate_registers[instruction.dst.id()];
                 compare.skip_invalid = compare.lhs.bank!=usse::RegisterBank::PrimaryAttribute ||
                                        compare.rhs.bank!=usse::RegisterBank::PrimaryAttribute;

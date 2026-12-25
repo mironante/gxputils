@@ -1236,6 +1236,7 @@ bool encode_vtst_f32_semantic(const VtstF32Semantic &i, uint64_t *word) {
     f.precision=true;
     if (!encode_f32_compare_test(i.op,&f.zero_test,&f.sign_test,&f.test_crcomb_and)) return false;
     f.channel=i.component;
+    f.src2_vector_scalar_component=i.rhs_scalar;
     f.predicate_destination=i.predicate_destination;
     f.dest_bank=1;
     f.dest_num=0;
@@ -1253,7 +1254,7 @@ bool decode_vtst_f32_semantic(uint64_t word, VtstF32Semantic *i) {
     if (!decode_vtst(word,&f)) return false;
     if (!f.dest_ext || f.dest_bank!=1 || f.dest_num!=0 || f.test_write_enable ||
         f.alu_select!=0 || f.alu_op!=14 || !f.precision || f.src1_negative ||
-        f.src2_vector_scalar_component || f.repeat_count!=0 || f.once_only || f.sync_start ||
+        f.repeat_count!=0 || f.once_only || f.sync_start ||
         f.channel>=4) return false;
     if (!decode_src1_bank(f.src1_bank,f.src1_ext,&i->lhs.bank) ||
         !decode_src1_bank(f.src2_bank,f.src2_ext,&i->rhs.bank) ||
@@ -1263,6 +1264,7 @@ bool decode_vtst_f32_semantic(uint64_t word, VtstF32Semantic *i) {
     i->predicate=static_cast<Predicate>(f.pred);
     i->predicate_destination=f.predicate_destination;
     i->component=f.channel;
+    i->rhs_scalar=f.src2_vector_scalar_component;
     i->skip_invalid=f.skip_invalid;
     return true;
 }
