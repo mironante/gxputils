@@ -73,7 +73,7 @@ static unsigned surface_lights(const Image *im, const ScalarOp *ops, unsigned ta
     int single = lights < 3;
     if (im->loaded_words != r->words || (lights == 4 && im->direction_row != 9)) return 0;
     const uint64_t *w = im->code;
-    if (w[0] != UINT64_C(0xfa44070000000000) || w[1] != UINT64_C(0x0883108091120001) ||
+    if (w[0] != PHASE || w[1] != UINT64_C(0x0883108091120001) ||
         w[2] != UINT64_C(0x38800508c1080440) || w[3] != UINT64_C(0x38800500010c0100) ||
         w[4] != UINT64_C(0x4808868100038103) || w[5] != UINT64_C(0xfd00004000000000) ||
         w[6] != w[2] || w[7] != UINT64_C(0x38800500c10c0280) || w[8] != w[4] || w[9] != w[5] ||

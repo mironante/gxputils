@@ -202,6 +202,8 @@ With both executables on PATH, run `python tools/compare_prism.py gxputils psp2c
 
 Run `python tools/compare_independent.py gxputils psp2cgc` for [77 standalone shaders](docs/COMPILER.md#standalone-sdk-comparisons) covering arithmetic, branches, matrices, texture sampling and register pressure. Without the SDK, `ctest --preset desktop -R independent_sdk_parity` checks the complete files against recorded digests.
 
+Run `python tools/compare_pairs.py gxputils psp2cgc` for 2,253 [generated single-expression shaders](docs/COMPILER.md#generated-schedule-cases). Currently 2,146 produce the same file as the SDK. Add `--list` to print the others. `ctest --preset desktop -R pairs` checks the matching files against digests and the meaning of every case without the SDK. A source outside these forms still compiles, but its schedule can differ from the SDK.
+
 ## Embed libgxp
 
 After building the desktop preset, install the library, public header, CMake package and CLI into a local prefix. Replace `Windows` with `Linux` or `Darwin` on those hosts.

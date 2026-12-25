@@ -19,52 +19,108 @@ def run(*args):
     return subprocess.check_output(args, text=True)
 
 
-def evaluate(ir, uniforms, coord):
-    """Execute the small emitted IR subset on exactly representable integers."""
-    regs = {("sa", i): v for i, v in enumerate(uniforms)}
-    regs.update({("pa", i): v for i, v in enumerate(coord)})
+HARDWARE = {("c0", "x"): 0, ("c0", "y"): 0, ("c0", "z"): 0, ("c0", "w"): 1,
+            ("c1", "y"): 1, ("c2", "x"): 1, ("c4", "x"): 2, ("c12", "x"): 0.5}
+IMMEDIATE = {"0": 0, "1": 1, "2": 2, "h": 0.5}
+ARITHMETIC = {"mul": lambda x, y: x*y, "add": lambda x, y: x+y, "mad": lambda x, y, z: x*y+z,
+              "or": lambda x, y: x or y, "rcp": lambda x: 1/x}
 
-    def address(token):
-        bank, base, lane = re.fullmatch(r"(sa|pa|o|r)(\d+)(?:\.([xy])\3*)?:f32", token).groups()
-        return bank, int(base) + int(lane == "y")
 
-    def read(token):
-        return (-1 if token.startswith("-") else 1) * regs[address(token.lstrip("-"))]
+class Machine:
+    """Execute the emitted IR subset on exactly representable values.
 
-    def lanes(token, count):
-        bank, base, swizzle = re.fullmatch(r"(sa|pa|i|o)(\d+)(?:\.([xyzw0]+))?:f32", token).groups()
-        start = int(base) * (4 if bank == "i" else 1)
-        return [(bank, start + "xyzw".index(c)) for c in (swizzle or "xyzw")[:count]]
+    Registers hold one value per lane. An F32 pair has two lanes and may read
+    on into its neighbour, a half vector has four, and i0..i2 have four of
+    either format. Undefined lanes are None and poison what they reach.
+    """
 
-    def vector_op(op):
-        dst, rhs = op.removesuffix(" end").split(" = ")
-        kind, args = rhs.split(" ", 1)
-        width = len(dst.split(".")[1].split(":")[0])
-        inputs = args.split(", ")
-        if kind == "move":
-            result = [regs[key] for key in lanes(args, width)]
-        elif kind == "convert":
-            result = [regs[key] for pair in inputs for key in lanes(pair, 2)]
-        else:
-            size = 4 if kind == "dot4" else width
-            values = [[regs[key] for key in lanes(token, size)] for token in inputs]
-            if kind == "dot4":
-                result = [sum(x*y for x, y in zip(*values))]
+    def __init__(self, uniforms, inputs):
+        self.regs = {("sa", i): v for i, v in enumerate(uniforms)}
+        self.regs.update({("pa", i): v for i, v in enumerate(inputs)})
+        self.predicate = False
+
+    @staticmethod
+    def lane(bank, base, lane, kind):
+        if bank == "i":
+            return "i", 4*base + lane
+        return (bank, base + lane) if kind in ("f32", "u32") else (bank + kind, 2*base + lane)
+
+    def read(self, token, count=4):
+        name, swizzle, kind = re.fullmatch(r"-?(\w+|#0)(?:\.(\w+))?:(\w+)", token).groups()
+        sign, result = -1 if token[0] == "-" else 1, []
+        for c in (swizzle or "xyzw")[:count]:
+            if c in IMMEDIATE:
+                value = IMMEDIATE[c]
+            elif name == "#0":
+                value = 0
+            elif name[0] == "c":
+                value = HARDWARE[name, c]
             else:
-                op_fn = {"mul": lambda x, y: x*y, "add": lambda x, y: x+y,
-                         "mad": lambda x, y, z: x*y+z}[kind]
-                result = [op_fn(*args) for args in zip(*values)]
-        regs.update(zip(lanes(dst, width), result, strict=True))
+                bank, base = re.fullmatch(r"([a-z]+)(\d+)", name).groups()
+                value = self.regs.get(self.lane(bank, int(base), "xyzw".index(c), kind))
+            result.append(None if value is None else sign*value)
+        return result
 
-    # Uniform arithmetic runs before the primary program. Only SA survives.
+    def convert(self, args, width):
+        """VPCK prints one selector over the XY lanes of both F32 pairs."""
+        swizzle = re.search(r"\.([xyzw]+):", args[0])
+        if len(args) == 1 or args[0].startswith("i") or not args[0].endswith("f32"):
+            return self.read(args[0], width)
+        pool = [self.read(re.sub(r"(\.\w+)?:", f".{c}:", arg), 1)[0] for arg in args for c in "xy"]
+        return [pool["xyzw".index(c)] for c in (swizzle[1] if swizzle else "xyzw")[:width]]
+
+    def test(self, fields, args):
+        a, b = args
+        if "alu=0:14" in fields:
+            b = [None if y is None else -y for y in b]
+        sign = re.search(r"sign=(\d)", fields)[1]
+        result = [None if None in pair else sum(pair) for pair in zip(a, b)]
+        return [None if v is None else v < 0 if sign == "1" else v > 0 for v in result]
+
+    def execute(self, op):
+        dst, rhs = op.removesuffix(" end").split(" = ")
+        kind, rest = rhs.split(" ", 1)
+        if kind in ("test", "test_mask"):
+            fields, args = re.fullmatch(r"((?:\w+=\S+ )+)(.*)", rest).groups()
+            result = self.test(fields, [self.read(a) for a in args.split(", ")])
+            if kind == "test":
+                self.predicate = result["xy".index(re.search(r"channel=(\w)", fields)[1])]
+                return
+        else:
+            args = rest.split(", ")
+        base, mask, form = re.fullmatch(r"(\w+)\.([xyzw]+):(\w+)", dst).groups()
+        bank, base = re.fullmatch(r"([a-z]+)(\d+)", base).groups()
+        targets = ["xyzw".index(c) for c in mask]
+        width = max(targets) + 1
+        if kind in ("move", "convert"):
+            result = self.read(args[0], width) if kind == "move" else self.convert(args, width)
+        elif kind == "select.ne":
+            test, a, b = [self.read(arg, width) for arg in args]
+            result = [y if t else z for t, y, z in zip(test, a, b)]
+        elif kind == "dot4":
+            product = [x*y for x, y in zip(*map(self.read, args))]
+            result = [sum(product)]*width
+        elif kind != "test_mask":
+            sources = [self.read(arg, width) for arg in args]
+            if kind == "or":
+                sources = [(source + [0]*width)[:width] for source in sources]
+            result = [None if None in lanes else ARITHMETIC[kind](*lanes) for lanes in zip(*sources)]
+        for lane in targets:
+            if lane < len(result):
+                self.regs[self.lane(bank, int(base), lane, form)] = result[lane]
+
+
+def evaluate(ir, uniforms, inputs):
+    """Return the position or color that a listing computes."""
+    machine = Machine(uniforms, inputs)
     if "Secondary IR\n" in ir:
-        secondary = ir.split("Secondary IR\n")[1].split("Primary IR\n")[0]
-        for line in secondary.splitlines():
+        # Uniform arithmetic runs once. Only SA survives into the primary.
+        for line in ir.split("Secondary IR\n")[1].split("Primary IR\n")[0].splitlines():
             if " = " in line:
                 # The matrix schedule pairs an independent row load with a MAD.
                 for op in line.split(None, 1)[1].split(" || "):
-                    vector_op(op)
-        regs = {key: value for key, value in regs.items() if key[0] != "i"}
+                    machine.execute(op)
+        machine.regs = {key: value for key, value in machine.regs.items() if key[0] != "i"}
 
     blocks = {}
     for line in ir.split("Primary IR\n")[1].splitlines():
@@ -75,46 +131,24 @@ def evaluate(ir, uniforms, coord):
         elif line.strip():
             ops.append(line.split(None, 1)[1])
     block = "B0"
-    internal = {}
     for _ in range(100):
         edges, ops = blocks[block]
         block = edges.get("next")
         for op in ops:
             if op.startswith(("phase ", "nop")):
                 continue
-            if op == "branch" or op == "if !p0 branch":
-                if op == "branch" or not predicate:
-                    block = edges["target"]
+            if guard := re.match(r"if (!?)p0 ", op):
+                if machine.predicate == bool(guard[1]):
+                    continue
+                op = op[guard.end():]
+            if op == "branch":
+                block = edges["target"]
                 break
             if op.startswith("emit "):
-                return [regs["o", i] for i in range(4)]
-            dst, rhs = op.split(" = ")
-            if dst == "p0:raw":
-                sign, a, b = re.fullmatch(r"test alu=0:14 sign=([12]) zero=2 (\w+:f32), (\w+:f32)", rhs).groups()
-                predicate = read(a) < read(b) if sign == "1" else read(a) > read(b)
-                continue
-            kind, args = rhs.removesuffix(" end").split(" ", 1)
-            if kind == "dot4" or (dst.endswith((".xy:f32", ".xyzw:f32")) and "emit " in ir):
-                vector_op(op)
-            elif kind == "rcp":
-                regs[address(dst)] = 1 / read(args)
-            elif kind == "convert":
-                vector = []
-                for pair in args.replace(".xyzw", "").split(", "):
-                    bank, start = address(pair)
-                    vector.extend(regs[bank, start + i] for i in range(2))
-                if dst == "pa0.xyzw:f16":
-                    return vector
-                internal[dst.replace("f32", "f16")] = vector
-            elif kind == "mad" and dst == "pa0.xyzw:f16":
-                return [x*y+z for x, y, z in zip(*(internal[s] for s in args.split(", ")))]
-            else:
-                if args.startswith("#0.") and args.endswith(", c1.yyyy:f32"):
-                    values = [int(args[3 + (address(dst)[1] % 2)]), 1]
-                else:
-                    values = list(map(read, args.split(", ")))
-                regs[address(dst)] = {"move": lambda x: x, "add": lambda x,y: x+y,
-                                      "mul": lambda x,y: x*y}[kind](*values)
+                return [machine.regs["o", i] for i in range(4)]
+            machine.execute(op)
+        if block is None:
+            return [machine.regs["paf16", i] for i in range(4)]
     raise RuntimeError("No output within 100 blocks")
 
 
@@ -163,7 +197,9 @@ def check_values(name, ir):
             uniforms = v + [2,4,1,2]
         elif name.endswith("_v"):
             uniforms = weight + haze
-        actual = evaluate(ir, uniforms, v + weight)
+        # The combined query places its coordinate before the sample.
+        inputs = weight[:2] + v if name == "texture_f" else v + weight
+        actual = evaluate(ir, uniforms, inputs)
         if actual != expected[name]:
             raise RuntimeError(f"{name} {v}: got {actual}, expected {expected[name]}")
 

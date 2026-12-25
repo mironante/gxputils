@@ -26,9 +26,10 @@ static int color_splat(const ScalarOp *ops, Reg lanes[4], char kind, Reg *scalar
     return 0;
 }
 
-static uint64_t color_input(unsigned internal, unsigned mask, unsigned protect) {
-    return UINT64_C(0x3880050080f00000) | (internal<<18) | (mask<<24) |
-           ((uint64_t)(mask == 3 ? 4 : mask-1)<<35) | ((uint64_t)protect<<43);
+static uint64_t color_input(unsigned index, unsigned mask, int protect) {
+    uint64_t word = encode_move(internal(index,0),mask,(Source){PA,0,mask == MASK_XY ? LANES_XYZW : mask-1,0},0);
+    if (protect) hold_next(&word);
+    return word;
 }
 
 /* Count independent factors in the single-use chain. Group X before
@@ -53,7 +54,7 @@ static unsigned color_product(uint64_t *out, const ScalarOp *ops, Reg result,
     unsigned x = last_x == 0, y = last_x < 2;
     uint64_t *q = out;
     if (n == 2) {
-        *q++ = UINT64_C(0xf800094000000000);
+        *q++ = NOP_NOSCHED;
         *q++ = f32_mul(120,x,y) | UINT64_C(0xa0000000);
     } else {
         /* X only allocates four PA words. If both lanes are needed
@@ -74,11 +75,11 @@ static unsigned color_product(uint64_t *out, const ScalarOp *ops, Reg result,
 
 static void schedule_color(Image *im) {
     if (im->count < 10 || im->count > 120 || im->literal_count || im->uniform_base ||
-        im->code[0] != UINT64_C(0xfa44070000000000) ||
-        im->code[im->count-1] != UINT64_C(0x40c40d7e00198002)) return;
+        im->code[0] != PHASE ||
+        im->code[im->count-1] != PACK_RESULT) return;
     ScalarOp ops[120] = {0};
     Reg values[120] = {{0}};
-    if (im->query && im->code[1] != UINT64_C(0xf800094000000000)) return;
+    if (im->query && im->code[1] != NOP_NOSCHED) return;
     for (unsigned i = 1+im->query; i+1 < im->count; ++i) {
         ScalarOp *q = ops+i;
         if (!scalar_op(q,im->code[i],i,im->count) ||
@@ -109,16 +110,16 @@ static void schedule_color(Image *im) {
         /* The scalar form encodes b-a. Put the negated input in i0. */
         if (bias.bank != PA) return;
         mask = 1u<<bias.word;
-        *q++ = UINT64_C(0xf800094000000000);
+        *q++ = NOP_NOSCHED;
         if (sub == 2) {
             *q++ = color_input(0,mask,1);
             *q++ = load_vector(1,1,base)&~(UINT64_C(1)<<54);
-            *q++ = UINT64_C(0x108047a200001f3d) |
-                   (bias.word ? UINT64_C(0x0004000000248000) : 0);
+            unsigned lane = bias.word;
+            *q++ = encode_half_alu('+',minus(internal(0,0)),SELECT(lane,lane,lane,lane),internal(1,LANES_XYZW));
         } else {
             *q++ = load_vector(0,1,base);
             *q++ = color_input(1,mask,0);
-            *q++ = UINT64_C(0x10a407a600041f3d) | ((uint64_t)bias.word<<44);
+            *q++ = encode_half_alu('+',minus(internal(0,0)),SEL_XYZW,internal(1,bias.word));
         }
     } else if ((!mul && bias.bank == TEMP) || (!add && scale.bank == TEMP)) {
         const ScalarOp *factor = ops+(mul ? scale.word : bias.word);
@@ -132,7 +133,7 @@ static void schedule_color(Image *im) {
                 (!mul && factor->kind != '*')) return;
             mask = (1u<<x) | (1u<<y);
             if (x > y && factor->kind != '-') { unsigned t = x; x = y; y = t; }
-            *q++ = UINT64_C(0xf800094000000000);
+            *q++ = NOP_NOSCHED;
             if (mul) {
                 *q++ = f32_mul(120,x,y) | UINT64_C(0xa0001000) |
                        ((uint64_t)(factor->kind == '-')<<37);
@@ -141,18 +142,18 @@ static void schedule_color(Image *im) {
             }
         }
         *q++ = load_vector(1,1,base)&~(UINT64_C(1)<<54);
-        *q++ = mul ? UINT64_C(0x1080478200000f3d) :
-                     UINT64_C(0x048082820003cf3d) | (x<<18) | (y<<20);
+        *q++ = mul ? encode_half_alu('*',internal(0,0),SELECT(SEL_X,SEL_X,SEL_X,SEL_X),internal(1,LANES_XYZW)) :
+                     encode_half_mad(internal(0,x),internal(0,y),internal(1,LANES_XYZW));
     } else {
         if ((mul && scale.bank != PA) || (add && bias.bank != PA)) return;
         mask = (mul ? 1u<<scale.word : 0) | (add ? 1u<<bias.word : 0);
-        *q++ = UINT64_C(0xf800094000000000);
+        *q++ = NOP_NOSCHED;
         *q++ = load_vector(0,1,base);
         *q++ = color_input(1,mask,0);
         if (mul && add)
-            *q++ = UINT64_C(0x04a002820003cf7d) | (scale.word<<20) | ((uint64_t)bias.word<<45);
+            *q++ = encode_half_mad(internal(0,LANES_XYZW),internal(1,scale.word),internal(1,bias.word));
         else
-            *q++ = UINT64_C(0x10a4078600040f3d) | ((uint64_t)(mask == 2)<<44) | (add ? 4096u : 0);
+            *q++ = encode_half_alu(add ? '+' : '*',internal(0,0),SEL_XYZW,internal(1,mask == 2));
     }
     im->count = 1+(unsigned)(q-code);
     memcpy(im->code+1,code,(im->count-1)*sizeof *code);

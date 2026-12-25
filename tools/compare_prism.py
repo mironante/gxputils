@@ -1,5 +1,7 @@
 """Compare Prism variants and independent color expressions with a local SDK."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import tempfile
 
@@ -86,26 +88,32 @@ def main():
 def compare(args, shaders):
     failed = []
     total = 0
+
+    def check(item):
+        path, stage = item
+        ours = folder / (path.stem + ".gxp")
+        sdk = folder / (path.stem + ".sdk.gxp")
+        compile_sdk(args.psp2cgc, path, stage, sdk)
+        run(args.gxputils, "compile", path, "--stage", stage, "-o", ours, "--sdk-header")
+        for binary in (ours, sdk):
+            run(args.gxputils, "validate", binary)
+        a, b = instruction_streams(ours), instruction_streams(sdk)
+        fields = []
+        for stream in ("primary", "secondary"):
+            marker = "=" if a[stream] == b[stream] else "!"
+            fields.append(f"{len(a[stream])//8}/{len(b[stream])//8}{marker}")
+        return path.stem, fields, ours.read_bytes() == sdk.read_bytes()
+
     print("Variant          Primary    Secondary  File    (generated/SDK counts, = identical)")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        for path, stage in shaders(folder):
-            total += 1
-            ours = folder / (path.stem + ".gxp")
-            sdk = folder / (path.stem + ".sdk.gxp")
-            compile_sdk(args.psp2cgc, path, stage, sdk)
-            run(args.gxputils, "compile", path, "--stage", stage, "-o", ours, "--sdk-header")
-            for binary in (ours, sdk):
-                run(args.gxputils, "validate", binary)
-            a, b = instruction_streams(ours), instruction_streams(sdk)
-            same = ours.read_bytes() == sdk.read_bytes()
-            fields = []
-            for stream in ("primary", "secondary"):
-                marker = "=" if a[stream] == b[stream] else "!"
-                fields.append(f"{len(a[stream])//8}/{len(b[stream])//8}{marker}")
-            print(f"{path.stem:16} {fields[0]:10} {fields[1]:10} {'exact' if same else 'diff'}")
-            if not same:
-                failed.append(path.stem)
+        # Each case has its own files. Only the external compilers run in parallel.
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+            for stem, fields, same in pool.map(check, list(shaders(folder))):
+                total += 1
+                print(f"{stem:16} {fields[0]:10} {fields[1]:10} {'exact' if same else 'diff'}")
+                if not same:
+                    failed.append(stem)
     print(f"{total-len(failed)}/{total} identical GXP files")
     if failed:
         raise SystemExit("SDK differences for " + ", ".join(failed))

@@ -5,12 +5,12 @@
 static void matrix_pair(Image *im, unsigned inner, unsigned outer) {
     unsigned scratch = inner ? 16 : 8;
     uint64_t *s = im->predicates;
-    *s++ = UINT64_C(0xf800094000000000);
+    *s++ = NOP_NOSCHED;
     for (unsigned i = 0; i < 4; ++i) {
         unsigned row = i < 2 ? 1-i : i;
         unsigned factor = outer/2+2*row;
         unsigned dst = i < 2 ? scratch+2*row : 6-2*i;
-        *s++ = UINT64_C(0x08a40f84af040000) | (inner/2<<6) | factor;
+        *s++ = encode_scaled_row(0,(Source){PA,inner/2,0,0},(Source){PA,factor,LANES_XXXX,0});
         if (i == 0 || i == 2) *s++ = load_vector(i ? 2 : 1,0,inner+4) | (UINT64_C(1)<<54);
         *s++ = (i < 2 ? UINT64_C(0x18b18f809f110040) : UINT64_C(0x18b18f80af110040)) | factor;
         if (i != 2) *s++ = load_vector(i == 1 ? 1 : 2,0,inner+8) | (UINT64_C(1)<<54);
@@ -39,14 +39,14 @@ static void matrix_pair(Image *im, unsigned inner, unsigned outer) {
 static void matrix_square(Image *im) {
     const unsigned order[] = {1,0,2,3}, dst[] = {6,8,4,0};
     uint64_t *s = im->predicates;
-    *s++ = UINT64_C(0xf800094000000000);
+    *s++ = NOP_NOSCHED;
     *s++ = load_vector(0,0,4) | (UINT64_C(1)<<54);
     for (unsigned i = 0; i < 4; ++i) {
         unsigned row = order[i];
         unsigned input = row == 3 ? 2 : 0;
         uint64_t store;
         if (!row) {
-            *s++ = UINT64_C(0x08a40f84af440000);
+            *s++ = encode_scaled_row(1,(Source){PA,0,0,0},(Source){PA,0,LANES_XXXX,0});
             *s++ = UINT64_C(0x18b18f808f511040);
             *s++ = load_vector(0,0,8) | (UINT64_C(1)<<54);
             *s++ = UINT64_C(0x18b18f808f511001);
@@ -54,7 +54,7 @@ static void matrix_square(Image *im) {
             *s++ = store;
             *s++ = store + UINT64_C(0x5dc000);
         } else {
-            *s++ = UINT64_C(0x08a40f848f44003c) | input;
+            *s++ = encode_scaled_row(1,(Source){PA,0,0,0},internal(input,LANES_XXXX));
             if (row == 1) {
                 *s++ = UINT64_C(0x28c401049fd74386); /* MAD || MOV SA12 -> I2 */
                 *s++ = UINT64_C(0x18b18f808f491104);
@@ -82,7 +82,7 @@ static void matrix_square(Image *im) {
 static void schedule_matrix_chain(Compiler *c) {
     Image *im = c->image;
     unsigned n = c->matrix_count;
-    if (!n || im->position != 4 || im->uv || im->color || im->count != 5+28*n) return;
+    if (!n || im->position != 4 || im->uv || c->output_count || im->input_count != 1 || im->count != 5+28*n) return;
     for (unsigned j = 0; j < 4; ++j)
         if (im->code[1+28*n+j] != move_word((Reg){OUTPUT,j},c->transformed.lane[j])) return;
     int square = n == 2 && im->uniforms == 16 && !c->matrices[0] && !c->matrices[1];
@@ -91,7 +91,7 @@ static void schedule_matrix_chain(Compiler *c) {
     im->temps = 0;
     im->extended = 1;
     uint64_t *q = im->code+1;
-    *q++ = UINT64_C(0xf800094000000000);
+    *q++ = NOP_NOSCHED;
     *q++ = load_vector(0,0,0) | (UINT64_C(1)<<54);
     if (!c->row_vector) {
         if (square) matrix_square(im);
@@ -100,7 +100,7 @@ static void schedule_matrix_chain(Compiler *c) {
     }
     for (unsigned i = 0; i < n; ++i) {
         unsigned row = c->matrices[i]/2;
-        *q++ = UINT64_C(0x08a40f84cf44003c) | (row<<6);
+        *q++ = encode_scaled_row(1,(Source){SA,row,0,0},internal(0,LANES_XXXX));
         *q++ = UINT64_C(0x18b18f80cf451100) | (row+2);
         *q++ = UINT64_C(0x18b18f80cf491100) | (row+4);
         if (i+1 < n) *q++ = UINT64_C(0x18b18f80cf0d1100) | (row+6);

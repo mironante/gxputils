@@ -3,15 +3,15 @@
 static int schedule_select(Image *im) {
     if (!im->iterator || im->query || im->uniforms != 8 ||
         (im->count != 15 && im->count != 16) ||
-        im->code[im->count-1] != UINT64_C(0x40c40d7e00198002)) return 0;
+        im->code[im->count-1] != PACK_RESULT) return 0;
     const uint64_t *p = im->code+im->count-14;
     if (p[3] != UINT64_C(0xfd00004000000006) || p[8] != UINT64_C(0xf800004000000005)) return 0;
     for (unsigned i = 0; i < 8; ++i)
         if (p[4+i+(i>=4)] != move_word((Reg){TEMP,i%4},(Reg){SA,i})) return 0;
     unsigned y = p[0] == move_word((Reg){TEMP,4},(Reg){PA,1});
     if (!y && p[0] != move_word((Reg){TEMP,4},(Reg){PA,0})) return 0;
-    unsigned gt = p[2] == UINT64_C(0x48088a8100038103);
-    if (!gt && p[2] != UINT64_C(0x4808868100038103)) return 0;
+    uint64_t compare = p[2]&COMPARE_MASK;
+    if ((p[2]&~COMPARE_MASK) != SCALAR_TEST) return 0;
     uint64_t test;
     unsigned both = 0, preserve = 0;
     if (im->count == 16) {
@@ -35,7 +35,7 @@ static int schedule_select(Image *im) {
     /* If the comparison reads SA0, place the prepacked result in SA2. */
     im->predicates[0] = UINT64_C(0x40840d7ea0198002) | (preserve<<22);
     im->predicate_count = im->secondary_has_end = 1;
-    im->code[1] = (test | ((uint64_t)y<<46) | ((uint64_t)y<<36)) + ((uint64_t)gt<<42);
+    im->code[1] = (test&~COMPARE_MASK) | compare | ((uint64_t)y<<46) | ((uint64_t)y<<36);
     im->code[2] = UINT64_C(0x38800422c5000000) | (preserve<<6);
     im->code[3] = UINT64_C(0x45800d7ef0198206);
     im->count = 4;
@@ -69,9 +69,10 @@ static int uniform_vector(const Image *im, Channels v) {
 }
 
 static void secondary_pair(Image *im, char kind, unsigned a, unsigned b) {
-    uint64_t op = (kind == '*' ? 0 : 4096) | ((uint64_t)(kind == '-')<<37);
-    im->predicates[0] = UINT64_C(0x08a44186a0040000) | op | (a/2<<6) | b/2;
-    im->predicates[1] = UINT64_C(0x08c0418aa0440000) | op | ((a/2+1)<<6) | (b/2+1);
+    char op = kind == '*' ? '*' : '+';
+    for (unsigned i = 0; i < 2; ++i)
+        im->predicates[i] = encode_alu(op,(Source){PA,i,0,0},MASK_XY,(Source){PA,a/2+i,0,kind == '-'},
+                                       i ? SEL_XY : SEL_XYZW,(Source){PA,b/2+i,LANES_XYZW,0});
     im->predicate_count = 2;
 }
 
@@ -95,10 +96,10 @@ static int weighted_sum(Image *im, const ScalarOp *ops, Channels value) {
     if (n == 2 && weights[0] == weights[1] && rows[0] != rows[1]) {
         unsigned y = weights[0];
         secondary_pair(im,'+',rows[1],rows[0]);
-        im->code[1] = UINT64_C(0xf800094000000000);
+        im->code[1] = NOP_NOSCHED;
         im->code[2] = load_vector(0,1,0);
         im->code[3] = color_input(1,1u<<y,0);
-        im->code[4] = UINT64_C(0x10a4078600040f3d) | ((uint64_t)y<<44);
+        im->code[4] = encode_half_alu('*',internal(0,0),SEL_XYZW,internal(1,y));
         im->count = 5;
         im->pa = y ? 2 : 4;
         return 1;
@@ -107,24 +108,20 @@ static int weighted_sum(Image *im, const ScalarOp *ops, Channels value) {
     for (unsigned j = 0; j < n; ++j)
         if (weights[first-j] != (weights[first] ^ (j&1))) return 0;
     if (n == 2 && rows[0] == rows[1]) {
-        /* Both terms reference one row. Drop unused trailing parameters
-         * without changing any referenced resource index. */
-        while (im->num && im->params[im->num-1].resource > rows[0])
-            im->uniforms = im->params[--im->num].resource;
-        im->code[1] = UINT64_C(0xf800094000000000);
+        im->code[1] = NOP_NOSCHED;
         im->code[2] = f32_mul(120,weights[1],weights[0]) | UINT64_C(0xa0001000);
         im->code[3] = load_vector(1,1,rows[0])&~(UINT64_C(1)<<54);
-        im->code[4] = UINT64_C(0x10a4078600040f7c);
+        im->code[4] = encode_half_alu('*',internal(1,0),SEL_XYZW,internal(0,LANES_XXXX));
         im->count = 5;
         return 1;
     }
     /* Factor a vector shared between the two UV components. */
     if (n == 3 && rows[0] == rows[1] && rows[1] != rows[2]) {
-        im->code[1] = UINT64_C(0xf800094000000000);
+        im->code[1] = NOP_NOSCHED;
         im->code[2] = f32_mul(120,weights[2],weights[1]) | UINT64_C(0xa0001000);
-        im->code[3] = UINT64_C(0x08a40f84ef440000) | (rows[2]/2<<6) | ((uint64_t)weights[2]<<44);
+        im->code[3] = encode_scaled_row(1,(Source){SA,rows[2]/2,0,0},(Source){PA,0,weights[2],0});
         im->code[4] = load_vector(2,1,rows[0])&~(UINT64_C(1)<<54);
-        im->code[5] = UINT64_C(0x04a082820003ef3d);
+        im->code[5] = encode_half_mad(internal(2,LANES_XYZW),internal(0,LANES_XXXX),internal(1,LANES_XYZW));
         im->count = 6;
         return 1;
     }
@@ -140,15 +137,15 @@ static int weighted_sum(Image *im, const ScalarOp *ops, Channels value) {
             for (unsigned j = 0; j < 2; ++j) im->predicates[j] += (uint64_t)(b/2)<<22;
         }
         uint64_t *q = im->code+1;
-        *q++ = UINT64_C(0xf800094000000000);
+        *q++ = NOP_NOSCHED;
         *q++ = color_input(0,3,1);
-        *q++ = UINT64_C(0x08a40f84cf44003c) | ((uint64_t)x<<44) | (a<<6);
+        *q++ = encode_scaled_row(1,(Source){SA,a,0,0},internal(0,x));
         *q++ = UINT64_C(0x18b18f80cf411100) | (x<<18) | a;
         uint64_t load = load_vector(2,1,b);
         *q++ = n == 4 && !combine ? load : load&~(UINT64_C(1)<<54);
         if (n == 4 && !combine) *q++ = UINT64_C(0x18b187800f41113e) | (y<<18);
-        *q++ = combine ? UINT64_C(0x048092820003cfbd) | (y<<18) :
-                         UINT64_C(0x04a082820003ef3d) | (y<<20);
+        *q++ = combine ? encode_half_mad(internal(0,y),internal(2,LANES_XYZW),internal(1,LANES_XYZW)) :
+                         encode_half_mad(internal(2,LANES_XYZW),internal(0,y),internal(1,LANES_XYZW));
         im->count = (unsigned)(q-im->code);
         return 1;
     }
@@ -159,32 +156,39 @@ static int weighted_sum(Image *im, const ScalarOp *ops, Channels value) {
         if (n == 5 && !rows[2] && !rows[0] && im->uniforms < 120) {
             /* Replace three equal addends with an SA scalar multiplier. */
             im->literals[im->literal_count++] = 0x40400000;
-            im->predicates[0] = UINT64_C(0x08a40186a0040000) | im->uniforms/2;
-            im->predicates[1] = UINT64_C(0x08c0018aa0440040) | im->uniforms/2;
+            Source three = {PA,im->uniforms/2,LANES_XXXX,0};
+            im->predicates[0] = encode_alu('*',(Source){PA,0,0,0},MASK_XY,(Source){PA,0,0,0},SEL_XYZW,three);
+            im->predicates[1] = encode_alu('*',(Source){PA,1,0,0},MASK_XY,(Source){PA,1,0,0},SEL_XY,three);
             im->predicate_count = 2;
         } else if (n <= 4) secondary_pair(im,'+',0,rows[first-2]);
         else {
             uint64_t *s = im->predicates;
-            *s++ = UINT64_C(0xf800094000000000);
+            *s++ = NOP_NOSCHED;
             *s++ = load_vector(0,0,rows[first-2]) | (UINT64_C(1)<<54);
             unsigned last = first&1;
             for (unsigned j = first; j > last; j -= 2)
-                if (j != first-2) *s++ = UINT64_C(0x08a44f848f04103c) | (rows[j]/2<<6);
+                if (j != first-2) {
+                    *s = encode_alu('+',internal(0,0),MASK_XYZW,(Source){PA,rows[j]/2,0,0},SEL_XYZW,
+                                    internal(0,LANES_XYZW));
+                    hold_next(s++);
+                }
             *s++ = UINT64_C(0x18a18186801d0100) | rows[last]/2;
-            *s++ = UINT64_C(0x08804182204d1f00) | (rows[last]/2+1);
+            *s++ = encode_alu('+',(Source){PA,1,0,0},MASK_XY,internal(0,0),SELECT(SEL_Z,SEL_W,SEL_X,SEL_X),
+                              (Source){PA,rows[last]/2+1,LANES_XYZW,0});
             im->predicate_count = (unsigned)(s-im->predicates);
         }
     }
     uint64_t *q = im->code+1;
-    *q++ = UINT64_C(0xf800094000000000);
+    *q++ = NOP_NOSCHED;
     *q++ = color_input(0,3,1);
     unsigned start = n == 2 ? first : first-1;
-    *q++ = UINT64_C(0x08a40f84cf44003c) | ((uint64_t)weights[start]<<44) | (rows[start]/2<<6);
+    *q++ = encode_scaled_row(1,(Source){SA,rows[start]/2,0,0},internal(0,weights[start]));
     for (unsigned j = 3; j < n; j += 2)
         *q++ = UINT64_C(0x18b18f80cf451100) | rows[first-j]/2;
     *q++ = load_vector(2,1,n == 2 ? rows[0] : 0)&~(UINT64_C(1)<<54);
-    *q++ = n == 2 || im->literal_count ? UINT64_C(0x04a082820003ef3d) | (weights[0]<<20) :
-                                        UINT64_C(0x048092820003cfbd);
+    *q++ = n == 2 || im->literal_count ?
+        encode_half_mad(internal(2,LANES_XYZW),internal(0,weights[0]),internal(1,LANES_XYZW)) :
+        encode_half_mad(internal(0,LANES_XXXX),internal(2,LANES_XYZW),internal(1,LANES_XYZW));
     im->count = (unsigned)(q-im->code);
     return 1;
 }
@@ -206,7 +210,7 @@ static int sample_vectors(Image *im, const ScalarOp *ops, Channels v) {
             *q++ = color_input(0,1u<<y,1) | (y ? 0 : 128);
             *q++ = load_vector(1,1,b.lane[0].word);
             *q++ = load_vector(2,0,y ? 2 : 0);
-            *q++ = UINT64_C(0x04a082820003ef3d) | (y<<20);
+            *q++ = encode_half_mad(internal(2,LANES_XYZW),internal(0,y),internal(1,LANES_XYZW));
             im->pa = y ? 6 : 5;
             im->flags |= 0x1000;
             im->count = (unsigned)(q-im->code);
@@ -215,7 +219,7 @@ static int sample_vectors(Image *im, const ScalarOp *ops, Channels v) {
         if (!vector_at(a,PA,0)) return 0;
         *q++ = load_vector(0,1,b.lane[0].word);
         *q++ = load_vector(1,0,0);
-        *q++ = UINT64_C(0x10a4478600041f7c);
+        *q++ = encode_half_alu('+',internal(1,0),SEL_XYZW,internal(0,LANES_XYZW));
         im->iterator = 0;
     } else {
         if ((!add && !mul) || (mul && (scale.bank != PA || scale.word < 4)) ||
@@ -227,15 +231,14 @@ static int sample_vectors(Image *im, const ScalarOp *ops, Channels v) {
             *q++ = color_input(0,mask,1) | (tex ? 0 : 128);
             *q++ = load_vector(1,0,tex);
             if (mul && add)
-                *q++ = UINT64_C(0x04a002820003df3c) | (x<<20) | ((uint64_t)y<<45);
+                *q++ = encode_half_mad(internal(1,LANES_XYZW),internal(0,x),internal(0,y));
             else
-                *q++ = UINT64_C(0x10a4078600040f7c) | ((uint64_t)(mask == 2)<<44) | (add ? 4096 : 0);
+                *q++ = encode_half_alu(add ? '+' : '*',internal(1,0),SEL_XYZW,internal(0,mask == 2));
         } else if (mul && !add && split_channels(ops,v,'*',&a,&b) &&
                    vector_at(a,PA,0) && uniform_vector(im,b)) {
-            *q++ = UINT64_C(0x08a40f84ef040000) | ((uint64_t)x<<44) |
-                   (b.lane[0].word/2<<6) | (tex ? 0 : 2);
+            *q++ = encode_scaled_row(0,(Source){SA,b.lane[0].word/2,0,0},(Source){PA,tex ? 0 : 2,x,0});
             *q++ = load_vector(1,0,tex);
-            *q++ = UINT64_C(0x10a4478600040f3d);
+            *q++ = encode_half_alu('*',internal(0,0),SEL_XYZW,internal(1,LANES_XYZW));
         } else return 0;
         im->pa = tex ? 6 : 5;
         im->flags |= 0x1000;
@@ -263,11 +266,11 @@ static int schedule_channels(Image *im, const ScalarOp *ops, const Reg *values) 
         } else if (kind == '+' && uniform_vector(im,b)) {
             Reg scale;
             if (!color_splat(ops,a.lane,'*',&scale) || scale.bank != PA || !uniform_vector(im,a)) return 0;
-            im->code[1] = UINT64_C(0xf800094000000000);
+            im->code[1] = NOP_NOSCHED;
             im->code[2] = load_vector(0,1,a.lane[0].word);
             im->code[3] = color_input(1,1u<<scale.word,1);
             im->code[4] = load_vector(2,1,b.lane[0].word)&~(UINT64_C(1)<<54);
-            im->code[5] = UINT64_C(0x04a082820003cf7e) | (scale.word<<20);
+            im->code[5] = encode_half_mad(internal(0,LANES_XYZW),internal(1,scale.word),internal(2,LANES_XYZW));
             im->count = 6;
             im->pa = scale.word ? 2 : 4;
             im->flags |= 4;
@@ -280,18 +283,19 @@ static int schedule_channels(Image *im, const ScalarOp *ops, const Reg *values) 
                 if (!color_splat(ops,v.lane,'*',&last) || last.bank != PA) return 0;
                 mask |= 1u<<last.word;
                 im->code[2] = color_input(0,mask,1);
-                im->code[3] = UINT64_C(0x08a40784cf44003c) | (a.lane[0].word/2<<6) | ((uint64_t)y<<44);
-                im->code[4] = UINT64_C(0x10a4078600040f7c) | ((uint64_t)last.word<<44);
+                im->code[3] = encode_alu('*',internal(1,0),MASK_XYZW,(Source){SA,a.lane[0].word/2,0,0},SEL_XYZW,
+                                         internal(0,y));
+                im->code[4] = encode_half_alu('*',internal(1,0),SEL_XYZW,internal(0,last.word));
                 im->count = 5;
             } else {
                 if (!uniform_vector(im,b)) return 0;
                 im->code[2] = load_vector(0,1,a.lane[0].word);
                 im->code[3] = load_vector(1,1,b.lane[0].word);
                 im->code[4] = color_input(2,mask,0);
-                im->code[5] = UINT64_C(0x04a012820003cf7e) | ((uint64_t)y<<45);
+                im->code[5] = encode_half_mad(internal(0,LANES_XYZW),internal(1,LANES_XYZW),internal(2,y));
                 im->count = 6;
             }
-            im->code[1] = UINT64_C(0xf800094000000000);
+            im->code[1] = NOP_NOSCHED;
             im->pa = mask == 1 ? 4 : 2;
             im->flags |= 4;
         } else if (kind == '+' && weighted_sum(im,ops,v)) im->flags |= 4;

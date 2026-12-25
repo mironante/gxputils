@@ -46,7 +46,7 @@ static unsigned ray_sample(ScalarTrace *t, const unsigned *p, int clamp) {
 static int refracted_pair(const Image *im, const ScalarOp *ops, unsigned *power) {
     if (im->uniforms != 16 || (im->literal_count != 16 && im->literal_count != 17) || im->dependent != 1 ||
         im->pa != 2 || im->load_count || im->query != 1 || im->count < 2 ||
-        im->code[0] != UINT64_C(0xfa44070000000000)) return 0;
+        im->code[0] != PHASE) return 0;
     for (unsigned i = 0; i < im->count; ++i) {
         const ScalarOp *q = ops+i;
         if (q->dst >= 120 || q->width > 120-q->dst || q->a.word >= 120 ||
@@ -110,7 +110,7 @@ static int refracted_pair(const Image *im, const ScalarOp *ops, unsigned *power)
     for (unsigned j = 0; j < 3; ++j) rgb[j] = trace_op(&t,'F',rgb[j],weight,original+j);
     one = trace_op(&t,'1',0,0,0);
     trace_moves(&t);
-    return !t.failed && t.pc+1 == im->count && im->code[t.pc] == UINT64_C(0x40c40d7e00198002) &&
+    return !t.failed && t.pc+1 == im->count && im->code[t.pc] == PACK_RESULT &&
            t.value[0] == rgb[0] && t.value[1] == rgb[1] && t.value[2] == rgb[2] && t.value[3] == one;
 }
 
@@ -164,7 +164,7 @@ static uint64_t ray_rsq(unsigned src) {
  * inverse depth share i1. Launch the straight sample before evaluating
  * Snell's law. PA0 is available for both projected coordinate pairs. */
 static uint64_t *ray_incident(uint64_t *q, unsigned sampler) {
-    *q++ = UINT64_C(0xf800094000000000); /* scheduling NOP */
+    *q++ = NOP_NOSCHED; /* scheduling NOP */
     *q++ = UINT64_C(0x38000d2083f00000); /* i0.xy = uv */
     *q++ = ray_pack(SA,0,1,1);
     *q++ = ray_mad4(1,0,1,8,1);
