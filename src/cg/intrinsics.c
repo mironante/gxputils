@@ -40,7 +40,7 @@ static Value sub(const Site *s, Value a, Value b) { return add(s,a,neg(s,b)); }
 
 static Value dot(const Site *s, Value a, Value b) {
     const Type *t = cg_type(s->l->cg,(Base)a.type->base,0,0);
-    Request r = {OP_DOT,(Base)t->base,1,2,0,a.type->lanes,0,{{{{0,0,0,0,0}}}},s->at};
+    Request r = {OP_DOT,(Base)t->base,1,2,0,a.type->lanes,0,{{{{0,0,0,0,0,0}}}},s->at};
     if (a.type->lanes == 1) return mul(s,a,b);
     memcpy(r.in[0].lane,a.lanes,a.type->lanes*sizeof(Lane));
     memcpy(r.in[1].lane,b.lanes,a.type->lanes*sizeof(Lane));
@@ -192,7 +192,7 @@ static Value texture(const Site *s, const Expr *call, Value *a, unsigned count, 
     if (given < need) cg_fail(l->cg,s->at,"the coordinate has too few components");
     const Node *n = cg_node(l->graph,a[0].lanes[0]);
     const Type *t = call->type ? call->type : cg_type(l->cg,base,0,4);
-    Request r = {OP_TEXTURE,(Base)t->base,t->lanes,1,(uint8_t)lookup,n->value,0,{{{{0,0,0,0,0}}}},s->at};
+    Request r = {OP_TEXTURE,(Base)t->base,t->lanes,1,(uint8_t)lookup,n->value,0,{{{{0,0,0,0,0,0}}}},s->at};
     Value uv = lower_convert(l,a[1],cg_type(l->cg,BASE_FLOAT,0,given),s->at);
     memcpy(r.in[0].lane,uv.lanes,given*sizeof(Lane));
     r.stride = given;
@@ -264,7 +264,7 @@ int lower_intrinsic(Lower *l, const Expr *call, Value *a, unsigned count, Value 
     case F_CEIL: *out = neg(s,floor_of(s,neg(s,a[0]))); break;
     case F_CLAMP: *out = two(s,OP_MAX,a[1],two(s,OP_MIN,a[2],a[0])); break;
     case F_CLIP: {
-        Request r = {OP_KILL,BASE_VOID,0,1,0,0,0,{{{{0,0,0,0,0}}}},call->at};
+        Request r = {OP_KILL,BASE_VOID,0,1,0,0,0,{{{{0,0,0,0,0,0}}}},call->at};
         r.in[0].lane[0] = any_all(s,less(s,a[0],number(s,t,0),REL_LT),OP_OR).lanes[0];
         lower_emit(l,&r);
         *out = (Value){cg_type(l->cg,BASE_VOID,0,0),NULL,0};

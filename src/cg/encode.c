@@ -1,5 +1,6 @@
 #include "graph.h"
 #include "machine.h"
+#include "terms.h"
 #include <string.h>
 
 /* Instructions become 64-bit words. Field positions follow docs/USSE.md.
@@ -133,6 +134,22 @@ static int constant_code(const uint32_t *value, unsigned mask, int half, const c
     return 0;
 }
 
+/* The first slot that has one of both values while the other one lies there or in the next slot. */
+int cg_constant_pair(const uint32_t *bits, unsigned *slot, uint8_t *lane) {
+    uint32_t held[4];
+    for (unsigned n = 0; constant_lane(n,0,0,held); ++n) {
+        unsigned found[2], lanes = constant_lane(n+1,0,0,held+2) ? 4 : 2;
+        (void)constant_lane(n,1,0,held+1);
+        if (lanes > 2) (void)constant_lane(n+1,1,0,held+3);
+        for (unsigned k = 0; k < 2; ++k) for (found[k] = 0; found[k] < lanes && held[found[k]] != bits[k];) ++found[k];
+        if (found[0] >= lanes || found[1] >= lanes || (found[0] > 1 && found[1] > 1)) continue;
+        *slot = n;
+        for (unsigned k = 0; k < 2; ++k) lane[k] = (uint8_t)found[k];
+        return !found[0] && found[1] == 1 ? 1 : 2;
+    }
+    return 0;
+}
+
 /* A constant that is loaded into one lane is looked for from the register that this lane has in a vector. */
 static int lane_constant(const Source *s, unsigned mask, int half, Code *out, uint8_t *lane) {
     unsigned at = 0;
@@ -215,7 +232,7 @@ static int encode_vmul(const Encoder *e, const Instruction *i, uint64_t *w) {
         if (!half && same && b->bank == BANK_CONSTANT) for (unsigned k = 0; k < 4; ++k) if (read>>k & 1 && a->lane[k] > LANE_W && a->lane[k] != LANE_NONE) same = 0;
         if (!half && same && b->bank != BANK_CONSTANT) {
             uint32_t neutral = i->op == MOP_MUL ? 0x3f800000u : i->op == MOP_ADD ? 0 : ~0u;
-            if (!b->absolute && !a->negative && value == neutral && ((mask & 3) == 3 || (a->lane[first] > LANE_W && a->lane[first] != LANE_NONE))) same = 0;
+            if (!b->absolute && (!a->negative || !value) && value == neutral && ((mask & 3) == 3 || (a->lane[first] > LANE_W && a->lane[first] != LANE_NONE))) same = 0;
         }
         unsigned literal = 0, selectors = 0;
         for (unsigned k = 0; k < 4; ++k) if (read>>k & 1 && a->lane[k] != LANE_NONE) {
@@ -469,6 +486,17 @@ static int encode_pack(const Encoder *e, const Instruction *i, uint64_t *w) {
         if (!wide || !register_code(e,a,6,1,&first) || !register_code(e,b,6,1,&second)) return 0;
         for (unsigned k = 0; k < 4; ++k) if (mask>>k & 1 && a->lane[k] <= LANE_W) c[k] = a->lane[k];
     } else {
+        unsigned slot;
+        if (a->bank == BANK_CONSTANT && !a->index && wide && i->to == FORMAT_F32 && (mask == 3 || mask == 12)) { /* two values */
+            unsigned at = mask == 3 ? 0 : 2;
+            if (!cg_constant_pair(a->value+at,&slot,lane+at)) return 0;
+            first = (Code){1,1,slot};
+            if (lane[at] > 1 || lane[at+1] > 1) second = (Code){1,1,slot+1};
+            c[at] = lane[at];
+            c[at+1] = lane[at+1];
+            *w |= first_source(first,8) | second_source(second,1) | AT(c[0] & 1,0) | AT(c[1],16) | AT(c[2],14) | AT(c[3],19) | AT(c[0]>>1,7);
+            return 1;
+        }
         if (a->bank == BANK_CONSTANT && a->index) { /* two neighbouring slots */
             if (!wide) return 0;
             first = (Code){1,1,a->index-1u};
@@ -623,7 +651,7 @@ static int encode_memory(const Encoder *e, const Instruction *i, uint64_t *w) {
 
 /* Dual issue -------------------------------------------------------------- */
 
-enum { DUAL_MAD, DUAL_DOT, DUAL_SQUARE, DUAL_MUL, DUAL_ADD, DUAL_MOV, DUAL_RSQ, DUAL_RCP, DUAL_FMAD, DUAL_FADD, DUAL_FMUL, DUAL_EXP = 12, DUAL_LOG };
+enum { DUAL_MAD, DUAL_DOT, DUAL_SQUARE, DUAL_MUL, DUAL_ADD, DUAL_MOV, DUAL_RSQ, DUAL_RCP, DUAL_FMAD, DUAL_FADD, DUAL_FMUL, DUAL_FRACTION, DUAL_EXP, DUAL_LOG };
 
 static const uint8_t dual_sources[] = {3,2,1,2,2,1,1,1,3,2,2,2,1,1};
 /* Operand slots of both operations by configuration: U is the unified one, 0..2 are internal. */
@@ -658,6 +686,7 @@ static unsigned dual_codes(const Instruction *i, uint8_t *codes) {
     case MOP_ADD: if (scalar) codes[n++] = DUAL_FADD; codes[n++] = DUAL_ADD; break;
     case MOP_MAD: if (scalar) codes[n++] = DUAL_FMAD; codes[n++] = DUAL_MAD; break;
     case MOP_MOVE: codes[n++] = DUAL_MOV; break;
+    case MOP_FRACTION: if (scalar) codes[n++] = DUAL_FRACTION; break;
     case MOP_RSQ: codes[n++] = DUAL_RSQ; break;
     case MOP_RCP: codes[n++] = DUAL_RCP; break;
     case MOP_EXP: codes[n++] = DUAL_EXP; break;
@@ -1094,7 +1123,7 @@ static unsigned matrix_rows(const Encoder *e, const Word *w, uint32_t count, uns
         if (w->layout == WORD_DOT) {
             if (GET(b->bits,39,4) != GET(p->bits,39,4)<<1) break;
             m = row == 2 && !internal ? 0 : !row && internal == 1 ? 1 : 3;
-            if (!m && !(e->in[w->first].matrix && e->in[b->first].matrix && in_order(e,w,count))) break;
+            if (!m && !(((e->in[w->first].matrix && e->in[b->first].matrix) || e->cg->fragment) && in_order(e,w,count))) break;
         } else {
             Cells reads = {{0}}, writes = {{0}};
             add_reads(e->in+b->first,&reads);
@@ -1232,7 +1261,7 @@ static unsigned gather(const Encoder *e, Word *w, uint32_t count) {
         w[n] = x;
         unsigned longer = run_length(e,w,count,&need,&used,&mode);
         /* Copies stay where they are when that needs other increments. */
-        if (longer > n && (w->layout != WORD_MOVE || is_default(&need))) { moved += 1; n = longer; continue; }
+        if (longer > n && ((w->layout != WORD_MOVE && !(w->layout == WORD_PACK && w->first >= 0 && e->in[w->first].dst.bank != BANK_INTERNAL)) || is_default(&need))) { moved += 1; n = longer; continue; }
         memmove(w+n,w+n+1,(u-n)*sizeof x);
         w[u] = x;
     }

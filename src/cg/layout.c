@@ -98,16 +98,12 @@ static Record *add_record(Program *p, const Name *name, unsigned category, unsig
 
 static int is_live(const Web *w) { return w && w->used; }
 
-/* Uniforms that are read more often come first. */
-static void place_uniforms(Program *p) {
+/* Uniforms that are read more often come first. Returns those that have a place. */
+static uint8_t *order_uniforms(Program *p, unsigned *loads) {
     const Graph *g = p->graph;
     uint32_t n = g->uniforms.count, words = 0;
-    unsigned *loads = cg_alloc(p->cg,(n+1)*sizeof *loads);
     uint8_t *placed = cg_alloc(p->cg,n+1);
-    for (uint32_t i = 0; i < p->terms.count; ++i) {
-        const Term *t = p->terms.items[i];
-        if (t->kind == TERM_UNIFORM && is_live(t->web)) ++loads[t->leaf];
-    }
+    p->uniform_register = cg_alloc(p->cg,(n+1)*sizeof *p->uniform_register);
     for (uint32_t i = 0; i < n; ++i) if (loads[i] && g->uniforms.items[i].loads.count > 1) loads[i] += g->uniforms.items[i].loads.count-1;
     for (;;) {
         uint32_t best = n;
@@ -123,6 +119,22 @@ static void place_uniforms(Program *p) {
         placed[best] = 1;
     }
     p->uniform_words = (words+1) & ~1u;
+    return placed;
+}
+void cg_guess_uniforms(Program *p) {
+    unsigned *loads = cg_alloc(p->cg,(p->graph->uniforms.count+1)*sizeof *loads);
+    for (uint32_t i = 0; i < p->terms.count; ++i) if (p->terms.items[i]->kind == TERM_UNIFORM && p->terms.items[i]->users.count) ++loads[p->terms.items[i]->leaf];
+    order_uniforms(p,loads);
+}
+static void place_uniforms(Program *p) {
+    const Graph *g = p->graph;
+    uint32_t n = g->uniforms.count;
+    unsigned *loads = cg_alloc(p->cg,(n+1)*sizeof *loads);
+    for (uint32_t i = 0; i < p->terms.count; ++i) {
+        const Term *t = p->terms.items[i];
+        if (t->kind == TERM_UNIFORM && is_live(t->web)) ++loads[t->leaf];
+    }
+    const uint8_t *placed = order_uniforms(p,loads);
     for (uint32_t i = 0; i < p->terms.count; ++i) {
         const Term *t = p->terms.items[i];
         if (t->kind == TERM_UNIFORM && is_live(t->web))
@@ -141,7 +153,7 @@ static void place_uniforms(Program *p) {
 
 /* The operand k belongs to a product of single lanes. */
 static int is_scalar_factor(const Term *t, unsigned k) {
-    if (!t || t->width == 1) return 1;
+    if (!t || t->width == 1 || (t->kind == TERM_MAD && t->paired && t->paired < 3)) return 1;
     if (t->kind != TERM_MAD || k > 1 || t->in[!k].selected) return 0;
     for (unsigned l = 1; l < t->width; ++l) if (t->in[!k].lane[l] != t->in[!k].lane[0]) return 0;
     return 1;
@@ -264,7 +276,8 @@ static void place_literals(Program *p) {
         if (r->web->half) {
             unsigned lanes = 0;
             for (unsigned l = 0; l < 4; ++l) lanes += r->lane[l] <= LANE_W;
-            if ((twice && s->op != MOP_TEST && !is_scalar_factor(s->term,k)) || (lanes > 1 && !r->scalar)) c->repeated = 1;
+            int single = s->term && s->term->kind == TERM_MAD && s->term->widened; /* the source has one lane */
+            if (!single && ((twice && s->op != MOP_TEST && !is_scalar_factor(s->term,k)) || (lanes > 1 && !r->scalar))) c->repeated = 1;
             if (lanes == 4) c->whole = 1;
             if (low < high && is_even_half(s,k)) c->alignment = 2;
         } else if (low < high && c->size != 3) c->alignment = 2;
@@ -540,6 +553,20 @@ void cg_outputs(Program *p) {
     }
 }
 
+/* An operand that lies in one half of a row reads the register pair of this half. */
+static void read_halves(Steps *s) {
+    for (uint32_t i = 0; i < s->count; ++i) for (unsigned k = 0; k < 3; ++k) {
+        Read *r = s->items[i].in+k;
+        unsigned halves = 0;
+        if (!r->used || !r->web || !r->web->twin[0]) continue;
+        for (unsigned l = 0; l < 4; ++l) if (r->lane[l] <= LANE_W) halves |= 1u<<r->lane[l]/2;
+        if (halves != 1 && halves != 2) continue;
+        const Web *row = r->web;
+        r->web = row->twin[halves-1];
+        for (unsigned l = 0; l < 4; ++l) if (r->lane[l] <= LANE_W) r->lane[l] = (uint8_t)(row->twin_at[halves-1]+r->lane[l]%2);
+        for (unsigned l = 0; l < 3 && halves == 2; ++l) if (r->behind[l] <= LANE_W) r->behind[l] = (uint8_t)(r->behind[l] < LANE_Z ? LANE_0 : row->twin_at[1]+r->behind[l]-LANE_Z);
+    }
+}
 /* Marks the registers of the leaves and the lanes that the steps read. */
 static void find_reads(Program *p) {
     const Steps *streams[2] = {&p->early,&p->main};
@@ -547,6 +574,11 @@ static void find_reads(Program *p) {
         const Read *r = streams[n]->items[i].in+k;
         if (!r->used || !r->web) continue;
         r->web->used = 1;
+        for (unsigned l = 0; l < 4; ++l) if (r->lane[l] <= LANE_W && r->web->twin[r->lane[l]/2]) {
+            Web *w = r->web->twin[r->lane[l]/2];
+            w->used = 1;
+            w->lanes |= (uint8_t)(1u<<(r->web->twin_at[r->lane[l]/2]+r->lane[l]%2));
+        }
         unsigned last = 4;
         if (r->beside) {
             while (r->lane[last-1] > LANE_W) --last;
@@ -647,7 +679,7 @@ static void drop_upper(Program *p) {
         const Read *from = x.in;
         unsigned lane = LANE_X;
         while (lane < LANE_W && from->lane[lane] > LANE_W) ++lane;
-        if (!x.term || !x.term->upper || !from->web || from->web->bank != BANK_SA || !from->web->term || from->web->term->kind != TERM_UNIFORM || !((from->web->index+from->lane[lane]) & 1)) {
+        if (!x.term || !x.term->upper || x.term->taken || !from->web || from->web->bank != BANK_SA || !from->web->term || from->web->term->kind != TERM_UNIFORM || !((from->web->index+from->lane[lane]) & 1)) {
             p->early.items[n++] = x;
             continue;
         }
@@ -662,23 +694,49 @@ static void drop_upper(Program *p) {
     }
     p->early.count = n;
 }
+/* The third lane of a row that lies in the first word of a register pair is read there. */
+static void drop_halves(Program *p) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < p->early.count; ++i) {
+        const Step x = p->early.items[i];
+        const Read *from = x.in;
+        int there = (x.op == MOP_MOVE || x.op == MOP_OR) && x.mask == 1 && x.web && from->web && from->web->bank == BANK_SA && from->web->term && from->web->term->kind == TERM_UNIFORM &&
+                    from->lane[0] <= LANE_W && !from->negative && !from->absolute && !((from->web->index+from->lane[0]) & 1);
+        Web *row = NULL;
+        there = there && x.term && x.term->kind == TERM_COPY && x.term->secondary;
+        for (uint32_t k = 0; k < p->webs.count && there; ++k) if (p->webs.items[k]->twin[1] == x.web) row = p->webs.items[k];
+        if (!row) { p->early.items[n++] = x; continue; }
+        row->twin[1] = from->web;
+        row->twin_at[1] = from->lane[0];
+        for (unsigned m = 0; m < 2; ++m) for (uint32_t k = 0; k < (m ? p->main.count : p->early.count); ++k) for (unsigned q = 0; q < 3; ++q) {
+            Read *r = (m ? p->main.items : p->early.items)[k].in+q;
+            if (!r->used || r->web != x.web || (!m && k <= i)) continue;
+            r->web = from->web;
+            for (unsigned l = 0; l < 4; ++l) if (r->lane[l] <= LANE_W) r->lane[l] = from->lane[0];
+        }
+        x.web->used = 0;
+    }
+    p->early.count = n;
+}
 static unsigned first_lane(const Read *r) {
     for (unsigned l = 0; l < LANE_W; ++l) if (r->lane[l] <= LANE_W) return r->lane[l];
     return r->lane[LANE_W];
 }
 /* The second operand of a test lies in an even register. */
 static void copy_tested(Program *p) {
-    for (uint32_t i = 0; i < 2*p->main.count; ++i) {
-        const Step *s = p->main.items+i/2;
-        Read *r = p->main.items[i/2].in+1+i%2;
-        if (s->op != (i%2 ? MOP_CHOOSE : MOP_TEST) && s->op != MOP_CHOOSE) continue;
+    for (uint32_t i = 0; i < 3*p->main.count; ++i) {
+        const Step *s = p->main.items+i/3;
+        Read *r = p->main.items[i/3].in+i%3;
+        int filled = i%3 < 2 && s->term && s->term->sparse == 4; /* a scalar operation that gives a constant as well */
+        if (!filled && !(i%3 && s->op == MOP_CHOOSE) && !(i%3 == 1 && s->op == MOP_TEST)) continue;
         if (s->op == MOP_CHOOSE) { /* one lane may be odd when the other value has no register or is odd as well */
-            const Read *other = s->in+2-i%2;
+            const Read *other = s->in+3-i%3;
             if (!other->web) continue;
-            if (!(s->mask & (s->mask-1)) && (other->web->bank == BANK_PA || other->web->bank == BANK_SA) && !other->web->half && (other->web->index+first_lane(other)) & 1) continue;
+            if (!(s->mask & (s->mask-1)) && (other->web->bank == BANK_PA || other->web->bank == BANK_SA || (other->web->bank == BANK_NONE && other->web->words == 2)) && !other->web->half && (other->web->index+first_lane(other)) & 1) continue;
         }
         if (s->op == MOP_TEST && s->web) continue;
         if (!r->used || !r->web || r->web->half || r->web->bank != BANK_SA || !r->web->term || r->web->term->kind != TERM_UNIFORM || first_lane(r) > LANE_W || !((r->web->index+first_lane(r)) & 1)) continue;
+        for (unsigned l = 0; l < 4; ++l) if (r->lane[l] <= LANE_W && r->lane[l] != first_lane(r)) cg_fail(p->cg,NULL,"the lanes of this selection are not supported");
         Web *w = NULL;
         for (uint32_t k = 0; k < p->early.count && !w; ++k) {
             const Step *x = p->early.items+k;
@@ -709,9 +767,91 @@ static void copy_tested(Program *p) {
     }
 }
 
+/* One instruction moves two lanes of a row when the first one leaves the second word of a register pair. */
+static void join_words(Program *p) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < p->early.count; ++i) {
+        const Step x = p->early.items[i], *y = p->early.items+i+1;
+        const Web *w = x.web;
+        p->early.items[n++] = x;
+        if (i+1 == p->early.count || !w || w != y->web || w->over || w->half || w->part == 1 || !w->term || w->term->kind != TERM_JOIN) continue;
+        const Use *u = w->term->in;
+        if (w->words == 4 && x.mask == 1 && u[2].of == u->of && u[3].of == u->of && u[2].lane[0] == LANE_Z && u[3].lane[0] == LANE_W) continue; /* the other lanes stay */
+        if ((x.op != MOP_MOVE && x.op != MOP_OR) || (y->op != MOP_MOVE && y->op != MOP_OR) || (x.mask != 1 && x.mask != 4) || y->mask != x.mask<<1) continue;
+        unsigned l = x.mask == 1 ? 0 : 2;
+        const Read *a = x.in, *b = y->in;
+        if (!a->used || !b->used || !a->web || !b->web || a->web->bank != BANK_SA || b->web->bank != BANK_SA || a->negative || a->absolute || b->negative || b->absolute) continue;
+        if (!((a->lane[l]+(l || w->part == 2 ? a->web->index : 0)) & 1)) continue;
+        Step *z = p->early.items+n-1;
+        z->op = MOP_PACK;
+        z->twin = 1;
+        z->mask |= y->mask;
+        z->in[1] = *b;
+        ++i;
+    }
+    p->early.count = n;
+}
+/* Only copies of the main program read two register pairs at once. For other operations the halves of a row are put side by side. */
+static int reads_row(const Steps *s, const Web *w, int copies, uint32_t *first) {
+    for (uint32_t i = 0; i < s->count; ++i) for (unsigned k = 0; k < 3; ++k) {
+        const Step *x = s->items+i;
+        if (!x->in[k].used || x->in[k].web != w || (copies && x->op == MOP_MOVE && x->to == FORMAT_F32)) continue;
+        *first = i;
+        return 1;
+    }
+    return 0;
+}
+static void join_halves(Program *p) {
+    for (uint32_t i = 0; i < p->webs.count; ++i) {
+        Web *w = p->webs.items[i];
+        uint32_t at = 0, first = 0;
+        if (!w->twin[0]) continue;
+        int early = reads_row(&p->early,w,0,&first);
+        if (!early && !reads_row(&p->main,w,1,&first)) continue;
+        Web *to = cg_alloc(p->cg,sizeof *to);
+        to->words = 4;
+        to->used = 1;
+        to->last = (uint8_t)!early;
+        to->term = w->term;
+        *PUSH(p->cg,p->webs) = to;
+        for (uint32_t k = 0; k < p->early.count; ++k) {
+            Step *x = p->early.items+k;
+            for (unsigned h = 0; h < 2; ++h) if (x->web && x->web == w->twin[h]) {
+                at = k+1;
+                if (!early || !x->web->part) continue;
+                x->web = to; /* it is written there at once */
+                if (!h) continue;
+                x->mask <<= 2;
+                for (unsigned m = 0; m < 2; ++m) { memmove(x->in[m].lane+2,x->in[m].lane,2); memset(x->in[m].lane,LANE_NONE,2); }
+            }
+        }
+        for (unsigned h = 0; h < 2; ++h) {
+            unsigned lanes = h && w->term->width == 3 ? 1 : 2;
+            if (early && w->twin[h]->part) continue;
+            Step x = {0};
+            x.op = lanes == 1 && !(w->twin_at[h] & 1) ? MOP_OR : MOP_MOVE;
+            x.to = x.from = FORMAT_F32;
+            x.web = to;
+            x.mask = (uint8_t)((lanes == 1 ? 1u : 3u)<<(2*h));
+            x.term = w->term;
+            for (unsigned m = 0; m < 3; ++m) memset(x.in[m].lane,LANE_NONE,4);
+            x.in[0].used = 1;
+            x.in[0].web = w->twin[h];
+            for (unsigned l = 0; l < lanes; ++l) x.in[0].lane[2*h+l] = (uint8_t)(w->twin_at[h]+l);
+            (void)PUSH(p->cg,p->early);
+            memmove(p->early.items+at+1,p->early.items+at,(p->early.count-1-at)*sizeof x);
+            p->early.items[at++] = x;
+        }
+        for (unsigned n = 0; n < 2; ++n) for (uint32_t k = 0; k < (n ? p->main.count : p->early.count); ++k) for (unsigned m = 0; m < 3; ++m) {
+            Read *r = (n ? p->main.items : p->early.items)[k].in+m;
+            if (r->used && r->web == w) r->web = to;
+        }
+    }
+}
 void cg_layout(Program *p) {
+    read_halves(&p->early);
+    read_halves(&p->main);
     find_reads(p);
-    p->uniform_register = cg_alloc(p->cg,(p->graph->uniforms.count+1)*sizeof *p->uniform_register);
     if (p->tests.count) p->flags |= 8;
     if (p->cg->fragment) p->flags |= 1;
     else {
@@ -720,6 +860,9 @@ void cg_layout(Program *p) {
     }
     place_uniforms(p);
     drop_upper(p);
+    drop_halves(p);
+    join_words(p);
+    join_halves(p);
     copy_compared(p,&p->early);
     copy_compared(p,&p->main);
     copy_chosen(p);

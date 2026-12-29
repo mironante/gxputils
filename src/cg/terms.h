@@ -29,6 +29,7 @@ typedef enum {
 } TermKind;
 
 typedef struct Term Term;
+enum { GATHER_TEXELS = 3, GATHER_VECTOR };
 typedef struct Web Web;
 struct Item;
 
@@ -45,6 +46,7 @@ typedef struct {
     uint8_t arranged;   /* the copy already has the lanes in the order of the operand */
     Web *copy;          /* internal copy of a leaf */
     uint8_t selected;   /* the source selects these lanes from a vector */
+    uint8_t torn;       /* and that is not the whole value of a variable or an operation, 2 when a constructor has put it together, 3 when it is converted as a whole */
 } Use;
 
 struct Term {
@@ -69,6 +71,20 @@ struct Term {
     uint32_t product;   /* where the product of a sum stood */
     uint8_t ahead;      /* one lane that is computed in front of a selection for what stands behind it */
     Term *leads;        /* the color whose first lanes are written in front of this value */
+    uint8_t led;        /* which lanes of it, all that are copied when that is 0 */
+    uint8_t holds;      /* of such a color: operations below it read the copies of its variables */
+    uint8_t opened;     /* it has lanes before its operations write theirs */
+    uint8_t minus;      /* a product with the negative term of a distributed difference, which is its first factor */
+    uint8_t gathers;    /* put together from operations of the source that read the same texels */
+    const struct Term *like, *before; /* the operand that this product shares with another one, and that product */
+    const struct Term *reader; /* the operation of the main program that reads this value of the secondary program first */
+    uint8_t taken;      /* an operation with constants of the vector in its last lanes, or the copy of its uniform. They read the first lane where they give nothing */
+    uint8_t raised;     /* a product of uniforms that was made for the operation that reads it */
+    uint8_t added;      /* the lane of a vector, counted from one, that this operation on uniforms gives, or a sum that takes this product of uniforms. It lies in the same lane of a register pair */
+    uint8_t aside;      /* a copy that gives an operand of a multiply-add its constants, which is made right before it or behind the secondary program */
+    uint8_t loose;      /* of a converted lane: the one beside it is written as well when nothing lies there */
+    Term *under;        /* the value whose register this copy completes, which is computed before it */
+    Term *mate;         /* the other operand, whose register has the only copy of a variable that both read */
     uint8_t upper;      /* a copy to the second word of a register pair, which a uniform may lie in already */
     uint8_t reread;     /* operands that are read for it behind the last of these selections */
     uint8_t mask_lane;  /* one more than the lane in which a mask is computed */
@@ -78,6 +94,11 @@ struct Term {
     uint8_t folded;     /* the test includes a sum or product, whose literals come from the pool */
     uint32_t turn;      /* one more than the number of the first test that needs this value */
     uint8_t stored;     /* computed into unified registers and then read like a variable */
+    uint8_t summed;     /* a dot product that was a sum of products */
+    uint8_t widens;     /* a texel of halves that an operation on floats reads */
+    uint8_t common;     /* a varying that several operations read as halves, which is loaded once */
+    uint8_t merged; /* a copy that has the constants of a vector between its lanes */
+    uint8_t built;      /* a vector of variables that is put together there */
     Term *viewed;       /* the texel that this term is one lane of */
     uint8_t live;       /* mask of the lanes that are read */
     uint8_t secondary;  /* computed once per draw, a uniform for the main program */
@@ -87,9 +108,20 @@ struct Term {
     uint8_t late;       /* as in Node */
     uint8_t rehosted;   /* a join that would lie over a varying which is loaded */
     uint8_t kept;       /* the operands stay in this order */
+    uint8_t sides;      /* a color with one computed lane: 1 its register pairs are packed from where they lie, 2 it is put together as a whole,
+                         * 3 its second pair, 4 a row of the secondary program for it, with constants of the hardware,
+                         * 5 a single lane for it, 6 a row without such constants. The lanes of a row are copied one by one */
+    uint8_t integers;   /* its lanes that are moved as integers */
+    uint8_t like_at;    /* one more than the place that the operand like takes when the product before comes first */
     uint8_t unfused;    /* does not join a product */
     uint8_t nested;     /* one operation of two lanes inside a coordinate, which reads its literals from the pool */
-    uint8_t gathered;   /* literals that are put together in the secondary program */
+    uint8_t gathered;   /* literals that are put together in the secondary program, the second one from the hardware constants (2),
+                         * or lanes of two texels that share a register (GATHER_TEXELS, of a vector of the source GATHER_VECTOR), and the copies for that */
+    uint8_t lifted;     /* an operation on halves that is one on floats to share an instruction */
+    uint8_t number;     /* of a pair of lanes that are copied for one operation, from one */
+    uint8_t spot[2];    /* where the lanes of a pair lie that are not neighbours */
+    uint8_t origin;     /* the lane of a texel, counted from one, that became the first operand of a pair in another place */
+    uint8_t paired;     /* two operations on single lanes, 2 inside of another pair, 3 when the source has a vector whose lanes are read one by one */
     Term *beside;       /* the other lane of a coordinate, whose operands give those of this one their places */
     uint8_t whole;      /* computed by one instruction even if it is an output */
     uint8_t color;      /* writes lanes of the color */
@@ -122,15 +154,23 @@ struct Term {
     uint8_t shadow;     /* one lane that takes an internal register from the vectors although it may lie in a unified one */
     Web *pair;          /* its copy in both lanes, and the step that writes it */
     Web *phantom;       /* a copy that takes part in the choice of internal registers only, and the last term that would read it */
+    const Term *chosen;     /* the selection that reads this row, three or four lanes of a uniform */
     const Term *ghost;      /* the comparison that had a copy of it before another value needed the register */
     uint32_t phantom_ends;
     uint32_t pair_at;
+    uint8_t exchanged;      /* its readers put the lanes in order */
+    uint8_t behind;         /* how the last two lanes of a color, from two uniforms, are moved: by a pack of both (2 when the second one
+                             * is its first source) or one after the other (3) */
     uint8_t wide;       /* equal lanes are computed in all places */
     uint8_t single;     /* also read as a single lane */
     uint8_t widened;    /* the number of lanes in which a single one is computed */
     uint8_t apart;      /* does not take the register of its operand */
+    uint8_t beyond[2][2]; /* the lanes z and w of the row that the operands of its part would read */
+    uint8_t aligned;    /* in the secondary program: 1 the part of a row that one register pair of the color reads, 3 a value of one lane there, 2 a row that the upper pair reads */
     uint8_t issued;
     uint32_t at;        /* position in the evaluation order */
+    uint8_t tall;           /* its height is known */
+    int height;             /* the longest way to the end of the program in operations, while terms are ordered */
     int32_t label;
     LIST(Term *) users;
 
@@ -148,7 +188,8 @@ struct Term {
     uint8_t difference;     /* of two values that are compared, which stay sums of their own */
     uint8_t resolved;       /* a selection whose operands are in their final form */
     uint8_t typed;          /* a copy of two halves that is not made as one word */
-    uint8_t sparse;         /* only the lanes in `live` are written. 1 for a color whose lanes do not lie between those of a variable */
+    uint8_t reversed_dot;   /* a dot product whose texel became the second operand */
+    uint8_t sparse;         /* only the lanes in `live` are written. 1 for a color whose lanes do not lie between those of a variable, 4 for a scalar operation that gives a constant in lane w as well */
     uint8_t again;          /* lanes of a predicated operation that repeat others, and the lanes that they repeat */
     uint8_t repeats[4];
     struct Term *after;     /* what is computed before it although it does not read that */
@@ -160,11 +201,12 @@ struct Term {
     uint8_t shift;
     Web *web, *rest;    /* rest holds the third lane when that one is internal */
     Web *uniform;       /* of an internal value of the secondary program: its copy for the main program */
-    Term *view[4];      /* of a texel: its single lanes, which are loaded on their own */
+    Term *texel;        /* the texel of which this term is several lanes */
+    Term *view[16];      /* of a texel: its single lanes, which are loaded on their own */
 };
 
 /* One lane of a term. */
-typedef struct { Term *of; uint8_t lane, negative, absolute, selected; } Ref;
+typedef struct { Term *of; uint8_t lane, negative, absolute, selected, torn; } Ref;
 
 typedef struct {
     Ref lane[4];
@@ -181,6 +223,7 @@ typedef struct {
     uint8_t when;       /* tested only if the parts before it have left the predicate like that */
     uint8_t last;       /* the fragment is discarded behind it */
     uint16_t statement; /* number of the discard in the source */
+    uint32_t place;     /* node of the comparison */
 } Test;
 
 /* A term that is written to registers of the output bank, beginning with first. */
@@ -206,6 +249,10 @@ struct Web {
     Web *over;              /* the varying whose register this value takes */
     int8_t apart;           /* its first lane counted from that register */
     uint8_t covered;        /* lanes that are there already */
+    Web *twin[2];           /* a row that the main program reads from two register pairs, which are lanes of these webs */
+    uint8_t twin_at[2];     /* from these lanes on */
+    uint8_t part;           /* the lower (1) or upper half (2) of a row */
+    uint8_t last;           /* a row that is put together from such halves, which have their places before */
     uint8_t done;           /* lanes of a join that have been copied */
     uint8_t lanes;          /* that any step writes */
     uint8_t used, placed, listed;
@@ -218,12 +265,13 @@ struct Web {
     uint8_t either;         /* a unified value that an internal register can hold as well when that makes a pair */
     uint8_t third;          /* the last lane of a value of three lanes, on its own */
     uint8_t room;           /* words that the iterator writes */
-    uint8_t settled;        /* pairs of uniform lanes that the secondary program has arranged */
+    uint8_t settled;        /* pairs of uniform lanes that the secondary program has arranged, 2 when these are in order, 3 a row for a selection */
     uint16_t sampler;       /* one more than the uniform whose sampler words it holds */
     uint16_t index, upper;
     uint16_t home;          /* one more than the output register of a BANK_ANY value that belongs there */
     uint32_t born, dies;    /* time of the first write and of the last read */
     const Term *term;
+    const Term *choice;     /* the selection that the arranged pairs are for */
 };
 
 /* Hardware constants, an immediate zero, or the literal pool from an even register on. */
@@ -235,6 +283,8 @@ typedef struct {
     uint8_t behind[3];      /* selectors behind the last written lane, which have no effect */
     uint8_t gap[4];         /* those of lanes in front of it that are not written, when these name another lane than the first one */
     uint8_t filled;         /* they also apply to a constant */
+    uint8_t at;             /* the lane of the vector that a single operation gives, counted from one, or 0 */
+    uint8_t natural;        /* these selectors are those of their own lanes, or the first one of the register (2), also in front (3) */
     uint8_t before;         /* the lane below the written one selects lane z */
     uint8_t second;         /* the second operand of the operation, its swizzle is one of a table */
     uint8_t swapped;        /* it would go second beside a plain one */
@@ -275,6 +325,7 @@ typedef struct {
     uint32_t time;
 } Step;
 typedef LIST(Step) Steps;
+typedef LIST(Term *) TermList;
 
 /* A texture that is read before the program starts, or by the program. */
 typedef struct {
@@ -290,7 +341,8 @@ typedef struct { uint32_t word[4]; } Descriptor;
 typedef struct { const Term *leaf; unsigned lane; } Early;
 typedef struct { uint32_t place, opens; int wide; } Cut;    /* a selection, what decides it, and whether it is one of vectors */
 
-enum { READ_PLAIN = 1, READ_FLOAT = 2, READ_HALF = 4, READ_HERE = 8, READ_BEFORE = 16 }; /* the last two: a texel becomes a float in the statement that reads it, or in an earlier one */
+typedef struct { Use value; uint32_t place; uint8_t width; } Converted;
+enum { READ_PLAIN = 1, READ_FLOAT = 2, READ_HALF = 4, READ_HERE = 8, READ_BEFORE = 16, READ_LATER = 32 }; /* the last two: a texel becomes a float in the statement that reads it, or in an earlier one */
 
 /* A row of the parameter table. */
 typedef struct {
@@ -301,9 +353,10 @@ typedef struct {
 
 typedef struct {
     Cg *cg;
-    const Graph *graph;
+    Graph *graph;           /* the roundings of texels are settled in it */
     Ref *lanes;                 /* four of every graph node, once it is known */
     uint8_t *reads;             /* how the program reads every graph node */
+    LIST(Converted) converted;  /* variables that a declaration makes halves */
     LIST(Term *) terms;
     LIST(Result) results;       /* those of the tests first */
     LIST(Test) tests;
@@ -395,7 +448,11 @@ void cg_assign(Program *p);
 /* Whether the first lanes of a swizzle are in a table. */
 int cg_swizzle(const char *table, const uint8_t *lane, unsigned count);
 /* The selector of a constant that every operand can name, or -1. */
+/* The comparison that decides a selection which node n makes, or 0. */
+uint32_t cg_condition(const Program *p, uint32_t n);
 int cg_constant_lane(uint32_t bits);
+/* How one instruction loads two constants of the hardware: 1 a move of one slot, 2 a pack of two neighbouring slots, 0 not at all. */
+int cg_constant_pair(const uint32_t *bits, unsigned *slot, uint8_t *lane);
 extern const char cg_second_swizzles[]; /* of the second source of a product or sum */
 int cg_find_order(uint8_t *lane, unsigned open);
 /* The machine instruction of a step, alone or as a part of a pair. */
@@ -411,6 +468,8 @@ void cg_layout(Program *p);
 unsigned cg_color_words(const Program *p);
 /* Gives the varyings the registers that they will have, from the lanes in their webs. */
 void cg_plan(Program *p);
+/* Finds the registers that the uniforms will take as long as all terms with users read them. */
+void cg_guess_uniforms(Program *p);
 /* Writes the GXP file. The name of the source takes part in its identifier. */
 void cg_write(Program *p, const char *name, uint8_t *out, size_t capacity, size_t *size);
 
