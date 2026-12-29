@@ -6,6 +6,7 @@ compile_stage(fragment triangle_f)
 add_executable(gxp_triangle diagnostic.cpp)
 target_link_libraries(gxp_triangle PRIVATE gxp::core SceDisplay_stub
     SceCtrl_stub SceSysmem_stub SceIofilemgr_stub)
+target_link_options(gxp_triangle PRIVATE "LINKER:--defsym=__sce_headroom=0x1000")
 vita_create_self(triangle.self gxp_triangle)
 vita_create_vpk(gxp-triangle.vpk GXPT00001 triangle.self NAME "GXP CPU Check" VERSION "01.01"
     FILE "${CMAKE_CURRENT_BINARY_DIR}/triangle_v.gxp" triangle_v.gxp

@@ -63,6 +63,8 @@ endif()
 if(GXP_BUILD_VITA_SAMPLE)
     add_executable(gxp_inspect examples/vita/inspect/main.cpp)
     target_link_libraries(gxp_inspect PRIVATE gxp::core)
+    # vita-elf-create appends metadata to the code segment. Reserve a page for it.
+    target_link_options(gxp_inspect PRIVATE "LINKER:--defsym=__sce_headroom=0x1000")
     vita_create_self(eboot.bin gxp_inspect)
     vita_create_vpk(gxp-inspect.vpk GXPI00001 eboot.bin NAME "GXP Inspector" VERSION "01.00")
 endif()
