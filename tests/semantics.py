@@ -9,10 +9,12 @@ otherwise valid. Seeds are fixed. Pass a count to try more random cases.
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import hashlib
+import math
 import os
 from pathlib import Path
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,8 +25,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from compare_independent import cases as independent, fragment
 
-cli = Path(sys.argv[1]).resolve()
+cli = shutil.which(sys.argv[1]) or Path(sys.argv[1]).resolve()
 count = int(sys.argv[2]) if len(sys.argv) > 2 else 320
+WORKERS = min(8, os.cpu_count() or 1)  # PROCESSORS in CMakeLists.txt
+# Sources that --sdk-header does not support. All others must compile in both modes.
+UNSUPPORTED = {"header": {"color_half_lane"}, "default": set()}
 
 
 def color_sum(pick):
@@ -73,7 +78,159 @@ def matrix_chain(pick):
     return f"float4 main(float4 v : POSITION{params}) : POSITION {{ return {value}; }}"
 
 
+def vertex(outputs, text, uniforms="uniform float4 a, uniform float4 b, uniform float4x4 m", inputs="float4 v : POSITION"):
+    """outputs lists types and semantics after the position."""
+    fields = "".join(f" {kind} {name} : {semantic};" for kind, name, semantic in outputs)
+    return f"struct O {{ float4 p : POSITION;{fields} }}; O main({inputs}, {uniforms}) {{ O o; {text} return o; }}"
+
+
+def interface(pick):
+    """Several outputs of any width, with constant lanes, scalar attributes and shared uniforms."""
+    widths = [pick.choice((1, 2, 3, 4)) for _ in range(pick.randint(1, 3))]
+    attributes = [("v", 4, "POSITION")] + [(f"i{n}", pick.choice((1, 2, 3, 4)), f"TEXCOORD{n}")
+                                          for n in range(pick.randint(1, 5))]
+    kind = lambda n: "float" if n == 1 else f"float{n}"
+
+    def value(width):
+        source, size, _ = pick.choice(attributes + [("a", 4, ""), ("b", 4, "")])
+        lanes = [f"{source}.{pick.choice('xyzw'[:size])}" if size > 1 else source for _ in range(width)]
+        if pick.random() < 0.3:
+            lanes[-1] = pick.choice(("0.0", "1.0", "0.5", "0.25"))
+        return lanes[0] if width == 1 else f"float{width}({','.join(lanes)})"
+
+    def expression(width):
+        text = value(width)
+        for _ in range(pick.randint(0, 2)):
+            text += pick.choice("*+-") + value(width)
+        return text
+
+    text = pick.choice(("o.p=mul(m,v);", "o.p=v*a;", "o.p=a+b;", "o.p=v;"))
+    text += "".join(f" o.t{n}={expression(width)};" for n, width in enumerate(widths))
+    return vertex([(kind(width), f"t{n}", f"TEXCOORD{n}") for n, width in enumerate(widths)], text,
+                  inputs=", ".join(f"{kind(width)} {name} : {tag}" for name, width, tag in attributes))
+
+
+def shapes():
+    """Forms that schedulers once accepted and translated wrongly."""
+    normal, coordinate = ("float3", "n", "TEXCOORD0"), ("float2", "t", "TEXCOORD0")
+    many = ", ".join(["float4 v : POSITION"] + [f"float4 i{n} : TEXCOORD{n}" for n in range(9)])
+    for name, text in (
+        ("copy3", vertex([normal], "o.p=mul(m,v); o.n=n;", inputs="float4 v : POSITION, float3 n : TEXCOORD0")),
+        ("swizzled_copy", vertex([("float4", "c", "COLOR0")], "o.p=mul(m,v); o.c=c.yzwx;",
+                                 inputs="float4 v : POSITION, float4 c : COLOR0")),
+        ("scalar_output", vertex([("float", "f", "TEXCOORD0")], "o.p=v; o.f=t.x;",
+                                 inputs="float4 v : POSITION, float2 t : TEXCOORD0")),
+        ("scalar_pair", vertex([("float", "f", "TEXCOORD0"), ("float2", "g", "TEXCOORD1")], "o.p=v; o.f=t.x; o.g=t.yz;",
+                               inputs="float4 v : POSITION, float3 t : TEXCOORD0")),
+        ("shared_product", vertex([("float4", "c", "COLOR0")], "o.p=v*a; o.c=a*b;")),
+        ("shared_sum", vertex([("float4", "c", "COLOR0")], "o.p=a+b; o.c=a;")),
+        ("shared_matrix", vertex([("float4", "c", "COLOR0")], "o.p=mul(m,v); o.c=a*b;")),
+        ("odd_output", vertex([normal, ("float4", "c", "TEXCOORD1")], "o.p=mul(m,v); o.n=n; o.c=c*a;",
+                              inputs="float4 v : POSITION, float3 n : TEXCOORD0, float4 c : COLOR0")),
+        ("constant_output", vertex([coordinate], "o.p=mul(m,v); o.t=float2(0.25,0.75);")),
+        ("attributes10", vertex([("float4", "c", "COLOR0")], "o.p=v; o.c=i8+i0;", inputs=many)),
+        ("constant_lane", "float4 main(float4 v : POSITION, uniform float4 a, uniform float4 b) : POSITION "
+                          "{ return float4(v.xyz,1.0)*a+b; }"),
+        ("constant_lanes", "float4 main(float4 v : POSITION, uniform float4 a, uniform float4 b) : POSITION "
+                           "{ return float4(v.xy,0.0,1.0)*a+b; }"),
+        ("scale_bias", "float4 main(float4 v : POSITION) : POSITION { return v.zyxw*2.0-1.0; }"),
+        ("scale_bias2", "float4 main(float4 v : POSITION) : POSITION { return v.yxwz*0.5+0.5; }"),
+    ):
+        yield name, "vertex", text
+    for name, text in (
+        ("negated_constant", "float4 main(float4 c : COLOR0) : COLOR { return float4(1.0,c.yz,c.z)-c; }"),
+        ("negated_half", "float4 main(float4 c : COLOR0) : COLOR { return float4(c.xyz,0.5)-c; }"),
+        ("uniform_lanes", "float4 main(uniform float4 a) : COLOR { return float4(0.0,a.zw,a.x)*a+a; }"),
+        ("scale_bias_f", "float4 main(uniform float4 a) : COLOR { return a.zyxw*2.0-1.0; }"),
+        ("scalar_varying", "float4 main(float f : TEXCOORD0, float4 c : TEXCOORD1) : COLOR { return c*f; }"),
+        ("scalar_unused", "float4 main(float f : TEXCOORD0, float4 c : COLOR0) : COLOR { return c; }"),
+        ("scaled_sample", "uniform sampler2D s : TEXUNIT0; float4 main(float2 t : TEXCOORD0, uniform float4 b) "
+                          ": COLOR { return tex2D(s,t)*tex2D(s,t).a+b; }"),
+        ("sample_lane", "uniform sampler2D s : TEXUNIT0; float4 main(float4 c : TEXCOORD1, float2 t : TEXCOORD0) "
+                        ": COLOR { return tex2D(s,t)*c.x; }"),
+        ("repeated_lanes", "float4 main(float2 a : TEXCOORD0, float4 b : COLOR0) : COLOR { return a.xyxy*b; }"),
+        ("negative_literal", "uniform float4 c; float4 main(float4 d : TEXCOORD0) : COLOR "
+                             "{ return d-float4(-1.0,1.0,1.0,1.0)*c.yyyy; }"),
+    ):
+        yield name, "fragment", text
+
+
+def desktop():
+    """Interfaces and control flow that only the desktop compiler accepts."""
+    main = "float4 main(float4 p : TEXCOORD0, float4 q : TEXCOORD1) : COLOR "
+    one = "uniform float4 u; float4 main(float4 p : TEXCOORD0) : COLOR "
+    for name, text in (
+        ("struct_input", "struct I { float4 a : TEXCOORD0; }; uniform float4 k; float4 main(I i) : COLOR { return i.a*k; }"),
+        ("struct_mixed", "struct I { float4 a : COLOR0; float4 b : TEXCOORD0; }; float4 main(I i) : COLOR { return i.a*i.b; }"),
+        ("second_input", main + "{ return q; }"),
+        ("out_swizzle", "void main(float4 q : COLOR0, out float4 o : COLOR) { o = q.wzyx; }"),
+        ("literal_after_uniform", "struct I { float4 p : COLOR0; }; uniform float4 u; float4 main(I i) : COLOR { return i.p*u*4.0; }"),
+        ("half_literal", "uniform float4 u; half4 main(half4 p : COLOR0) : COLOR { return p*u+0.5; }"),
+        ("if_assign", one + "{ float4 c = p; if (p.z<p.x) c = p*u; return c*u; }"),
+        ("if_else_assign", one + "{ float4 c; if (p.z<p.x) c = p*u; else c = p+u; return c*u; }"),
+        ("constructor_inputs", main + "{ return float4(q.y,p.z,0.5,p.y)*p; }"),
+        ("branch_narrow", "float4 main(float4 p : TEXCOORD0, float2 q : TEXCOORD1) : COLOR "
+                          "{ if (q.y<q.x) return p; return p+float4(q.xyy,p.z); }"),
+        ("power", "float4 main(float4 p : TEXCOORD0) : COLOR { float t = dot(p,p)+pow(abs(p.y),p.w); return p*t; }"),
+        ("branch_inputs", main + "{ if (p.x<q.x) return p; return q; }"),
+        ("lane_pair", "float4 main(uniform float4 u) : COLOR { return u.yxyx+u.yzxx; }"),
+        ("constant_lane", "float4 main(float2 p : TEXCOORD0) : COLOR { return float4(p.yyy,0.5)-p.yyxx; }"),
+    ):
+        yield "desktop_" + name, "fragment", text
+    for name, text in (
+        ("transposed", "void main(float4 p : POSITION, uniform float4x4 u, out float4 hp : POSITION) { hp = mul(p,u); }"),
+        ("local_swizzle", "void main(float4 p : POSITION, float3 q : TEXCOORD0, out float4 hp : POSITION) "
+                          "{ float2 t = q.yz; hp = t.yyxx; }"),
+    ):
+        yield "desktop_" + name, "vertex", text
+
+
+def mixed(pick):
+    """Fragment inputs with any semantics, as parameters or in a struct, and a local that branches assign."""
+    tags = pick.sample(["COLOR0"] + [f"TEXCOORD{n}" for n in range(10)], pick.randint(1, 3))
+    fields = [(pick.choice(("float2", "float3", "float4", "float4")), f"i{n}", tag) for n, tag in enumerate(tags)]
+    packed = pick.random() < 0.4
+    names = [(("i." if packed else "") + name, int(kind[-1])) for kind, name, _ in fields] + [("u", 4), ("k", 4)]
+
+    def lane():
+        name, size = pick.choice(names)
+        return f"{name}.{pick.choice('xyzw'[:size])}"
+
+    def vector():
+        name, size = pick.choice(names)
+        choice = pick.random()
+        if choice < 0.2:
+            return f"float4({lane()},{lane()},{lane()},{pick.choice(('1.0', '0.5', lane()))})"
+        if size == 4 and choice < 0.7:
+            return name
+        return f"{name}.{''.join(pick.choice('xyzw'[:size]) for _ in range(4))}"
+
+    def expression():
+        text = vector()
+        for _ in range(pick.randint(0, 2)):
+            text += pick.choice("*+-") + pick.choice((vector, vector, lane, lambda: pick.choice(("0.5", "2.0"))))()
+        return text
+
+    body = f"float4 c = {expression()}; "
+    style = pick.randrange(4)
+    if style:
+        body += f"if ({lane()}{pick.choice(('<', '>', '<=', '>='))}{pick.choice((lane(), '0.5'))}) c = {expression()}; "
+        body += f"else c = {expression()}; " if style == 2 else ""
+    result = pick.choice(("c", "c*k", "c+u"))
+    kind = pick.choice(("float4", "half4"))
+    if packed:
+        inputs, head = "I i", "struct I { " + " ".join(f"{t} {n} : {tag};" for t, n, tag in fields) + " }; "
+    else:
+        inputs, head = ", ".join(f"{t} {n} : {tag}" for t, n, tag in fields), ""
+    head += "uniform float4 u; uniform float4 k; "
+    if pick.random() < 0.3:
+        return f"{head}void main({inputs}, out {kind} o : COLOR) {{ {body}o = {result}; }}"
+    return f"{head}{kind} main({inputs}) : COLOR {{ {body}return {result}; }}"
+
+
 def sources():
+    yield from desktop()
+    yield from shapes()
     for path in sorted((ROOT / "tests/shaders").glob("*.cg")):
         yield path.stem, "vertex" if path.stem.endswith("_v") else "fragment", path.read_text()
     for name, stage, text in independent():
@@ -95,13 +252,117 @@ def sources():
         ("texcoord1", "fragment", "uniform sampler2D s; float4 main(float2 uv : TEXCOORD1) : COLOR { return tex2D(s,uv); }"),
         ("texcoord3_tint", "fragment", "uniform sampler2D s; float4 main(float4 q : TEXCOORD0, float2 uv : TEXCOORD3, "
                                        "uniform float4 a) : COLOR { return tex2D(s,uv)*a; }"),
-        ("texcoord_color", "fragment", "uniform sampler2D s; float4 main(float4 c : COLOR0, float2 uv : TEXCOORD0) "
+        ("texcoord_color", "fragment", "uniform sampler2D s : TEXUNIT0; float4 main(float4 c : COLOR0, float2 uv : TEXCOORD0) "
                                        ": COLOR { return tex2D(s,uv); }"),
     ):
         yield name, stage, text
+    # Globals declared const are uniforms, and a shader may change its copy of one.
+    for name, stage, text in (
+        ("constant_global", "vertex", "const float4x4 m; float4 main(float4 p : POSITION) : POSITION { return mul(m,p); }"),
+        ("diagonal", "vertex", "uniform float4x4 m; float4 main() : POSITION { return m._11_22_33_44; }"),
+        ("changed_uniform", "fragment", "uniform float u; float4 main(float4 p : TEXCOORD0) : COLOR { u=u*2; return float4(u,p.xyz); }"),
+    ):
+        yield name, stage, text
+    # Vectors with constant, negated and swizzled lanes, also behind a float3 that ends in half a register pair.
+    for name, widths, body in (
+        ("uniform_halves", "3", "float3(u.xy*s,1)"),
+        ("half_sum", "2", "float2(n.z,0.5)+u.yw"),
+        ("uniform_lane", "4", "float4(u.xyz,u.x*s)*b"),
+        ("negated_mix", "2", "lerp(-float2(f.x,1),g,f.y)"),
+        ("negated_literal", "4", "min(float4(n,-1),b+b)"),
+        ("pooled_zero", "4", "float4(n.x,0,3,0)*s"),
+        ("pooled_third", "3", "float3(-n.x,0.5,3)*dot(a,a)"),
+        ("pooled_signs", "4", "-float4(b.xy,-1,1)+a*b"),
+        ("literal_sum", "4", "float4(n,0)-0.5"),
+        ("internal_copy", "3", "float3(1,a.x*s,f.y)+e*dot(f,g)"),
+        ("odd_absolute", "33", "e;q1=abs(exp2(a.xyz))"),
+        ("odd_product", "33", "f.yyy*n;q1=(a.xyz*n)*float3(u.ww,f.x*f.y)"),
+        ("odd_uniform", "33", "float3(u.wy,-u.y);q1=float3(-a.y*f.y,f.yx*f.y)"),
+        ("kept_scalar", "33", "n*3.0+l.zyx;q1=n.zyx*float3(b.zy,a.y*s)"),
+        ("kept_weight", "33", "lerp(float3(n.z,1,0),n,t);q1=n*dot(a,b)+e.zxx"),
+        ("kept_product", "4", "float4(u.z*s,-n.yz*f.y,3)"),
+        ("integer_copy", "44", "min(a+b,float4(-u.xy*2,0.5,1));q1=float4(b.xyz,3)"),
+    ):
+        outputs = ",".join(f"out float{w} q{i} : TEXCOORD{i}" for i, w in enumerate(widths))
+        yield f"lanes_{name}", "vertex", (
+            "void main(float4 a : POSITION, float4 b : TEXCOORD0, float2 f : TEXCOORD1, float3 n : NORMAL, "
+            "uniform float4 u, uniform float3 l, uniform float3 e, uniform float2 g, uniform float s, uniform float t, "
+            f"out float4 o : POSITION, {outputs}) {{ o=a; q0={body}; }}")
+    # Colors that share registers and constants between lanes, or change some lanes only.
+    for name, text in (
+        ("lanes_after_load", "o=c*d*c; if (x>s) o=c*float4(u.y,c.w,v.w,1);"),
+        ("signed_product", "o=(1-a*c)*d+u;"),
+        ("signed_scalar", "o=(1-a*x)*d-1;"),
+        ("signed_exponent", "o=exp2(a)*(c-d*u);"),
+        ("shared_one", "o=float4(1-c.xyz*d.xyz,1);"),
+        ("screen", "o=1-(1-c)*(1-d);"),
+        ("limited", "o=2-max(c*d,2)*a;"),
+        ("distributed", "o=exp2(a)*(0.5-c*s);"),
+        ("register_pressure", "o=(a*c+d)*(u-c*a);"),
+        ("repeated_lanes", "float4 g=c*2; if (x>s) g=a.xxyx*2; o=g;"),
+        ("partial_choice", "float4 g=a; if (x>s) g.xyz=g.xyz*d.xyz; o=g;"),
+        ("partial_scale", "float4 g=tex2D(T,uv)*c; g.xyz*=x; o=g;"),
+        ("partial_half", "half4 g=tex2D(T,uv)*c; g.w*=0.5; o=g;"),
+        ("partial_sum", "half4 g=tex2D(T,uv)*c; g.xyz+=u.xyz; o=g;"),
+        ("partial_blend", "float4 g=c*d; g.xyz=lerp(g.xyz,a.xyz,x); o=g;"),
+        ("mixed_lanes", "half4 h=tex2D(T,uv); o=float4(s,h.y,s,h.z);"),
+        ("absolute_sign", "o=c*sign(abs(r));"),
+        ("compared_texel", "o=c*(tex2D(T,uv).y>s?2:3);"),
+        ("last_lane_choice", "o=float4(a.xyz,x>s?r:s);"),
+        ("last_lane_uniforms", "o=float4(a.xyz,s>r?r:s);"),
+        ("last_lane_test", "o=float4(a.xyz,a.x>s?a.x:s);"),
+        ("last_lane_texel", "float4 t=tex2D(T,uv); o=float4(t.xyz,x>s?t.w:0);"),
+        ("last_lane_scale", "float4 g=tex2D(T,uv)*c; g.w*=x*a.x; o=g;"),
+        ("widened_choice", "o=float4((a.x<c.x?0:d).xyz,c.w);"),
+        ("known_lane", "float4 g=float4(c.xyz,1)*0.5; o=d*(g.w<x?2:3);"),
+        ("known_choice", "float4 g=float4(c.xyz,1)*0.5; o=d*(g.w<0?2:x);"),
+        ("known_discard", "float4 g=float4(c.xyz,1)*0.5; if (g.w<0) discard; o=g*s;"),
+        ("tangent", "o=c*tan(x);"),
+        ("half_lane", "half4 h=tex2D(T,uv); o=float4(c.xy,h.x,0.5);"),
+        ("half_last_lane", "half4 h=tex2D(T,uv); o=float4(c.x,x,s,h.y);"),
+        ("sampled_last_lane", "float4 t=tex2D(T,uv); o=float4(c.xyz*d.xyz,t.w);"),
+        ("sampled_front", "float4 t=tex2D(T,uv); o=float4(t.xy,x*s,c.w);"),
+        ("sampled_scaled_lane", "o=float4(tex2D(T,uv).x*tex2D(T,a.xy).x,a.xyz);"),
+        ("upper_square", "o=dot(c.zw,c.zw)<0.3?c:d;"),
+        ("level", "o=tex2Dlod(T,float4(uv,0,s));"),
+        ("shared_level", "o=tex2Dlod(T,float4(uv,0,r))*tex2Dlod(T,float4(a.xy,0,r));"),
+        ("moved_level", "o=tex2Dlod(T,float4(uv,0,a.w))*a.w;"),
+        ("computed_level", "o=tex2Dlod(T,float4(uv,0,x*s))*c;"),
+        ("bias", "o=tex2Dbias(T,float4(uv,0,2))*tex2D(T,uv);"),
+        ("distortion", "float4 t=tex2D(T,a.xy); o=tex2D(T,uv+t.xy*0.1);"),
+        ("blur", "float4 g=0; for (int i=-2; i<=2; i++) g+=tex2D(T,uv+u.xy*i)*0.25; o=g;"),
+        ("lanes_scaled", "o=tex2D(T,float2(uv.x*s,uv.y*r));"),
+        ("lanes_repeated_factor", "o=tex2D(T,float2((uv.x+s)*x,(uv.y+r)*x));"),
+        ("lanes_swapped", "o=tex2D(T,float2((uv.x+u.y)*x,(uv.y+u.x)*x));"),
+        ("lanes_three_factors", "o=tex2D(T,float2(uv.x*s*x,uv.y*s*x));"),
+        ("lanes_shared_product", "o=tex2D(T,float2(uv.x*s*r*x,uv.y*s*r*x));"),
+        ("lanes_literals", "o=tex2D(T,float2((uv.x+0.1)*x,(uv.y+0.2)*x));"),
+        ("lanes_functions", "o=tex2D(T,float2(exp2(uv.x*s),exp2(uv.y*r)));"),
+        ("lanes_floor", "o=tex2D(T,float2(floor(uv.x*s)/s,floor(uv.y*r)/r));"),
+        ("lanes_rotated", "o=tex2D(T,float2(uv.x*s-uv.y*r,uv.x*r+uv.y*s));"),
+        ("lanes_apart", "o=tex2D(T,float2(uv.x*s+x,uv.y+a.x));"),
+        ("lanes_of_uniforms", "o=tex2D(T,(uv+float2(s,r))*float2(s,r)+r)*s;"),
+    ):
+        yield f"color_{name}", "fragment", (
+            "void main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXCOORD0, float x : TEXCOORD1, float2 uv : TEXCOORD2, "
+            "uniform float4 u, uniform float4 v, uniform float s, uniform float r, uniform sampler2D T, "
+            f"out float4 o : COLOR) {{ {text} }}")
+    # Coordinates that the shader computes before the read.
+    for name, text in (
+        ("offset", "return tex2D(s,uv*0.5+float2(0.25,-0.01));"),
+        ("swapped", "return tex2D(s,uv.yx);"),
+        ("uniform", "return tex2D(s,uv*a.xy+b.xy);"),
+        ("tinted", "return tex2D(s,uv+a.zw)*b;"),
+        ("chained", "float4 c=tex2D(s,uv); return tex2D(s,c.xy);"),
+        ("chained_tint", "float4 c=tex2D(s,uv+a.xy); return tex2D(s,c.yz*0.5)*b;"),
+        ("branch", "if (uv.x<a.x) return b; return tex2D(s,uv*2.0);"),
+        ("two", "return tex2D(s,uv*2.0)+tex2D(s,uv+a.xy);"),
+    ):
+        yield f"dependent_{name}", "fragment", fragment(text, 2, True)
     for i in range(count):
-        make = (color_sum, color_sum, color_sum, texture_sum, branch, matrix_chain)[i % 6]
-        yield f"random{i}", "vertex" if make is matrix_chain else "fragment", make(random.Random(i))
+        make = (color_sum, interface, mixed, texture_sum, branch, matrix_chain, interface, color_sum)[i % 8]
+        prefix = "desktop_random" if make == mixed else "random"
+        yield f"{prefix}{i}", "vertex" if make in (matrix_chain, interface) else "fragment", make(random.Random(i))
 
 
 def values(program, stage, pick):
@@ -122,7 +383,7 @@ def values(program, stage, pick):
         return value + [0.0, 0.0, 0.0, 1.0][len(value):]
 
     for kind, name, size, semantic, qualifiers in program.functions["main"][1]:
-        if kind == "sampler2D":
+        if kind == "sampler2D" or "out" in qualifiers:
             continue
         if "uniform" in qualifiers:
             uniforms[name] = shaped(kind)
@@ -140,66 +401,110 @@ def values(program, stage, pick):
     return uniforms, inputs
 
 
-def check(case, strict=True, tolerance=1e-4, samples=6, digests=None):
-    """Compare both compiler modes with the source. Not strict accepts sources
-    that the desktop backend rejects. digests maps names to the first digits of
-    the SHA-256 of a complete --sdk-header file."""
-    name, stage, text = case
+def batch(folder, *args):
+    # A missing output marks a rejected source.
+    return subprocess.run([cli, "batch", *args], cwd=folder, capture_output=True, text=True)
+
+
+def compare(name, stage, program, shown, tolerance, samples, undefined=False):
+    """Evaluate the source next to one decompiled text. undefined accepts any result
+    where the source has none, as for a power of a negative number."""
+    rebuilt = Parser(shown)
+    pick = random.Random(name)
+    done = discarded = 0
+    for _ in range(40 * samples):
+        uniforms, inputs = values(program, stage, pick)
+        if name in ("countdown_f", "falloff_f"):
+            uniforms = {k: [abs(x) for x in v] for k, v in uniforms.items()}
+        try:
+            expected = run(program, uniforms, inputs)
+        except RuntimeError as error:
+            if str(error) != "evaluation limit":
+                raise
+            continue  # The loop does not end for these inputs. Draw others.
+        actual = run(rebuilt, uniforms, inputs)
+        if "discard" not in expected and "discard" not in actual:
+            # The header has two components at least for a coordinate, and the
+            # SDK copies the register behind a single uniform lane as well.
+            for key, value in expected.items():
+                if len(value) == 1 and len(actual.get(key, ())) == 2:
+                    actual[key] = actual[key][:1]
+            if undefined:
+                actual = {key: [x if math.isnan(x) else y for x, y in zip(expected[key], value)]
+                          if len(expected.get(key, ())) == len(value) else value for key, value in actual.items()}
+        if not close(expected, actual, tolerance):
+            raise RuntimeError(f"expected {expected}, got {actual}\n{uniforms} {inputs}")
+        if "discard" in expected:
+            discarded += 1  # Draw more, the outputs are to be compared as well.
+            continue
+        done += 1
+        if done == samples:
+            return
+    if done + discarded < samples:
+        raise RuntimeError(f"only {done} of {samples} inputs end the loops")
+
+
+def check(cases, unsupported=UNSUPPORTED, tolerance=1e-4, samples=6, digests=None, undefined=False):
+    """Compare both compiler modes with the sources. digests maps names to the
+    first digits of the SHA-256 of a complete --sdk-header file."""
     outcome = Counter()
-    program = Parser(text)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        # SDK headers hash the source path, so compile a plain file name.
-        source = f"{name}.cg"
-        (folder / source).write_text(text)
-        for flags in ([], ["--sdk-header"]):
-            binary = folder / f"output{len(flags)}.gxp"
-            done = subprocess.run([cli, "compile", source, "--stage", stage, "-o", binary.name, *flags],
-                                  cwd=folder, capture_output=True, text=True)
-            if done.returncode:
-                if not flags and strict:
-                    raise RuntimeError(f"{name}: {done.stderr}\n{text}")
-                outcome["unsupported"] += 1
-                continue
-            if flags and digests and name in digests:
-                if not hashlib.sha256(binary.read_bytes()).hexdigest().startswith(digests[name]):
-                    raise RuntimeError(f"SDK binary mismatch for {name}: {text}")
-                outcome["exact"] += 1
-            for target in ("cg", "glsl"):
-                shown = subprocess.run([cli, "decompile", binary, "--target", target],
-                                       capture_output=True, text=True)
-                if shown.returncode:
-                    raise RuntimeError(f"{name}: {shown.stderr}\n{text}")
-                calls = len(re.findall(r"\b(?:tex2D|texture)\(", shown.stdout))
-                if calls > len(re.findall(r"\btex2D\(", text)):
-                    raise RuntimeError(f"{name}: repeated texture call\n{text}\n{shown.stdout}")
-                try:
-                    rebuilt = Parser(shown.stdout)
-                except SyntaxError as error:
-                    raise RuntimeError(f"{name}: {error}\n{shown.stdout}") from error
-                pick = random.Random(name)
-                for _ in range(samples):
-                    uniforms, inputs = values(program, stage, pick)
-                    if name in ("countdown_f", "falloff_f"):
-                        uniforms = {k: [abs(x) for x in v] for k, v in uniforms.items()}
+        for name, stage, text in cases:
+            (folder / stage).mkdir(exist_ok=True)
+            (folder / stage / f"{name}.cg").write_text(text, newline="\n")  # the file stores a hash of the source
+        log = {}
+        for stage in {stage for _, stage, _ in cases}:
+            for mode, flags in (("default", []), ("header", ["--sdk-header"])):
+                out = f"{mode}-{stage}"
+                log[mode, stage] = batch(folder, "compile", stage, "--stage", stage, "-o", out, *flags).stderr
+                for target in ("cg", "glsl"):
+                    done = batch(folder, "decompile", out, "--target", target, "-o", f"{out}-{target}")
+                    if done.returncode and any((folder / out).glob("*.gxp")):
+                        raise RuntimeError(done.stderr)
+        for name, stage, text in cases:
+            program = Parser(text)
+            for mode in ("default", "header"):
+                if mode == "header" and name.startswith("desktop_"):
+                    continue
+                binary = folder / f"{mode}-{stage}" / f"{name}.cg.gxp"
+                if name.startswith("desktop_random") and not binary.exists():
+                    outcome["skipped"] += 1
+                    continue
+                if binary.exists() == (name in unsupported[mode]):
+                    raise RuntimeError(f"{name} {mode}: {'now supported' if binary.exists() else 'rejected'}\n"
+                                       f"{text}\n{log[mode, stage]}")
+                if not binary.exists():
+                    outcome["unsupported"] += 1
+                    continue
+                if mode == "header" and digests and name in digests:
+                    if not hashlib.sha256(binary.read_bytes()).hexdigest().startswith(digests[name]):
+                        raise RuntimeError(f"SDK binary mismatch for {name}: {text}")
+                    outcome["exact"] += 1
+                for target in ("cg", "glsl"):
+                    suffix = (".vert" if stage == "vertex" else ".frag") + (".cg" if target == "cg" else "")
+                    shown = (folder / f"{mode}-{stage}-{target}" / (binary.name + suffix)).read_text()
+                    calls = len(re.findall(r"\b(?:tex2D(?:lod|bias)?|texture(?:Lod)?)\(", shown))
+                    if calls > len(re.findall(r"\btex2D(?:lod|bias)?\(", text)) and "for" not in text:
+                        raise RuntimeError(f"{name}: repeated texture call\n{text}\n{shown}")
                     try:
-                        expected = run(program, uniforms, inputs)
-                    except RuntimeError as error:
-                        if str(error) != "evaluation limit":
-                            raise
-                        outcome["endless"] += 1
-                        break
-                    actual = run(rebuilt, uniforms, inputs)
-                    if not close(expected, actual, tolerance):
-                        raise RuntimeError(f"{name} {flags} {target}: expected {expected}, got {actual}\n"
-                                           f"{uniforms} {inputs}\n{text}\n{shown.stdout}")
-                outcome["header" if flags else "default"] += 1
+                        compare(name, stage, program, shown, tolerance, samples, undefined)
+                    except (RuntimeError, SyntaxError) as error:
+                        raise RuntimeError(f"{name} {mode} {target}: {error}\n{text}\n{shown}") from error
+                outcome[mode] += 1
     return outcome
 
 
+def check_all(cases, function=check, size=48):
+    """Run the cases in groups, one folder and a few processes for each."""
+    cases = list(cases)
+    with ProcessPoolExecutor(WORKERS) as pool:
+        return sum(pool.map(function, [cases[i:i + size] for i in range(0, len(cases), size)]), Counter())
+
+
 if __name__ == "__main__":
-    with ProcessPoolExecutor(min(24, os.cpu_count() or 1)) as pool:
-        total = sum(pool.map(check, sources(), chunksize=8), Counter())
-    print(", ".join(f"{total[key]} {key}" for key in ("default", "header", "unsupported")))
-    if total["header"] < 2 * (77 + count // 2):
-        raise RuntimeError("Too few embedded cases to exercise the schedulers")
+    total = check_all(sources())
+    print(", ".join(f"{total[key]} {key}" for key in ("default", "header", "unsupported", "skipped")))
+    # The desktop compiler still rejects many of the mixed fragments, but not most of them.
+    if total["skipped"] > count // 16:
+        raise RuntimeError("The desktop compiler rejects more generated fragments than before")

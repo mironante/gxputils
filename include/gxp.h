@@ -24,7 +24,8 @@ typedef enum {
     GXP_INVALID_BINDINGS,
     GXP_INSUFFICIENT_STORAGE,
     GXP_OVERLAPPING_SECTIONS,
-    GXP_UNSUPPORTED_SOURCE
+    GXP_UNSUPPORTED_SOURCE,
+    GXP_INSUFFICIENT_MEMORY
 } GxpResult;
 
 typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
@@ -44,6 +45,17 @@ GxpResult gxp_compile_cg(GxpStage stage, const char *source, size_t length,
 GxpResult gxp_compile_cg_named(GxpStage stage, const char *source, size_t length,
                                const char *source_name, void *output, size_t capacity,
                                size_t *size, size_t *error_offset);
+/* General Cg sources with the instruction selection, schedule and header of
+ * SDK 3.5 -O3. Sources, names and output follow gxp_compile_cg_named.
+ * All intermediate data lies in memory, which needs no initialization and
+ * may be reused after the call. Small shaders take below 1 MiB, larger ones
+ * several. GXP_INSUFFICIENT_MEMORY asks for more. Optional message receives a
+ * static text that explains GXP_UNSUPPORTED_SOURCE, or NULL, and error_offset
+ * SIZE_MAX when no single place in the source is to blame. */
+GxpResult gxp_compile_cg_sdk(GxpStage stage, const char *source, size_t length,
+                             const char *source_name, void *memory, size_t memory_size,
+                             void *output, size_t capacity, size_t *size,
+                             size_t *error_offset, const char **message);
 /* GLSL 450 subset described in docs/COMPILER.md, with the same buffer contract as gxp_compile_cg. */
 GxpResult gxp_compile_glsl(GxpStage stage, const char *source, size_t length,
                            void *output, size_t capacity, size_t *size, size_t *error_offset);

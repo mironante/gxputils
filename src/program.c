@@ -384,6 +384,7 @@ const char *gxp_result_string(GxpResult result) {
     case GXP_UNSUPPORTED_SOURCE: return "invalid or unsupported embedded Cg source";
     case GXP_OVERLAPPING_SECTIONS: return "overlapping GXP sections";
     case GXP_INSUFFICIENT_STORAGE: return "output or scratch storage is too small";
+    case GXP_INSUFFICIENT_MEMORY: return "compiler workspace is too small";
     default: return "unknown GXP error";
     }
 }

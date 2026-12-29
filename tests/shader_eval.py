@@ -101,7 +101,9 @@ def divide(a, b):
 
 
 def power(a, b):
-    return math.pow(a, b) if a > 0 else 0.0 if not a and b > 0 else math.nan
+    if a > 0:
+        return math.pow(a, b)
+    return math.nan if a or not b else 0.0 if b > 0 else math.inf
 
 
 def clamp(x, low, high):
@@ -113,8 +115,20 @@ def smoothstep(low, high, x):
     return t * t * (3 - 2 * t)
 
 
+def texture_level(sampler, uv, level):
+    """The level moves the coordinate, so that a wrong one shows."""
+    return texture(sampler, [uv[0] + 0.37 * level, uv[1] - 0.21 * level])
+
+
+def texture_bias(sampler, uv, bias=0.0):
+    return texture(sampler, [uv[0] - 0.13 * bias, uv[1] + 0.29 * bias])
+
+
 FUNCTIONS = {
-    "dot": dot, "mul": mul, "transpose": transpose, "tex2D": texture, "texture": texture,
+    "dot": dot, "mul": mul, "transpose": transpose, "tex2D": texture, "texture": texture_bias,
+    "textureLod": texture_level,
+    "tex2Dlod": lambda s, c: texture_level(s, c, c[3]),
+    "tex2Dbias": lambda s, c: texture_bias(s, c, c[3]),
     "cross": lambda a, b: [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
     "length": lambda a: math.sqrt(dot(a, a)),
     "distance": lambda a, b: math.sqrt(dot(*[lift(lambda x, y: x - y)(a, b)] * 2)),
@@ -129,7 +143,7 @@ FUNCTIONS.update({name: lift(f) for name, f in {
     "rsqrt": lambda x: power(x, -0.5), "inversesqrt": lambda x: power(x, -0.5), "sign": lambda x: (x > 0) - (x < 0),
     "frac": lambda x: x - math.floor(x), "fract": lambda x: x - math.floor(x), "exp": math.exp,
     "exp2": lambda x: 2.0 ** x, "log2": lambda x: math.log2(x) if x > 0 else math.nan,
-    "log": lambda x: math.log(x) if x > 0 else math.nan, "sin": math.sin, "cos": math.cos,
+    "log": lambda x: math.log(x) if x > 0 else math.nan, "sin": math.sin, "cos": math.cos, "tan": math.tan,
     "lerp": lambda a, b, t: a + (b - a) * t, "mix": lambda a, b, t: a + (b - a) * t,
     "step": lambda a, x: float(x >= a), "smoothstep": smoothstep, "mad": lambda a, b, c: a * b + c,
     "fma": lambda a, b, c: a * b + c,
@@ -259,7 +273,9 @@ class Parser:
         while True:
             declared = self.declarator(type_name)
             value = self.expression() if self.accept("=") else None
-            self.globals.append(("variable", declared, value, qualifiers))
+            # A constant without a value is a uniform in Cg.
+            blank = value is None and "const" in qualifiers and "static" not in qualifiers
+            self.globals.append(("variable", declared, value, {*qualifiers, "uniform"} if blank else qualifiers))
             if not self.accept(","):
                 break
         self.take(";")
@@ -436,13 +452,19 @@ class Machine:
             test = self.value(node[1], scope)
             if isinstance(test, list):
                 return lift(lambda c, a, b: a if c else b)(test, self.value(node[2], scope), self.value(node[3], scope))
-            return self.value(node[2] if test else node[3], scope)
+            arms = [self.value(node[i], scope) for i in (2, 3)]
+            width = max(len(a) if isinstance(a, list) else 0 for a in arms)
+            chosen = arms[0] if test else arms[1]
+            return [chosen] * width if width and not isinstance(chosen, list) else chosen
         if kind == "cast":
             return convert(node[1], self.value(node[2], scope))
         if kind == "member":
             base = self.value(node[1], scope)
             if isinstance(base, dict):
                 return base[node[2]]
+            if re.fullmatch(r"(_[1-4][1-4])+", node[2]):  # elements of a matrix, counted from 1
+                picked = [base[int(e[0]) - 1][int(e[1]) - 1] for e in node[2][1:].split("_")]
+                return picked[0] if len(picked) == 1 else picked
             lanes = ["xyzwrgba".index(c) % 4 for c in node[2]]
             base = base if isinstance(base, list) else [base]
             return base[lanes[0]] if len(lanes) == 1 else [base[i] for i in lanes]
@@ -453,6 +475,12 @@ class Machine:
             return self.call(name, args)
         if name in FUNCTIONS:
             return FUNCTIONS[name](*args)
+        if name == "clip":
+            if any(x < 0 for x in (args[0] if isinstance(args[0], list) else args)):
+                raise Discard
+            return None
+        if not self.program.is_type(name):
+            raise NameError(f"unknown function {name}")
         if len(args) == 1:
             return convert(name, args[0])
         flat = [x for a in args for x in (a if isinstance(a, list) else [a])]
@@ -607,15 +635,17 @@ def run(source, uniforms, inputs):
 
 
 def close(a, b, tolerance=1e-4):
-    """Compare two output dictionaries. A shorter vector may omit a suffix."""
+    """Compare two output dictionaries. NaN only matches NaN, and infinities must be equal."""
     if a.keys() != b.keys():
         return False
     if "discard" in a:
         return True
     for key in a:
+        if len(a[key]) != len(b[key]):
+            return False
         for x, y in zip(a[key], b[key]):
-            if math.isnan(x) or math.isnan(y):
+            if x == y or math.isnan(x) and math.isnan(y):
                 continue
-            if x != y and abs(x - y) > tolerance * max(1.0, abs(x), abs(y)):
+            if not (math.isfinite(x) and math.isfinite(y)) or abs(x - y) > tolerance * max(1.0, abs(x), abs(y)):
                 return False
     return True

@@ -1,8 +1,63 @@
 #include <gxp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+/* The general compiler works in a caller's buffer that it may not leave or rely on. */
+static int check_workspace(void) {
+    static const char source[] =
+        "uniform sampler2D map; uniform float4 tint; uniform float level;\n"
+        "float4 main(float4 c:COLOR0, float2 uv:TEXCOORD0, float x:TEXCOORD1):COLOR {\n"
+        "    float4 t = tex2D(map,uv); float4 g = t*c; if (x > level) g.xyz *= tint.xyz;\n"
+        "    return float4(g.xyz*(1-x)+0.3, x > level ? t.w : 0); }";
+    const size_t length = sizeof source - 1, room = (size_t)1 << 22;
+    unsigned char *memory = malloc(room), first[4096], again[4096];
+    size_t size, other, pos;
+    const char *message;
+    GxpProgram program;
+    CHECK(memory);
+    #define COMPILE(text, n, name, space, out, capacity, result) \
+        gxp_compile_cg_sdk(GXP_STAGE_FRAGMENT,text,n,name,memory,space,out,capacity,result,&pos,&message)
+    CHECK(COMPILE(NULL,0,"a.cg",room,first,sizeof first,&size) == GXP_INVALID_ARGUMENT);
+    CHECK(COMPILE(source,length,NULL,room,first,sizeof first,&size) == GXP_INVALID_ARGUMENT);
+    CHECK(COMPILE(source,length,"",room,first,sizeof first,&size) == GXP_INVALID_ARGUMENT);
+    CHECK(COMPILE(source,length,"a.cg",room,NULL,1,&size) == GXP_INVALID_ARGUMENT);
+    CHECK(gxp_compile_cg_sdk(GXP_STAGE_FRAGMENT,source,length,"a.cg",NULL,0,first,sizeof first,&size,&pos,&message) == GXP_INVALID_ARGUMENT);
+    memset(memory,0xa5,room);
+    CHECK(COMPILE(source,length,"a.cg",room,NULL,0,&size) == GXP_INSUFFICIENT_STORAGE && size && size <= sizeof first);
+    memset(first,0xaa,sizeof first);
+    CHECK(COMPILE(source,length,"a.cg",room,first,size-1,&other) == GXP_INSUFFICIENT_STORAGE && other == size && first[0] == 0xaa);
+    CHECK(COMPILE(source,length,"a.cg",room,first,size,&other) == GXP_SUCCESS && other == size && !message);
+    CHECK(gxp_parse(&program,first,size) == GXP_SUCCESS && program.stage == GXP_STAGE_FRAGMENT);
+    /* The same bytes whatever the buffer held and however it is aligned. */
+    memset(memory,0,room);
+    CHECK(gxp_compile_cg_sdk(GXP_STAGE_FRAGMENT,source,length,"a.cg",memory+3,room-3,again,sizeof again,&other,NULL,NULL) == GXP_SUCCESS);
+    CHECK(other == size && !memcmp(first,again,size));
+    CHECK(COMPILE(source,length,"b.cg",room,again,sizeof again,&other) == GXP_SUCCESS && other == size && memcmp(first,again,size));
+    /* Every size either suffices or is reported, and nothing behind it is touched. */
+    size_t enough = 0;
+    for (size_t space = 0; space < room && !enough; space += space/16+61) {
+        memset(memory+space,0x5c,16);
+        GxpResult result = COMPILE(source,length,"a.cg",space,again,sizeof again,&other);
+        for (unsigned i = 0; i < 16; ++i) CHECK(memory[space+i] == 0x5c);
+        CHECK(result == GXP_SUCCESS || (result == GXP_INSUFFICIENT_MEMORY && !other));
+        if (result == GXP_SUCCESS) enough = space;
+    }
+    CHECK(enough && other == size && !memcmp(first,again,size));
+    /* A source that ends early names a place in it, or none. */
+    for (size_t n = 1; n < length; ++n) {
+        CHECK(COMPILE(source,n,"a.cg",room,again,sizeof again,&other) == GXP_UNSUPPORTED_SOURCE);
+        CHECK(!other && message && *message && (pos <= n || pos == SIZE_MAX));
+    }
+    static const char unknown[] = "float4 main(float4 c:COLOR0):COLOR { return c*other; }";
+    CHECK(COMPILE(unknown,sizeof unknown-1,"a.cg",room,again,sizeof again,&other) == GXP_UNSUPPORTED_SOURCE);
+    CHECK(pos < sizeof unknown && !strncmp(unknown+pos,"other",5));
+    #undef COMPILE
+    free(memory);
+    return 0;
+}
 
 int main(int argc, char **argv) {
     unsigned char output[8192];
@@ -21,6 +76,7 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < n; ++i) printf("%02x",output[i]);
         return 0;
     }
+    CHECK(!check_workspace());
     const char *source = "/* renamed */ float4 main(float4 point:POSITION):POSITION{return point;}";
     size_t length = strlen(source);
     CHECK(gxp_compile_cg(GXP_STAGE_VERTEX,source,length,NULL,0,&n,NULL) == GXP_INSUFFICIENT_STORAGE);

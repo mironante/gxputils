@@ -113,10 +113,15 @@ with tempfile.TemporaryDirectory() as tmp:
         wrong.write_bytes(text)
         fails("without embedded NUL", "compile", wrong, "--stage", "fragment", "-o", base / "x.gxp")
     wrong.write_text("uniform float4 a;\nfloat4 main() : COLOR {\n  return b;\n}\n")
+    fails("wrong.cg:3:10: ", "compile", wrong, "--stage", "fragment", "-o", base / "x.gxp", "--sdk-header")
     # The pinned HLSL parser used to crash here.
     body = "float4 main(float4 p : TEXCOORD0) : COLOR { return float4(u++,p.xyz); }"
     wrong.write_text("static const float u = 1; " + body)
     fails("HLSL parsing failed", "compile", wrong, "--stage", "fragment", "-o", base / "x.gxp")
+    # Cg lets a shader change its copy of a uniform.
+    changed = base / "changed.cg"
+    changed.write_text("uniform float u; " + body)
+    run("compile", changed, "--stage", "fragment", "-o", base / "changed.gxp")
     # Names outside the ANSI code page must reach the right file.
     names = base / "names"
     names.mkdir()

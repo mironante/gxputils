@@ -22,7 +22,9 @@ if(GXP_BUILD_CLI OR GXP_BUILD_TESTS OR vita_apps)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
-add_library(gxp STATIC src/compile.c src/program.c src/usse.c src/flow.c src/regions.c src/dependencies.c src/ir.c src/ssa.c src/values.c)
+add_library(gxp STATIC src/compile.c src/program.c src/usse.c src/flow.c src/regions.c src/dependencies.c src/ir.c src/ssa.c src/values.c
+    src/cg/compile.c src/cg/lexer.c src/cg/parser.c src/cg/lower.c src/cg/intrinsics.c src/cg/terms.c src/cg/rewrite.c
+    src/cg/select.c src/cg/layout.c src/cg/assign.c src/cg/form.c src/cg/encode.c src/cg/container.c)
 add_library(gxp::core ALIAS gxp)
 include(GNUInstallDirs)
 target_include_directories(gxp PUBLIC
@@ -33,6 +35,13 @@ install(TARGETS gxp EXPORT gxpTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDI
 install(FILES include/gxp.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(EXPORT gxpTargets NAMESPACE gxp:: FILE gxpConfig.cmake
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/gxp")
+include(CMakePackageConfigHelpers)
+write_basic_package_version_file(gxpConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/gxpConfigVersion.cmake"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/gxp")
+if(NOT MSVC)
+    target_link_libraries(gxp PRIVATE m) # sin, log2 and others of the C library
+endif()
 target_compile_features(gxp PUBLIC c_std_99)
 set_target_properties(gxp PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
 
@@ -172,7 +181,9 @@ if(GXP_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/semantics.py" $<TARGET_FILE:gxputils>)
         add_test(NAME pairs COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/pairs.py" $<TARGET_FILE:gxputils>)
-        set_tests_properties(semantics pairs PROPERTIES PROCESSORS 8)
+        add_test(NAME expressions COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/expressions.py" $<TARGET_FILE:gxputils>)
+        set_tests_properties(semantics pairs expressions PROPERTIES PROCESSORS 8)
         add_test(NAME embedded_compare COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME cli_workflows COMMAND Python3::Interpreter
