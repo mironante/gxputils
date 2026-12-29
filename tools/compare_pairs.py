@@ -28,26 +28,38 @@ def tool(path):
 def compare(compiler, sdk_compiler, cases):
     """The name, source and digest of each case. The digest is empty for files that differ from
     those of the SDK, and None for sources that either compiler rejects."""
+    cases = list(cases)
+
+    def compile_sdk(case):
+        name, stage, _ = case
+        # The binary stores a hash of the source path, so pass a plain name.
+        subprocess.run([sdk_compiler, "-profile", f"sce_{stage[0]}p_psp2", "-O3", "-o", f"../sdk/{name}.gxp", f"{name}.cg"],
+                       cwd=folder / stage, capture_output=True)
+
     def check(case):
         name, stage, source = case
-        (folder / (name + ".cg")).write_text(source, newline="\n")
-        ours, sdk = folder / (name + ".gxp"), folder / (name + ".sdk.gxp")
-        # The binary stores a hash of the source path, so pass a plain name.
-        done = subprocess.run([sdk_compiler, "-profile", f"sce_{stage[0]}p_psp2", "-O3", "-o", sdk.name, name + ".cg"],
-                              cwd=folder, capture_output=True)
-        if done.returncode:
+        ours, sdk = folder / f"{stage}-out" / f"{name}.cg.gxp", folder / "sdk" / f"{name}.gxp"
+        if not ours.exists() or not sdk.exists():
             return name, source, None
-        done = subprocess.run([compiler, "compile", name + ".cg", "--stage", stage, "-o", ours.name, "--sdk-header"],
-                              cwd=folder, capture_output=True)
-        if done.returncode:
-            return name, source, None
-        run(compiler, "validate", ours)
         data = ours.read_bytes()
-        return name, source, hashlib.sha256(data).hexdigest()[:16] if data == sdk.read_bytes() else ""
+        if data != sdk.read_bytes():
+            run(compiler, "validate", ours)
+            return name, source, ""
+        return name, source, hashlib.sha256(data).hexdigest()[:16]
 
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
+        (folder / "sdk").mkdir()
+        for name, stage, source in cases:
+            (folder / stage).mkdir(exist_ok=True)
+            (folder / stage / f"{name}.cg").write_text(source, newline="\n")
         with ThreadPoolExecutor(min(16, os.cpu_count() or 1)) as pool:
+            sdk = pool.map(compile_sdk, cases)
+            for stage in {stage for _, stage, _ in cases}:
+                # This exits with an error if one source is rejected.
+                subprocess.run([compiler, "batch", "compile", stage, "--stage", stage, "-o", f"{stage}-out", "--sdk-header"],
+                               cwd=folder, capture_output=True)
+            list(sdk)
             return list(pool.map(check, cases))
 
 
