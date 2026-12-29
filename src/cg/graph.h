@@ -28,13 +28,16 @@ typedef enum {
 typedef enum { REL_EQ, REL_NE, REL_LT, REL_LE, REL_GT, REL_GE } Relation;
 typedef enum { TEXTURE_PLAIN, TEXTURE_BIAS, TEXTURE_LEVEL, TEXTURE_GRADIENT, TEXTURE_PROJECTED } Lookup;
 
-/* A repeated lane is marked when the source selects it from a vector, which the SDK keeps apart from a widened scalar. */
-typedef struct { uint32_t node : 16, lane : 13, negative : 1, absolute : 1, selected : 1; } Lane;
+/* A repeated lane is marked when the source selects it from a vector, which the SDK keeps apart from a widened scalar.
+ * So is a lane that it selects from anything but the whole value of one node: from a changed variable or a constructor. */
+typedef struct { uint32_t node : 16, lane : 12, negative : 1, absolute : 1, selected : 1, torn : 1; } Lane;
+enum { LANE_LIMIT = 1<<12 };
 typedef struct { Lane lane[4]; } Operand;
 
 typedef struct {
     uint8_t op, base, width, count; /* count operands */
-    uint8_t detail;                 /* Relation or Lookup, 1 for a constant that stands for a variable without a value */
+    uint8_t detail;                 /* Relation or Lookup, 1 for a constant that stands for a variable without a value and for the
+                                     * conversion of a vector that a constructor has put together */
     uint8_t late;                   /* 1 belongs to the body of a library function, 2 is the factor of a normalized vector */
     uint16_t block;
     uint16_t begun;                 /* the nodes that existed when the first operand had been read, 0 if nobody asks */
@@ -74,11 +77,13 @@ typedef struct {
     LIST(uint16_t) loads;   /* parts of the program that load it, where a part inside another one has its loads */
 } Uniform;
 
+typedef struct { uint32_t at, width; Lane lane[4]; } Copy;           /* an input or uniform becomes the value of a variable when there are that many nodes */
 typedef struct { uint32_t at; uint16_t block; Lane lane; } Look; /* components of a variable are selected when there are that many nodes */
 
 typedef struct {
     LIST(Node) nodes;
     LIST(Look) looks;
+    LIST(Copy) copies;
     LIST(Block) blocks;
     LIST(Interface) inputs;
     LIST(Output) outputs;

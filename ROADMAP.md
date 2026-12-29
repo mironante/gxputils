@@ -14,6 +14,22 @@ The [Prism SDK comparisons](docs/COMPILER.md#ggx-variant-comparisons) cover spec
 
 These priorities describe the order of work. Each milestone below retains its own completion criteria.
 
+## Next steps for SDK parity
+
+The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` for shaders in general. These forms still differ or are refused, in the planned order. The [compiler notes](docs/COMPILER.md#sdk-compatible-cg-compiler) describe what works now.
+
+- [ ] Selections of texel colors that keep an alpha, such as `float4(x>0.5 ? t.rgb : c.rgb, t.a)`, then selections of two lanes in `zw`.
+- [ ] Selections whose condition and values are all uniforms. The general compiler refuses them.
+- [ ] Complete shaders: blur, sharpening, edge detection, tone mapping, YUV conversion, normal mapping, point lights and Fresnel terms.
+- [ ] Half texels beside a function, a sign or an upper texel lane, such as `float4(t.xy, sqrt(x), 1)`.
+- [ ] Colors made of uniform rows, varyings and constants with several computed lanes.
+- [ ] Functions in the last lane of a color, saturated sums and swizzled products.
+- [ ] Branches, loops and nested conditions, which are listed with the Vita integration items below.
+- [ ] Selections, branches and trigonometric functions in vertex programs. They have not been compared systematically.
+- [ ] Decompile cube lookups, gradients, 1D lookups and the remaining dual-issue forms of SDK files.
+
+Look for new gaps with random expressions, check their meaning first and compare files second. Record matching forms with `tools/compare_expressions.py --add` and add a case to `tests/semantics.py` for each wrong result.
+
 ## 0.1 — Foundation and inspection
 
 - [x] Initialize Git, C99 static library, CMake presets and C++20 desktop CLI.
@@ -139,7 +155,7 @@ These priorities describe the order of work. Each milestone below retains its ow
 - [x] Match 77 [standalone SDK binaries](docs/COMPILER.md#standalone-sdk-comparisons) for RGBA arithmetic, early returns, matrix chains, direct texture queries and weighted sums with up to 14 inputs.
 - [x] Match 2,193 of 2,253 [generated cases](docs/COMPILER.md#generated-schedule-cases) for operand order, swizzles, constructors, constants, attribute and varying layouts, texture arithmetic, comparisons, nested branches and loops.
 - [x] Check the meaning of compiled and decompiled shaders with an [interpreter](tests/semantics.py), including one texture call per sampled coordinate in Cg and GLSL.
-- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 4,705 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
+- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 7,954 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
 - [x] Reconstruct dependent texture reads and selections of half values from SDK files in Cg and GLSL.
 - [ ] Match the remaining [generated cases](docs/COMPILER.md#generated-schedule-cases): vertex programs that pack several attributes, half selections in branches and nested conditions.
 - [ ] Extend the general compiler to longer `if` bodies, loops on uniforms, conditions with `&&` and `||`, projected lookups, depth outputs, uniform structs and computed indices.

@@ -30,7 +30,7 @@ static Lane constant(Lower *l, unsigned base, uint32_t bits) {
     Graph *g = l->graph;
     for (uint32_t i = l->constants.count; i-- > 0;) {
         uint16_t k = l->constants.items[i];
-        if (g->nodes.items[k].value == bits && g->nodes.items[k].base == base) return (Lane){k,0,0,0,0};
+        if (g->nodes.items[k].value == bits && g->nodes.items[k].base == base) return (Lane){k,0,0,0,0,0};
     }
     if (g->nodes.count >= NO_BLOCK) cg_fail(l->cg,l->at,"the program is too large");
     uint16_t k = (uint16_t)g->nodes.count;
@@ -41,7 +41,7 @@ static Lane constant(Lower *l, unsigned base, uint32_t bits) {
     n->value = bits;
     n->block = NO_BLOCK;
     *PUSH(l->cg,l->constants) = k;
-    return (Lane){k,0,0,0,0};
+    return (Lane){k,0,0,0,0,0};
 }
 
 /* The bits of a constant lane with its sign and absolute flags applied. */
@@ -191,7 +191,7 @@ Operand lower_emit(Lower *l, const Request *r) {
         n->in = cg_alloc(l->cg,r->count*sizeof *n->in);
         memcpy(n->in,r->in,r->count*sizeof *n->in);
     }
-    for (unsigned k = 0; k < r->width; ++k) out.lane[k] = (Lane){index,(uint16_t)k,0,0,0};
+    for (unsigned k = 0; k < r->width; ++k) out.lane[k] = (Lane){index,(uint16_t)k,0,0,0,0};
     return out;
 }
 
@@ -219,7 +219,7 @@ static Value unset(Lower *l, const Type *type) {
     n->base = BASE_FLOAT;
     n->width = 1;
     n->block = NO_BLOCK;
-    for (uint32_t i = 0; i < type->lanes; ++i) v.lanes[i] = (Lane){(uint16_t)(g->nodes.count-1),0,0,0,0};
+    for (uint32_t i = 0; i < type->lanes; ++i) v.lanes[i] = (Lane){(uint16_t)(g->nodes.count-1),0,0,0,0,0};
     return v;
 }
 static Value zero(Lower *l, const Type *type) {
@@ -256,7 +256,7 @@ Value lower_each(Lower *l, Op op, const Type *type, const Value *args, unsigned 
     Value out = lower_new(l,type);
     unsigned width = columns(type);
     for (unsigned row = 0; row < type->lanes; row += width) {
-        Request r = {op,(Base)type->base,width,count,detail,0,0,{{{{0,0,0,0,0}}}},at};
+        Request r = {op,(Base)type->base,width,count,detail,0,0,{{{{0,0,0,0,0,0}}}},at};
         for (unsigned i = 0; i < count; ++i)
             for (unsigned k = 0; k < width; ++k) r.in[i].lane[k] = args[i].lanes[args[i].type->lanes == 1 ? 0 : row+k];
         Operand v = lower_emit(l,&r);
@@ -459,7 +459,7 @@ static void write_definition(Lower *l, uint16_t cell, uint16_t block, Operand v)
 
 static Operand phi(Lower *l, uint16_t cell, uint16_t block, unsigned count) {
     const Cell *c = l->cells.items+cell;
-    Request r = {OP_PHI,(Base)c->base,c->width,0,0,0,0,{{{{0,0,0,0,0}}}},l->at};
+    Request r = {OP_PHI,(Base)c->base,c->width,0,0,0,0,{{{{0,0,0,0,0,0}}}},l->at};
     uint16_t current = l->block;
     l->block = block;
     Operand v = lower_emit(l,&r);
@@ -608,11 +608,21 @@ static Value load(Lower *l, const Variable *v) {
     return out;
 }
 
+/* Whether a value is all that one node gives, or a row of a matrix. */
+static int is_whole(const Lower *l, Value v) {
+    unsigned first = v.lanes[0].lane;
+    if (first%columns(v.type) || (v.type->lanes < 4 && cg_node(l->graph,v.lanes[0])->width > v.type->lanes)) return 0;
+    for (uint32_t i = 1; i < v.type->lanes; ++i) if (v.lanes[i].node != v.lanes[0].node || v.lanes[i].lane != first+i) return 0;
+    return 1;
+}
+
 /* Places an assignment can write to. */
 typedef struct {
     Variable *variable;
     const Type *type;
     uint32_t *lanes;
+    const uint32_t *vector; /* the lanes of the vector from which a selector takes them, or NULL */
+    const Type *whole;      /* its type */
     /* A dynamic index selects one of count groups of type->lanes lanes. */
     uint32_t count;
     Lane index;
@@ -681,7 +691,7 @@ static Value index_value(Lower *l, const Expr *e) {
 static Place part(Lower *l, const Expr *e) {
     if (e->kind == EXPR_NAME) {
         const Type *t = e->variable->type;
-        Place p = {e->variable,t,cg_alloc(l->cg,(t->lanes ? t->lanes : 1)*sizeof(uint32_t)),0,{0,0,0,0,0},0};
+        Place p = {e->variable,t,cg_alloc(l->cg,(t->lanes ? t->lanes : 1)*sizeof(uint32_t)),NULL,NULL,0,{0,0,0,0,0,0},0};
         if (!p.variable->state) cg_fail(l->cg,e->at,"this value cannot be assigned");
         for (uint32_t i = 0; i < t->lanes; ++i) p.lanes[i] = i;
         p.constant = (e->variable->flags & IS_CONST) != 0;
@@ -692,10 +702,14 @@ static Place part(Lower *l, const Expr *e) {
         uint8_t lanes[4];
         unsigned count;
         uint32_t offset;
+        const Type *whole = p.type;
         p.type = member(l,e,p.type,lanes,&count,&offset);
         if (p.count) cg_fail(l->cg,e->at,"a member behind a computed index cannot be assigned");
         if (count) {
-            uint32_t chosen[4];
+            uint32_t chosen[4], *vector = cg_alloc(l->cg,whole->lanes*sizeof *vector);
+            memcpy(vector,p.lanes,whole->lanes*sizeof *vector);
+            p.vector = vector;
+            p.whole = whole;
             for (unsigned i = 0; i < count; ++i) {
                 for (unsigned j = 0; j < i; ++j) if (lanes[i] == lanes[j]) cg_fail(l->cg,e->at,"a write mask repeats a component");
                 chosen[i] = p.lanes[lanes[i]];
@@ -743,8 +757,20 @@ static Value choose(Lower *l, Lane index, uint32_t i, Value a, Value b, const To
     return lower_each(l,OP_SELECT,a.type,args,3,0,at);
 }
 
+/* The value of a variable is an input or uniform as it is. */
+static void note_copy(Lower *l, const Value *v) {
+    Copy c = {l->graph->nodes.count,v->type->lanes,{{0}}};
+    if (!c.width || c.width > 4) return;
+    for (uint32_t i = 0; i < c.width; ++i) {
+        unsigned op = cg_node(l->graph,v->lanes[i])->op;
+        c.lane[i] = v->lanes[i];
+        if ((op != OP_INPUT && op != OP_UNIFORM) || c.lane[i].node != c.lane[0].node || c.lane[i].lane/4 != c.lane[0].lane/4 || c.lane[i].negative || c.lane[i].absolute) return;
+    }
+    *PUSH(l->cg,l->graph->copies) = c;
+}
 static void assign(Lower *l, const Place *p, Value v, const Token *at) {
     v = lower_convert(l,v,p->type,at);
+    note_copy(l,&v);
     if (!p->count) { store(l,p->variable,p->lanes,p->type->lanes,v.lanes); return; }
     for (uint32_t i = 0; i < p->count; ++i) {
         Value all = load(l,p->variable), old = lower_new(l,p->type);
@@ -757,6 +783,11 @@ static Value read_place(Lower *l, const Place *p) {
     Value all = load(l,p->variable), v = lower_new(l,p->type);
     if (p->count) cg_fail(l->cg,l->at,"a computed index cannot be updated in place");
     for (uint32_t i = 0; i < p->type->lanes; ++i) v.lanes[i] = all.lanes[p->lanes[i]];
+    if (p->vector) {
+        Value whole = lower_new(l,p->whole);
+        for (uint32_t i = 0; i < p->whole->lanes; ++i) whole.lanes[i] = all.lanes[p->vector[i]];
+        for (uint32_t i = 0; i < p->type->lanes; ++i) v.lanes[i].torn |= !is_whole(l,whole);
+    }
     return v;
 }
 
@@ -811,7 +842,26 @@ static Value construct(Lower *l, const Expr *e) {
     if (!is_numeric(t) || !e->a) cg_fail(l->cg,e->at,"invalid constructor");
     if (!e->a->next) return lower_convert(l,expression(l,e->a),t,e->at);
     Flat flat = {{NULL,0}};
-    for (const Expr *x = e->a; x; x = x->next) flatten(l,x,&flat,t);
+    Value part[4];
+    unsigned held = 0;
+    int halves = t->base == BASE_FLOAT && l->cg->fragment && t->lanes <= 4; /* they are converted together */
+    for (const Expr *x = e->a; x; x = x->next) {
+        if (!halves || x->kind == EXPR_LIST || held == 4) { halves = 0; flatten(l,x,&flat,t); continue; }
+        part[held] = expression(l,x);
+        halves = is_numeric(part[held].type) && part[held].type->base == BASE_HALF && !part[held].literal;
+        ++held;
+        for (unsigned i = 0; i < held && !halves; ++i) {
+            Value v = is_numeric(part[i].type) ? rebase(l,part[i],t->base,x->at) : part[i];
+            for (uint32_t k = 0; k < v.type->lanes; ++k) *PUSH(l->cg,flat.lanes) = v.lanes[k];
+        }
+        if (!halves) held = 0;
+    }
+    if (halves) {
+        for (unsigned i = 0; i < held; ++i) for (uint32_t k = 0; k < part[i].type->lanes; ++k) *PUSH(l->cg,flat.lanes) = part[i].lanes[k];
+        if (flat.lanes.count != t->lanes) cg_fail(l->cg,e->at,"the constructor has the wrong number of components");
+        Value v = {cg_type(l->cg,BASE_HALF,t->rows,t->columns),flat.lanes.items,0};
+        return lower_each(l,OP_CONVERT,t,&v,1,1,e->at);
+    }
     if (flat.lanes.count != t->lanes) cg_fail(l->cg,e->at,"the constructor has the wrong number of components");
     return (Value){t,flat.lanes.items,0};
 }
@@ -983,7 +1033,7 @@ static Value indexed(Lower *l, const Expr *e) {
     if (whole && is_numeric(first.type)) {
         Value out = lower_new(l,first.type);
         for (uint32_t row = 0; row < first.type->lanes; row += columns(first.type)) {
-            Request r = {OP_INDEXED,(Base)first.type->base,columns(first.type),1,0,n->value,first.type->lanes,{{{{0,0,0,0,0}}}},e->at};
+            Request r = {OP_INDEXED,(Base)first.type->base,columns(first.type),1,0,n->value,first.type->lanes,{{{{0,0,0,0,0,0}}}},e->at};
             r.in[0].lane[0] = i.lanes[0];
             Operand value = lower_emit(l,&r);
             /* The lane counts from the first element, as for OP_UNIFORM. */
@@ -1102,12 +1152,14 @@ static Value expression(Lower *l, const Expr *e) {
         const Type *t = member(l,e,v.type,lanes,&count,&offset);
         if (!count) return (Value){t,v.lanes+offset,0};
         Value out = lower_new(l,t);
+        int whole = is_whole(l,v);
         out.literal = v.literal;
         for (unsigned i = 0; i < count; ++i) {
             const Node *of = cg_node(l->graph,v.lanes[lanes[i]]);
             if (of->op == OP_INPUT || of->op == OP_UNIFORM) *PUSH(l->cg,l->graph->looks) = (Look){l->graph->nodes.count,l->block,v.lanes[lanes[i]]};
             out.lanes[i] = v.lanes[lanes[i]];
             out.lanes[i].selected = count > 1 && columns(v.type) > 1;
+            out.lanes[i].torn |= !whole;
         }
         uint32_t bits[4];
         unsigned settled = 0;
@@ -1169,6 +1221,7 @@ static void declare(Lower *l, Variable *v) {
         if (v->flags & IS_UNIFORM) cg_fail(l->cg,v->at,"a local variable cannot be uniform");
         Value value = v->init ? initializer(l,v->init,v->type) : (Value){v->type,NULL,0};
         create(l,v);
+        if (v->init) note_copy(l,&value);
         if (v->init) store(l,v,NULL,v->type->lanes,value.lanes);
         else if (v->type->lanes) store(l,v,NULL,v->type->lanes,unset(l,v->type).lanes);
     }
@@ -1192,7 +1245,7 @@ static void loop(Lower *l, const Stmt *s) {
     int tested = s->kind == STMT_DO;
     for (unsigned n = 0; l->block != NO_BLOCK; ++n) {
         uint32_t bits = 1;
-        Lane condition = {0,0,0,0,0};
+        Lane condition = {0,0,0,0,0,0};
         if (n > MAX_UNROLL) cg_fail(l->cg,s->at,"the loop does not end");
         if (!tested && s->condition) {
             uint32_t before = l->graph->nodes.count;
@@ -1237,7 +1290,7 @@ static void conditional(Lower *l, const Stmt *s) {
     const Stmt *body = s->body;
     while (body && body->kind == STMT_BLOCK && body->body && !body->body->next) body = body->body;
     if (body && body->kind == STMT_DISCARD && !body->condition && l->cg->fragment) { /* needs no blocks */
-        Request r = {OP_KILL,BASE_VOID,0,1,0,0,0,{{{{0,0,0,0,0}}}},s->at};
+        Request r = {OP_KILL,BASE_VOID,0,1,0,0,0,{{{{0,0,0,0,0,0}}}},s->at};
         r.in[0].lane[0] = condition;
         lower_emit(l,&r);
         if (s->otherwise) statement(l,s->otherwise);
@@ -1290,7 +1343,7 @@ static void statement(Lower *l, const Stmt *s) {
         break;
     case STMT_DISCARD: {
         if (!l->cg->fragment) cg_fail(l->cg,s->at,"discard needs a fragment program");
-        Request r = {OP_KILL,BASE_VOID,0,1,0,0,0,{{{{0,0,0,0,0}}}},s->at};
+        Request r = {OP_KILL,BASE_VOID,0,1,0,0,0,{{{{0,0,0,0,0,0}}}},s->at};
         r.in[0].lane[0] = s->condition ? truth(l,s->condition) : constant(l,BASE_BOOL,1);
         lower_emit(l,&r);
         break;
@@ -1326,7 +1379,7 @@ static void each_leaf(Lower *l, const Type *t, Name *name, Name *semantic, const
 
 static void add_input(Lower *l, const Type *t, Name *name, Name *semantic, const Token *at, Lane *lanes, uint32_t *written) {
     (void)written;
-    Request r = {OP_INPUT,(Base)t->base,columns(t),0,0,l->graph->inputs.count,0,{{{{0,0,0,0,0}}}},at};
+    Request r = {OP_INPUT,(Base)t->base,columns(t),0,0,l->graph->inputs.count,0,{{{{0,0,0,0,0,0}}}},at};
     *PUSH(l->cg,l->graph->inputs) = (Interface){name,semantic,t,at};
     Operand v = lower_emit(l,&r);
     memcpy(lanes,v.lane,columns(t)*sizeof(Lane));
@@ -1342,12 +1395,12 @@ static void add_output(Lower *l, const Type *t, Name *name, Name *semantic, cons
 
 static void add_uniform(Lower *l, Variable *v) {
     uint16_t node = (uint16_t)l->graph->nodes.count;
-    Request r = {OP_UNIFORM,(Base)v->type->base,0,0,0,l->graph->uniforms.count,0,{{{{0,0,0,0,0}}}},v->at};
-    if (v->type->lanes > 0x3fff) cg_fail(l->cg,v->at,"the uniform is too large");
+    Request r = {OP_UNIFORM,(Base)v->type->base,0,0,0,l->graph->uniforms.count,0,{{{{0,0,0,0,0,0}}}},v->at};
+    if (v->type->lanes > LANE_LIMIT) cg_fail(l->cg,v->at,"the uniform is too large");
     lower_emit(l,&r);
     *PUSH(l->cg,l->graph->uniforms) = (Uniform){v,v->name,v->type,{0}};
     Lane *lanes = cg_alloc(l->cg,(v->type->lanes ? v->type->lanes : 1)*sizeof *lanes);
-    for (uint32_t i = 0; i < v->type->lanes; ++i) lanes[i] = (Lane){node,(uint16_t)i,0,0,0};
+    for (uint32_t i = 0; i < v->type->lanes; ++i) lanes[i] = (Lane){node,(uint16_t)i,0,0,0,0};
     create(l,v);
     store(l,v,NULL,v->type->lanes,lanes);
 }
@@ -1383,6 +1436,7 @@ static Lane replace(const Graph *g, Lane x) {
         if (x.absolute) { value.absolute = 1; value.negative = 0; }
         value.negative ^= x.negative;
         value.selected = x.selected;
+        value.torn = x.torn;
         x = value;
     }
     return x;

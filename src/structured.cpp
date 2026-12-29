@@ -294,6 +294,9 @@ struct Shader {
         std::vector<GxpSsaRead> lanes;
         setup.inputs = inputs;
         setup.identifiers = identifiers;
+        for (const auto& b : iface.bindings) // for the lookups of the secondary program
+            if (b.kind == GXP_BIND_SAMPLER_WORD || (b.kind == GXP_BIND_PARAMETER && b.parameter.category == GXP_CATEGORY_SAMPLER))
+                setup.iface.bindings.push_back(b);
         for (const auto& n : nodes) {
             if (!n.live || n.kind != GXP_SSA_INPUT || n.bank != GXP_BANK_SECONDARY) continue;
             GxpSsaRead r{};

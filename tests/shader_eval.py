@@ -146,12 +146,15 @@ FUNCTIONS.update({name: lift(f) for name, f in {
     "saturate": lambda x: clamp(x, 0.0, 1.0), "sqrt": lambda x: math.sqrt(x) if x >= 0 else math.nan,
     "rsqrt": lambda x: power(x, -0.5), "inversesqrt": lambda x: power(x, -0.5), "sign": lambda x: (x > 0) - (x < 0),
     "frac": lambda x: x - math.floor(x), "fract": lambda x: x - math.floor(x), "exp": math.exp,
+    "round": lambda x: math.floor(x + 0.5),
     "exp2": lambda x: 2.0 ** x, "log2": lambda x: logarithm(x, math.log2),
     "log": lambda x: logarithm(x, math.log), "sin": math.sin, "cos": math.cos, "tan": math.tan,
     "lerp": lambda a, b, t: a + (b - a) * t, "mix": lambda a, b, t: a + (b - a) * t,
     "step": lambda a, x: float(x >= a), "smoothstep": smoothstep, "mad": lambda a, b, c: a * b + c,
     "fma": lambda a, b, c: a * b + c,
 }.items()})
+# In Cg the first argument decides the type of the result, so a scalar there takes one lane of the others.
+SCALAR_FIRST = ("min", "max", "pow", "step", "lerp", "clamp", "smoothstep")
 OPERATORS = {name: lift(f) for name, f in {
     "+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b, "/": divide,
     "<": lambda a, b: a < b, ">": lambda a, b: a > b, "<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b,
@@ -478,6 +481,8 @@ class Machine:
         if name in self.program.functions:
             return self.call(name, args)
         if name in FUNCTIONS:
+            if not self.glsl and name in SCALAR_FIRST and not isinstance(args[0], list):
+                args = [a[0] if isinstance(a, list) else a for a in args]
             return FUNCTIONS[name](*args)
         if name == "clip":
             if any(x < 0 for x in (args[0] if isinstance(args[0], list) else args)):

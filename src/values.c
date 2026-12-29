@@ -12,8 +12,8 @@ typedef struct {
     uint32_t internal[4][4];
     uint8_t written[2][256]; /* Lanes the program wrote in OUTPUT and PRIMARY. One bit per half. */
     uint8_t filled[4][256];  /* Halves of the words of each bank that a binding or an instruction fills. */
-    uint32_t literals[256]; /* Raw bits of SA literals, readable as F32 or two F16. */
-    uint8_t literal[256];
+    uint32_t literals[4][256]; /* Raw bits of literals in each bank, readable as F32 or two F16. */
+    uint8_t literal[4][256];
     GxpValue *values;
     size_t capacity;
     uint32_t count, binding, pc;
@@ -52,8 +52,7 @@ static void write_lane(Builder *b, GxpOperand dst, unsigned lane, uint32_t id) {
     uint8_t *filled = &b->filled[dst.bank - GXP_BANK_TEMP][dst.value + (lane >> half)];
     if (half && w->id[1] == UINT32_MAX) *filled = 0; /* what is left of a float has no value */
     *filled |= (uint8_t)(half ? 1 << (lane & 1) : 3);
-    if (dst.bank == GXP_BANK_SECONDARY && b->pc != UINT32_MAX)
-        b->literal[dst.value + (lane >> half)] = 0;
+    if (b->pc != UINT32_MAX) b->literal[dst.bank - GXP_BANK_TEMP][dst.value + (lane >> half)] = 0;
     if (!half) {
         w->id[0] = id;
         w->id[1] = UINT32_MAX;
@@ -71,12 +70,12 @@ static uint32_t read_lane(Builder *b, GxpOperand src, unsigned lane) {
      * value already stored there, so outputs may resolve to an input. */
     if (!w) return 0;
     unsigned number = src.value + (lane >> half);
-    if (half && src.bank == GXP_BANK_SECONDARY && b->literal[number]) {
+    if (half && b->literal[src.bank - GXP_BANK_TEMP][number]) {
         /* The compiler packs two half literals into one table entry. */
         GxpOperand bits = {0};
         GxpValue v = {0};
         bits.bank = GXP_BANK_IMMEDIATE;
-        bits.value = b->literals[number];
+        bits.value = b->literals[src.bank - GXP_BANK_TEMP][number];
         bits.format = GXP_FMT_F16;
         v.kind = GXP_VALUE_CONSTANT;
         v.format = GXP_FMT_F16;
@@ -137,8 +136,8 @@ static void binding(const GxpBinding *row, void *context) {
                 v.kind = GXP_VALUE_CONSTANT;
                 memcpy(&v.constant, &row->literal_bits, sizeof row->literal_bits);
                 if (row->bank == GXP_BANK_SECONDARY && row->first < 256) {
-                    b->literals[row->first] = row->literal_bits;
-                    b->literal[row->first] = 1;
+                    b->literals[GXP_BANK_SECONDARY - GXP_BANK_TEMP][row->first] = row->literal_bits;
+                    b->literal[GXP_BANK_SECONDARY - GXP_BANK_TEMP][row->first] = 1;
                 }
             }
             if (output) {
@@ -238,14 +237,12 @@ static int copy_word(Builder *b, const GxpIrOperation *op) {
         return id != 0;
     }
     Word word = *from;
-    int literal = src->bank == GXP_BANK_SECONDARY && b->literal[src->value];
-    uint32_t bits = b->literals[src->value];
+    uint8_t literal = b->literal[src->bank - GXP_BANK_TEMP][src->value];
+    uint32_t bits = b->literals[src->bank - GXP_BANK_TEMP][src->value];
     write_lane(b, *dst, 0, word.id[0]);
     *to = word;
-    if (literal && dst->bank == GXP_BANK_SECONDARY) {
-        b->literal[dst->value] = 1;
-        b->literals[dst->value] = bits;
-    }
+    b->literal[dst->bank - GXP_BANK_TEMP][dst->value] = literal;
+    b->literals[dst->bank - GXP_BANK_TEMP][dst->value] = bits;
     return word.id[0] || (word.id[1] && word.id[1] != UINT32_MAX);
 }
 
@@ -263,8 +260,8 @@ static int copies_blank(Builder *b, const GxpIrOperation *op, unsigned lane) {
 }
 
 /* Half vectors are written in pairs of lanes, and the spare lane of a result
- * can read a lane of an internal register that nothing has written. */
-static int reads_unwritten(const Builder *b, const GxpIrOperation *op, unsigned lane) {
+ * can read a lane that nothing has written. */
+static int reads_unwritten(Builder *b, const GxpIrOperation *op, unsigned lane) {
     if (b->incomplete || op->reduction_width) return 0; /* the lane may have a value nobody could follow */
     for (unsigned j = 0; j < op->source_count; ++j) {
         const GxpOperand *src = &op->sources[j];
@@ -272,6 +269,8 @@ static int reads_unwritten(const Builder *b, const GxpIrOperation *op, unsigned 
         char c = !*swz ? "xyzw"[lane] : swz[1] ? swz[lane] : swz[0];
         unsigned n = c == 'w' ? 3 : (unsigned)(c - 'x');
         if (src->bank == GXP_BANK_INTERNAL && src->value < 4 && n < 4 && !b->internal[src->value][n]) return 1;
+        if (lane & 1 && n < 4 && src->format == GXP_FMT_F16 && op->destination.format == GXP_FMT_F16 && address(b, src->bank, src->value, n, 1) &&
+            !(b->filled[src->bank - GXP_BANK_TEMP][src->value + (n >> 1)] & 1 << (n & 1))) return 1;
     }
     return 0;
 }
