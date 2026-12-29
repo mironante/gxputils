@@ -45,6 +45,7 @@ typedef struct {
     unsigned depth;
     int late;                /* as in Node */
     uint32_t begun;          /* as in Node */
+    uint32_t statement, statements; /* the current one, and how many there were */
     LIST(uint16_t) arms;     /* the part around each value of a selection or body of a statement, one more than its number */
     uint16_t arm;            /* the current one, 0 outside */
 } Lower;

@@ -182,6 +182,7 @@ Operand lower_emit(Lower *l, const Request *r) {
     n->detail = r->detail;
     n->late = (uint8_t)l->late;
     n->begun = (uint16_t)l->begun;
+    n->statement = l->statement;
     n->value = r->value;
     n->stride = r->stride;
     n->block = l->block;
@@ -1262,8 +1263,10 @@ static void conditional(Lower *l, const Stmt *s) {
 }
 
 static void statement(Lower *l, const Stmt *s) {
+    uint32_t outer = l->statement;
     if (l->block == NO_BLOCK) return;
     l->at = s->at;
+    l->statement = ++l->statements;
     switch (s->kind) {
     case STMT_EMPTY: break;
     case STMT_EXPRESSION: expression(l,s->condition); break;
@@ -1294,6 +1297,7 @@ static void statement(Lower *l, const Stmt *s) {
     }
     default: cg_fail(l->cg,s->at,"unsupported statement");
     }
+    l->statement = outer;
 }
 
 /* Program interface ------------------------------------------------------- */

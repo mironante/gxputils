@@ -38,6 +38,7 @@ typedef struct {
     uint8_t late;                   /* 1 belongs to the body of a library function, 2 is the factor of a normalized vector */
     uint16_t block;
     uint16_t begun;                 /* the nodes that existed when the first operand had been read, 0 if nobody asks */
+    uint32_t statement;             /* the number of the statement that computes it */
     uint32_t value;
     uint32_t offset, stride;        /* of OP_INDEXED, in lanes of the uniform */
     Operand *in;

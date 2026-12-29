@@ -315,6 +315,7 @@ static Term *query(Program *p, const Node *n, uint32_t index) {
         return q->term;
     }
     Term *t = add_term(p,TERM_QUERY,p->reads[index] & READ_FLOAT ? BASE_FLOAT : n->base,n->width);
+    t->retyped = n->base == BASE_HALF && p->reads[index] == (READ_FLOAT|READ_HERE);
     t->leaf = (uint16_t)p->queries.count;
     t->place = index;
     *PUSH(p->cg,p->queries) = (Query){(uint16_t)n->value,input,n->detail,n->width,t,0,0,0,0};
@@ -623,6 +624,9 @@ static void find_reads(Program *p) {
         for (unsigned k = 0; k < n->count; ++k) for (unsigned l = 0; l < (n->op == OP_DOT ? n->value : n->op != OP_TEXTURE ? n->width : k ? 1u : n->stride); ++l) {
             unsigned x = n->in[k].lane[l].node;
             if (x >= i) continue;
+            const Node *y = g->nodes.items+x;
+            if (y->op == OP_CONVERT && n->op != OP_CONVERT && g->nodes.items[y->in->lane[n->in[k].lane[l].lane].node].op == OP_TEXTURE)
+                p->reads[y->in->lane[n->in[k].lane[l].lane].node] |= y->statement == n->statement ? READ_HERE : READ_BEFORE;
             unsigned base = n->op == OP_COMPARE ? cg_node(g,n->in[k].lane[l])->base : n->base;
             unsigned as = base == BASE_FLOAT || n->op == OP_TEXTURE ? READ_FLOAT : base == BASE_HALF ? READ_HALF : 0;
             p->reads[x] |= (uint8_t)(n->op != OP_CONVERT ? READ_PLAIN | as : p->reads[i] & as ? as : as && p->reads[i] & READ_FLOAT ? READ_FLOAT : READ_PLAIN);

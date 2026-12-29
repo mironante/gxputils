@@ -76,7 +76,20 @@ static Value normalize(const Site *s, Value x) {
     s->l->late = late;
     return mul(s,x,factor);
 }
-static Value power(const Site *s, Value x, Value y) { return one(s,OP_EXP2,mul(s,one(s,OP_LOG2,absolute(s,x)),y)); }
+static Value power(const Site *s, Value x, Value y) {
+    unsigned n = y.type->lanes;
+    uint32_t bits = 0, first = 0;
+    int equal = 1;
+    for (unsigned l = 0; l < n && equal; ++l) {
+        equal = lower_is_constant(s->l,y.lanes[l],&bits) && (!l || bits == first);
+        first = bits;
+    }
+    if (equal && (first == 0x40000000u || first == 0x40400000u)) { /* a square, or a cube with the sign that the logarithm loses */
+        Value square = mul(s,x,x);
+        return first == 0x40000000u ? square : mul(s,square,absolute(s,x));
+    }
+    return one(s,OP_EXP2,mul(s,one(s,OP_LOG2,absolute(s,x)),y));
+}
 
 /* mul: vectors are rows on the left and columns on the right. */
 static Value product(const Site *s, Value a, Value b) {

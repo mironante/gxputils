@@ -68,6 +68,13 @@ static float as_float(uint32_t bits) { float f; memcpy(&f,&bits,sizeof f); retur
 static uint32_t as_bits(float f) { uint32_t bits; memcpy(&bits,&f,sizeof bits); return bits; }
 
 static int is_number(const Item *x) { return x->op == ITEM_NUMBER; }
+static int is_value(const Item *x, float v);
+/* A maximum with zero, a square and the product of a vector with itself have no sign that has to be removed. */
+static int never_negative(const Item *x) {
+    while (x->op == ITEM_SWIZZLE || x->op == ITEM_SPLAT) x = x->in[0];
+    if (x->op == TERM_MAX) return is_value(x->in[0],0) || is_value(x->in[1],0);
+    return x->count == 2 && (x->op == TERM_MUL || x->op == TERM_DOT) && x->in[0] == x->in[1];
+}
 static int is_value(const Item *x, float v) {
     if (!is_number(x)) return 0;
     for (unsigned i = 0; i < x->width; ++i) if (as_float(x->bits[i]) != v) return 0;
@@ -264,7 +271,7 @@ static Item *load_use(Rewrite *r, const Use *u, unsigned width, int flip, unsign
     }
     if (late) x = converted(r,x,base);
     if (x->width == 1 && width > 1) x = shared(r,new_item(r,ITEM_SPLAT,width,&x,1),0);
-    if (u->absolute) x = shared(r,new_item(r,ITEM_ABSOLUTE,width,&x,1),0);
+    if (u->absolute && !never_negative(x)) x = shared(r,new_item(r,ITEM_ABSOLUTE,width,&x,1),0);
     if (u->negative ^ flip) x = simplified(r,new_item(r,ITEM_NEGATE,width,&x,1));
     return x;
 }
@@ -531,6 +538,7 @@ static void sort_items(const Rewrite *r, Items *list) {
     for (uint32_t i = 1; i < list->count; ++i) {
         Item *x = list->items[i];
         uint64_t key = rank(r,x);
+        for (unsigned j = 0; j < list->count && x->op == ITEM_ABSOLUTE; ++j) if (list->items[j] == x->in[0]) key = rank(r,x->in[0])+1; /* behind the same value with its sign */
         uint32_t k = i;
         for (; k > 0 && rank(r,list->items[k-1]) > key; --k) list->items[k] = list->items[k-1];
         list->items[k] = x;
@@ -1815,9 +1823,11 @@ static void find_dot(Fusion *f, Term *m, int top) {
     }
 }
 
-/* Texels are numbered first, in the order of the source. */
-static void find_texels(Rewrite *r, Item *x, Items *list) {
+/* Texels are numbered first, in the order of the source. Halves that operations on floats read are converted there,
+ * except in the coordinate of a lookup, for which the base is that of a sampler. */
+static void find_texels(Rewrite *r, Item *x, Items *list, unsigned base) {
     if (is_query(x) && x->op == ITEM_LEAF) {
+        if (x->leaf->retyped && base == BASE_FLOAT && r->cg->fragment) return;
         uint32_t k = 0;
         while (k < list->count && list->items[k] != x) ++k;
         if (k < list->count) return;
@@ -1828,7 +1838,9 @@ static void find_texels(Rewrite *r, Item *x, Items *list) {
     }
     if (x->numbered) return;
     x->numbered = 1;
-    for (unsigned k = 0; k < x->count; ++k) find_texels(r,x->in[k],list);
+    if (x->op == TERM_SAMPLE) base = BASE_SAMPLER2D;
+    else if (x->op < TERM_KINDS && base != BASE_SAMPLER2D) base = x->op == TERM_JOIN ? BASE_HALF : x->base;
+    for (unsigned k = 0; k < x->count; ++k) find_texels(r,x->in[k],list,base);
     x->numbered = 0;
 }
 
@@ -1849,7 +1861,7 @@ void cg_rewrite(Program *p) {
     start_pass(r);
     for (uint32_t i = 0; i < r->roots.count; ++i) r->roots.items[i]->in[0] = commute(r,r->roots.items[i]->in[0]);
     Items texels = {0};
-    for (uint32_t i = 0; i < r->roots.count; ++i) find_texels(r,r->roots.items[i]->in[0],&texels);
+    for (uint32_t i = 0; i < r->roots.count; ++i) find_texels(r,r->roots.items[i]->in[0],&texels,BASE_HALF);
     for (uint32_t i = 0; i < texels.count; ++i) {
         const Term *t = texels.items[i]->leaf; /* its coordinate comes before it */
         for (uint32_t k = 0; k < p->terms.count; ++k) {

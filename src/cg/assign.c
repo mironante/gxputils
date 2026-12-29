@@ -939,7 +939,7 @@ static void place_webs(Registers *r) {
     if (color) { /* the result takes the first registers that are free, behind the inputs if need be */
         Span s = lane_span(a,color);
         unsigned at = 0;
-        if (color->term && color->term->sparse) { /* its lanes do not lie between those of the texel */
+        if (color->term && color->term->sparse == 1) { /* its lanes do not lie between those of the texel */
             uint32_t first = NEVER;
             for (unsigned l = 0; l < 4; ++l) if (s.born[l] < first) first = s.born[l];
             for (unsigned l = 0; l < 4; ++l) s.born[l] = first;
@@ -1047,7 +1047,7 @@ static void drop_copies(Steps *s) {
         Step *y = s->items+n-1; /* the two halves of a register are copied as an integer */
         if (y->op != MOP_MOVE || y->dual || !is_soft(y->web) || !is_soft(y->in[0].web) || y->in[0].negative || y->in[0].absolute) continue;
         for (unsigned l = 0; l < 4; l += 2)
-            if (y->mask == 3u<<l && !(y->term && y->term->sparse) && !y->in[0].web->literal && (!l || y->in[0].web->bank != BANK_SA) && !(y->in[0].lane[l] & 1) && y->in[0].lane[l] < LANE_W && y->in[0].lane[l+1] == y->in[0].lane[l]+1) y->op = MOP_OR;
+            if (y->mask == 3u<<l && !(y->term && (y->term->typed || (y->term->sparse && y->term->moves != 2))) && !y->in[0].web->literal && (!l || y->in[0].web->bank != BANK_SA) && !(y->in[0].lane[l] & 1) && y->in[0].lane[l] < LANE_W && y->in[0].lane[l+1] == y->in[0].lane[l]+1) y->op = MOP_OR;
     }
     s->count = n;
 }

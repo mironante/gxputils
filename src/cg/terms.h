@@ -53,6 +53,7 @@ struct Term {
     uint8_t lookup;     /* of a texel, whose leaf is the uniform with the sampler */
     uint8_t relation, compared, when, kills; /* of a test, see Test. compared is a TestKind */
     uint8_t tested;     /* a test needs it, so it is there before the discard */
+    uint8_t retyped;    /* a texel of halves that becomes a float where an operation reads it */
     uint8_t branch;     /* computed for one value of a selection */
     uint8_t alone_at;   /* one more than the lane of a color that this selection provides on its own */
     uint8_t guards;     /* of a test: for operations and not for a discard */
@@ -146,7 +147,8 @@ struct Term {
     uint8_t placed;     /* one lane of a color or of a value that a statement changes */
     uint8_t difference;     /* of two values that are compared, which stay sums of their own */
     uint8_t resolved;       /* a selection whose operands are in their final form */
-    uint8_t sparse;         /* only the lanes in `live` are written */
+    uint8_t typed;          /* a copy of two halves that is not made as one word */
+    uint8_t sparse;         /* only the lanes in `live` are written. 1 for a color whose lanes do not lie between those of a variable */
     uint8_t again;          /* lanes of a predicated operation that repeat others, and the lanes that they repeat */
     uint8_t repeats[4];
     struct Term *after;     /* what is computed before it although it does not read that */
@@ -288,7 +290,7 @@ typedef struct { uint32_t word[4]; } Descriptor;
 typedef struct { const Term *leaf; unsigned lane; } Early;
 typedef struct { uint32_t place, opens; int wide; } Cut;    /* a selection, what decides it, and whether it is one of vectors */
 
-enum { READ_PLAIN = 1, READ_FLOAT = 2, READ_HALF = 4 };
+enum { READ_PLAIN = 1, READ_FLOAT = 2, READ_HALF = 4, READ_HERE = 8, READ_BEFORE = 16 }; /* the last two: a texel becomes a float in the statement that reads it, or in an earlier one */
 
 /* A row of the parameter table. */
 typedef struct {
@@ -395,6 +397,7 @@ int cg_swizzle(const char *table, const uint8_t *lane, unsigned count);
 /* The selector of a constant that every operand can name, or -1. */
 int cg_constant_lane(uint32_t bits);
 extern const char cg_second_swizzles[]; /* of the second source of a product or sum */
+int cg_find_order(uint8_t *lane, unsigned open);
 /* The machine instruction of a step, alone or as a part of a pair. */
 Instruction cg_form(const Step *s, int paired);
 /* Whether an output with this semantic is the size of a point. */
