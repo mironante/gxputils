@@ -1,0 +1,28 @@
+# Build the C tests with GCC or Clang sanitizers and run them.
+cmake_minimum_required(VERSION 3.24)
+get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+if(NOT DEFINED out)
+    set(out "${root}/build/sanitize")
+endif()
+set(flags -std=c99 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined
+    -fno-sanitize-recover=all "-I${root}/include")
+# One folder of objects for each source folder, because some file names repeat.
+set(objects)
+foreach(folder IN ITEMS src src/cg)
+    file(GLOB sources "${root}/${folder}/*.c")
+    file(REMOVE_RECURSE "${out}/${folder}")
+    file(MAKE_DIRECTORY "${out}/${folder}")
+    set(commands)
+    foreach(source IN LISTS sources)
+        list(APPEND commands COMMAND cc ${flags} -c "${source}")
+    endforeach()
+    execute_process(${commands} WORKING_DIRECTORY "${out}/${folder}" COMMAND_ERROR_IS_FATAL ANY)
+    file(GLOB built "${out}/${folder}/*.o")
+    list(APPEND objects ${built})
+endforeach()
+foreach(test IN ITEMS api compile usse regions ssa flow)
+    execute_process(COMMAND cc ${flags} "${root}/tests/${test}.c" ${objects} -lm -o "${out}/${test}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${out}/${test}" WORKING_DIRECTORY "${out}" COMMAND_ERROR_IS_FATAL ANY)
+    message(STATUS "${test} passed")
+endforeach()
