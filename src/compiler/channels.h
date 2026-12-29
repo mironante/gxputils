@@ -204,8 +204,8 @@ static int sample_vectors(Image *im, const ScalarOp *ops, Channels v) {
     if (!add && !mul && split_channels(ops,v,'+',&a,&b)) {
         if (a.lane[0].bank == SA) { Channels t = a; a = b; b = t; }
         if (!uniform_vector(im,b)) return 0;
-        if (color_splat(ops,a.lane,'*',&scale) && scale.bank == PA && scale.word >= 4 &&
-            vector_at(a,PA,0)) {
+        if (color_splat(ops,a.lane,'*',&scale)) {
+            if (scale.bank != PA || scale.word < 4 || !vector_at(a,PA,0)) return 0;
             unsigned y = scale.word == 5;
             *q++ = color_input(0,1u<<y,1) | (y ? 0 : 128);
             *q++ = load_vector(1,1,b.lane[0].word);

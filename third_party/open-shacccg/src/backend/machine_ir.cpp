@@ -1035,6 +1035,7 @@ bool compile_machine_program(const MachineProgram &program, MachineCompileResult
             }
             usse::VcompF32Semantic complex{};
             complex.op=static_cast<usse::ComplexOp>(instruction.subop());
+            complex.exp2_base_dest_type=true;
             complex.dst=dst;
             complex.src=src;
             complex.src_component=component;

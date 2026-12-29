@@ -61,6 +61,44 @@ static int verify(int reverse) {
     return 0;
 }
 
+static unsigned targets(unsigned i) {
+    unsigned set = blocks[i].fallthrough ? 1u << (i+1) : 0;
+    return blocks[i].target != NONE ? set | 1u << blocks[i].target : set;
+}
+
+static int above(unsigned h, unsigned i) {
+    while (i != h && r[i].idom != NONE) i = r[i].idom;
+    return i == h;
+}
+
+/* A natural loop holds the header and all blocks that reach a latch without
+ * passing it. The parent is the smallest other loop with this header. */
+static int verify_loops(void) {
+    unsigned member[12] = {0};
+    for (unsigned h = 0; h < count; ++h) {
+        unsigned latches = 0;
+        for (unsigned i = 0; i < count; ++i)
+            if (blocks[i].reachable && targets(i) >> h & 1 && above(h,i)) latches |= 1u << i;
+        unsigned set = latches | 1u << h, old = 0;
+        while (latches && old != set) {
+            old = set;
+            for (unsigned i = 0; i < count; ++i)
+                if (blocks[i].reachable && targets(i) & set & ~(1u << h)) set |= 1u << i;
+        }
+        unsigned n = 0, k = 0;
+        for (unsigned i = 0; i < count; ++i) { n += set >> i & 1; k += latches >> i & 1; }
+        CHECK(r[h].latch_count == k && r[h].loop_size == (k ? n : 0));
+        if (k) member[h] = set;
+    }
+    for (unsigned h = 0; h < count; ++h) {
+        unsigned parent = NONE;
+        for (unsigned g = 0; member[h] && g < count; ++g)
+            if (g != h && member[g] >> h & 1 && (parent == NONE || r[g].loop_size < r[parent].loop_size)) parent = g;
+        CHECK(r[h].loop_parent == parent);
+    }
+    return 0;
+}
+
 int main(void) {
     CHECK(gxp_regions(NULL,0,NULL,NULL,0) == GXP_SUCCESS);
     const uint64_t diamond[] = {P0|BA|2, BA|3, BA|3, END};
@@ -81,11 +119,15 @@ int main(void) {
     const uint64_t cross[] = {P0|BA|2, BA|2, P0|BA|1, END};
     CHECK(!analyze(cross,4));
     CHECK(r[2].irreducible && !r[2].latch_count);
+    /* The second loop starts at the exit of the first. They are not nested. */
+    const uint64_t sequence[] = {P0|BA, P0|BA|1, END};
+    CHECK(!analyze(sequence,3));
+    CHECK(r[0].loop_parent == NONE && r[1].loop_parent == NONE && r[1].loop == 1 && r[1].idom == 0);
     const uint64_t infinite[] = {BA, END};
     CHECK(!analyze(infinite,2));
     CHECK(!r[0].can_exit && r[0].loop_size == 1 && !r[1].can_exit && r[1].idom == NONE);
     unsigned seed = 9;
-    for (unsigned run = 0; run < 2000; ++run) {
+    for (unsigned run = 0; run < 20000; ++run) {
         uint64_t words[12];
         for (unsigned i = 0; i < 12; ++i) {
             seed = 1664525u * seed + 1013904223u;
@@ -93,7 +135,7 @@ int main(void) {
                 BA | ((seed >> 8) % 12) | (seed & 0x40000000u ? P0 : 0);
         }
         CHECK(!analyze(words,12));
-        CHECK(!verify(0) && !verify(1));
+        CHECK(!verify(0) && !verify(1) && !verify_loops());
     }
     return 0;
 }

@@ -27,6 +27,8 @@ typedef struct {
     /* Upper bound on the most recent local write by register number.
      * Collisions across banks only cost an extra comparison. */
     uint32_t latest[256], floor;
+    /* Registers with a write in reachable code. Nothing else can have an edge. */
+    uint32_t written[(GXP_BANK_PREDICATE + 1) * 8];
 } Search;
 
 static void enqueue(Search *s, uint32_t index, unsigned lanes) {
@@ -84,7 +86,7 @@ static unsigned scan(Search *s, GxpDependency *edge, uint16_t reg, unsigned lane
 
 static void read_register(Search *s, GxpDependency edge, unsigned lanes) {
     uint16_t reg = key(edge.bank, edge.number);
-    if (!reg || !lanes) return;
+    if (!reg || !lanes || !(s->written[reg / 32] >> reg % 32 & 1)) return;
     uint32_t block = edge.reader_block;
     edge.writer_block = block;
     if (edge.reader_iteration)
@@ -125,8 +127,22 @@ static unsigned write_mask(const GxpOperation *op) {
     }
 }
 
-static unsigned read_mask(const GxpOperation *op, unsigned source) {
-    unsigned active = write_mask(op);
+/* The typed form knows which words and halves an operation writes. Opaque
+ * operations keep the decoded mask, or every lane when it has none. */
+static unsigned active_lanes(const GxpInstruction *inst, unsigned k, const GxpOperation *op) {
+    GxpInstruction single = *inst;
+    single.operations[0].repeat_count = 0;
+    if (inst->operations[0].repeat_count) single.operations[0] = *op, single.operations[0].repeat_count = 0;
+    GxpRepeatState none = {0};
+    GxpIrPacket packet;
+    if (gxp_lift(&single, &none, 0, &packet) != GXP_SUCCESS) return 15;
+    const GxpIrOperation *ir = &packet.operations[k];
+    if (ir->kind == GXP_IR_TEST) return 1;
+    if (ir->kind < GXP_IR_BRANCH && ir->kind != GXP_IR_OPAQUE && ir->write_mask) return ir->write_mask;
+    return write_mask(op);
+}
+
+static unsigned read_mask(const GxpOperation *op, unsigned source, unsigned active) {
     if (!active) return 0;
     const char *swizzle = op->sources[source].swizzle;
     if (!*swizzle) return 15;
@@ -211,7 +227,8 @@ static GxpResult prepare(GxpBytes code, GxpStream stream,
     if ((stream != GXP_PRIMARY && stream != GXP_SECONDARY) ||
         (words && (!blocks || !scratch || !code.data))) return GXP_INVALID_ARGUMENT;
     if (code.size % 8 || words >= UINT32_MAX - 1 || words > SIZE_MAX / sizeof *scratch ||
-        capacity < words || count > words || (words && !count)) return GXP_INVALID_SIZE;
+        count > words || (words && !count)) return GXP_INVALID_SIZE;
+    if (capacity < words) return GXP_INSUFFICIENT_STORAGE;
 
     Search s = {0};
     s.blocks = blocks;
@@ -237,7 +254,7 @@ static GxpResult prepare(GxpBytes code, GxpStream stream,
         }
         for (uint32_t pc = b->first; pc <= b->last; ++pc) {
             GxpInstruction inst;
-            GxpResult result = gxp_disasm(code, stream, pc, &inst);
+            GxpResult result = gxp_decode(code, stream, pc, &inst);
             if (result != GXP_SUCCESS) return result;
             GxpDependencyScratch *ins = &scratch[pc];
             ins->barrier = inst.status != GXP_USSE_DECODED;
@@ -254,7 +271,7 @@ static GxpResult prepare(GxpBytes code, GxpStream stream,
             if (ins->repeated) continue;
             for (unsigned k = 0; k < inst.operation_count; ++k) {
                 const GxpOperation *op = &inst.operations[k];
-                record_write(ins, &op->destination, write_mask(op));
+                record_write(ins, &op->destination, active_lanes(&inst, k, op));
                 if (op->predicate_destination.bank == GXP_BANK_PREDICATE)
                     record_write(ins, &op->predicate_destination, 1);
             }
@@ -275,7 +292,7 @@ GxpResult gxp_visit_ir(GxpBytes code, GxpStream stream, const GxpBasicBlock *blo
         GxpRepeatState state = entry_state(code, scratch[i].control);
         for (uint32_t pc = blocks[i].first; pc <= blocks[i].last; ++pc) {
             GxpInstruction inst;
-            result = gxp_disasm(code, stream, pc, &inst);
+            result = gxp_decode(code, stream, pc, &inst);
             if (result != GXP_SUCCESS) return result;
             unsigned repeats = inst.status == GXP_USSE_DECODED ? inst.operations[0].repeat_count : 0;
             for (unsigned j = 0; j <= repeats; ++j) {
@@ -310,23 +327,38 @@ GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
         GxpRepeatState state = entry_state(code, scratch[i].control);
         for (uint32_t pc = b->first; pc <= b->last; ++pc) {
             GxpDependencyScratch *ins = &scratch[pc];
-            if (!ins->changes_control && !ins->repeated) continue;
+            if (!ins->changes_control && !ins->repeated && !state.control) continue;
             GxpInstruction inst;
-            GxpResult result = gxp_disasm(code, stream, pc, &inst);
+            GxpResult result = gxp_decode(code, stream, pc, &inst);
             if (result != GXP_SUCCESS) return result;
             update_control(&state, &inst);
-            if (ins->barrier || !inst.operations[0].repeat_count) continue;
+            if (ins->barrier) continue;
             GxpOperation op;
+            if (!inst.operations[0].repeat_count) {
+                /* The first selector of a swizzle also moves single instructions. */
+                if (gxp_repeat_operation(&state, &inst, 0, &op)) {
+                    ins->write_count = 0;
+                    record_write(ins, &op.destination, write_mask(&op));
+                    if (op.predicate_destination.bank == GXP_BANK_PREDICATE)
+                        record_write(ins, &op.predicate_destination, 1);
+                }
+                continue;
+            }
             while (gxp_repeat_operation(&state, &inst, ins->write_count, &op)) {
                 if (op.destination.bank == GXP_BANK_NONE) {
                     ins->barrier = 1;
                     break;
                 }
-                record_write(ins, &op.destination, write_mask(&op));
+                record_write(ins, &op.destination, active_lanes(&inst, 0, &op));
             }
             ins->repeated = ins->write_count != 0;
             if (!ins->repeated) ins->barrier = 1;
         }
+        for (uint32_t pc = b->first; pc <= b->last; ++pc)
+            for (unsigned j = 0; j < scratch[pc].write_count; ++j) {
+                uint16_t reg = scratch[pc].writes[j];
+                s.written[reg / 32] |= UINT32_C(1) << reg % 32;
+            }
     }
 
     for (uint32_t i = 0; i < count; ++i) {
@@ -337,7 +369,7 @@ GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
         for (uint32_t pc = b->first; pc <= b->last; ++pc) {
             const GxpDependencyScratch *ins = &scratch[pc];
             GxpInstruction inst;
-            GxpResult result = gxp_disasm(code, stream, pc, &inst);
+            GxpResult result = gxp_decode(code, stream, pc, &inst);
             if (result != GXP_SUCCESS) return result;
             update_control(&state, &inst);
             if (ins->barrier) {
@@ -362,12 +394,14 @@ GxpResult gxp_dependencies(GxpBytes code, GxpStream stream,
                 if (ins->repeated) {
                     if (!gxp_repeat_operation(&state, &inst, j, &expanded)) return GXP_INVALID_ARGUMENT;
                     op = &expanded;
+                } else if (gxp_repeat_operation(&state, &inst, 0, &expanded)) {
+                    op = &expanded;
                 }
                 for (edge.source = 0; edge.source < op->source_count; ++edge.source) {
                     const GxpOperand *src = &op->sources[edge.source];
                     edge.bank = src->bank;
                     edge.number = src->value;
-                    read_register(&s, edge, read_mask(op, edge.source));
+                    read_register(&s, edge, read_mask(op, edge.source, active_lanes(&inst, edge.operation, op)));
                 }
             }
             /* Both sides of VDUAL observe the state before this word. */

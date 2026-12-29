@@ -61,6 +61,17 @@ static int check_values(void) {
     CHECK(v[2].kind == GXP_VALUE_GAP && v[2].instruction == 1 && v[2].opcode == GXP_OP_BA);
     CHECK(!v[3].arguments[0] && !v[4].arguments[0]);
 
+    /* A pair copy whose second register holds nothing leaves that lane unwritten. */
+    put_instruction(b + 0xa8, mov | (UINT64_C(3) << 30) | (UINT64_C(5) << 35) | (3u << 24)); /* sa0.yz */
+    CHECK(gxp_parse(&p, b, sizeof b) == GXP_SUCCESS);
+    CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == 6);
+    CHECK(v[2].kind == GXP_VALUE_OUTPUT && v[2].arguments[0] == 2 && !v[3].arguments[0]);
+    /* A copy that has no value at all stays a gap. */
+    put_instruction(b + 0xa8, mov | (UINT64_C(3) << 30) | (UINT64_C(4) << 35) | (3u << 24) | (1u << 6)); /* sa2.xy */
+    CHECK(gxp_parse(&p, b, sizeof b) == GXP_SUCCESS);
+    CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == 7);
+    CHECK(v[2].kind == GXP_VALUE_GAP && v[2].instruction == 1);
+
     /* COLOR0 reserves o4..o7. A shorter write must not shrink POSITION. */
     b[0xc1] = 8;
     uint64_t color = mov | (UINT64_C(3) << 30) | (2u << 18); /* sa0.xxxx */

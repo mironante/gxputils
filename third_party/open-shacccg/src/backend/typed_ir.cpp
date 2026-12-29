@@ -795,7 +795,7 @@ static bool lower_typed_program_impl(const TypedProgram &typed, MachineProgram &
             }
             const auto state=values[instruction.dst.id()];
             const auto src=lower_value(typed,instruction.src0,values,literals,machine);
-            uint8_t swizzle=0;
+            uint8_t swizzle=instruction.dst.type()==TypedType::F32 ? 0 : 4;
             if (src.kind()==MachineOperandKind::PhysicalValue && src.physical_component()!=0xff)
                 swizzle=src.physical_component();
             const uint8_t mask=instruction.dst.type()==TypedType::F32 ? 1 : 0xF;
@@ -858,11 +858,10 @@ static bool lower_typed_program_impl(const TypedProgram &typed, MachineProgram &
                         return false;
                     }
                 } else if (value.kind()==MachineOperandKind::None ||
-                           !machine.emit_config<MachineOpcode::Pack>(
+                           !machine.emit_config<MachineOpcode::PackValue>(
                                machine_pack_subop(usse::PackFormat::F32,usse::PackFormat::F16),
                                machine_pack_config(0xF,true,false),
-                               machine.physical(machine_fragment_output(0),MachineType::F16),value,
-                               machine.physical(machine_immediate(0),MachineType::F32))) {
+                               machine.physical(machine_fragment_output(0),MachineType::F16),value)) {
                     error = "failed to lower branch-local fragment output pack";
                     return false;
                 }
@@ -2781,6 +2780,21 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
     for (const auto &instruction : instructions)
         if (instruction.opcode() == TypedOpcode::StoreOutput) output_stores.push_back(&instruction);
 
+    // Several profiles write constant interface records: COLOR0, or TEXCOORD0..2 in order.
+    auto is_color0=[](const TypedResource &input) {
+        return input.semantic_index==0 && input.index==0 &&
+            (input.semantic==TypedSemantic::Color || input.semantic==TypedSemantic::None);
+    };
+    auto is_texcoord=[](const TypedResource &input,size_t number) {
+        return input.semantic==TypedSemantic::TexCoord && input.semantic_index==number;
+    };
+    auto texcoords_in_order=[&](size_t count) {
+        if (inputs.size()<count) return false;
+        for (size_t i=0;i<count;++i)
+            if (inputs[i]->index!=i || !is_texcoord(*inputs[i],i)) return false;
+        return true;
+    };
+
     auto texture_tint_alpha_discard_shape=[&]() -> bool {
         if (instructions.size()!=11 || inputs.size()!=1 || inputs[0]->index!=0 ||
             inputs[0]->type!=TypedType::F32x2 || inputs[0]->semantic!=TypedSemantic::TexCoord ||
@@ -2870,8 +2884,16 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
         }
         if (!texture_control && !generic_float_control) {
             for (size_t i=0;i<inputs.size();++i) {
-                if (inputs[i]->type!=TypedType::F32x4 || inputs[i]->index!=i) {
+                if (inputs[i]->type!=TypedType::F32x4 || inputs[i]->index!=i || !is_texcoord(*inputs[i],i)) {
                     out.error = "typed fragment control inputs must be contiguous float4 locations";
+                    return false;
+                }
+            }
+        }
+        if (generic_float_control) {
+            for (size_t i=0;i<inputs.size();++i) {
+                if (inputs[i]->index!=i) {
+                    out.error="typed fragment control inputs must occupy contiguous locations";
                     return false;
                 }
             }
@@ -2941,7 +2963,8 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
         }
         if (!lower_typed_program_impl(program,primary,machine_error,false,nullptr,nullptr,nullptr,
                                       true,output_resource,
-                                      (texture_control||generic_float_control)?&literal_bindings:nullptr)) {
+                                      (texture_control||generic_float_control)?&literal_bindings:nullptr,
+                                      nullptr,false,nullptr,nullptr,generic_float_control)) {
             out.error=machine_error;
             return false;
         }
@@ -3161,6 +3184,10 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
                                                     fragment_uniforms,fragment_samplers,0,0,out);
         }
         if (resource->kind == TypedResourceKind::Input && resource->type == TypedType::F32x4) {
+            if (!is_color0(*resource)) {
+                out.error="typed passthrough profile only names COLOR0";
+                return false;
+            }
             return compile_fragment_machine_profile(FragmentMachineProfile::VaryingColor,
                                                     fragment_uniforms,fragment_samplers,0,0,out);
         }
@@ -3286,7 +3313,8 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
         if (!numerator || !denominator || numerator->kind!=TypedResourceKind::Input ||
             denominator->kind!=TypedResourceKind::Input || numerator->type!=div_type ||
             denominator->type!=div_type || numerator->index>2 || denominator->index>2 ||
-            numerator->index==denominator->index) {
+            numerator->index==denominator->index ||
+            !texcoords_in_order(static_cast<size_t>(std::max(numerator->index,denominator->index))+1u)) {
             out.error="typed F32 division currently requires two distinct direct matching inputs";
             return false;
         }
@@ -3330,6 +3358,7 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
             const auto *rhs=resource_for_value(dot->src1);
             if (!lhs || !rhs || lhs->kind!=TypedResourceKind::Input || rhs->kind!=TypedResourceKind::Input ||
                 lhs->type!=root.type() || rhs->type!=root.type() || lhs->index!=0 || rhs->index!=1 ||
+                !texcoords_in_order(2) ||
                 store->aux>=resources.size() || resources[store->aux].kind!=TypedResourceKind::Output ||
                 resources[store->aux].index!=0 || resources[store->aux].type!=root.type()) {
                 out.error="typed narrow dot-splat requires direct Location0/1 inputs and matching output";
@@ -3351,7 +3380,7 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
     if (root_def->opcode()==TypedOpcode::FloatSwizzle &&
         root_def->subop()==static_cast<uint8_t>(TypedFloatSwizzleOp::Wzyx) &&
         inputs.size()==1 && inputs[0]->index==0 && inputs[0]->type==TypedType::F32x4 &&
-        uniforms.empty() && samplers.empty()) {
+        texcoords_in_order(1) && uniforms.empty() && samplers.empty()) {
         return compile_fragment_machine_profile(FragmentMachineProfile::SwizzleWzyx,{}, {},0,0,out);
     }
     if (root_def->opcode()==TypedOpcode::FloatConstant && uniforms.empty() && samplers.empty() && inputs.empty()) {
@@ -3714,6 +3743,14 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
         if (!def) return;
         collect_inputs(def->src0);
         collect_inputs(def->src1);
+        if (def->opcode()==TypedOpcode::FloatCompose)
+            for (auto part:program.float4_composites()[def->aux]) collect_inputs(part);
+        else if (def->opcode()==TypedOpcode::FloatCompose3)
+            for (auto part:program.float3_composites()[def->aux]) collect_inputs(part);
+        else if (def->opcode()==TypedOpcode::FloatSelect) {
+            collect_inputs(program.float_selects()[def->aux].true_value);
+            collect_inputs(program.float_selects()[def->aux].false_value);
+        }
     };
     collect_inputs(root);
     std::sort(used_input_locations.begin(),used_input_locations.end());
@@ -3736,6 +3773,10 @@ bool compile_typed_shader(const TypedShader &shader, IrCompileResult &out) {
         });
         if (found==inputs.end() || (*found)->type!=arithmetic_type) {
             out.error="typed generic arithmetic reachable input type does not match output vector width";
+            return false;
+        }
+        if (i==0 && !uniforms.empty() ? !is_color0(**found) : !is_texcoord(**found,i)) {
+            out.error="typed generic arithmetic profile cannot name this input semantic";
             return false;
         }
     }

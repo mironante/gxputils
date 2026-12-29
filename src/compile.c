@@ -192,7 +192,9 @@ typedef struct {
     unsigned literal_count, dependent, extended, uniform_base;
     unsigned count, num, fp, uniforms, temps, pa, v15, flags;
     unsigned position, uv, query, iterator, packed, uniform_output;
-    unsigned input_mask, live_inputs; /* Read PA words, known for scheduled vertex code. */
+    uint64_t input_mask;              /* Read PA words, known for scheduled vertex code. */
+    unsigned live_inputs;
+    unsigned scalar_outputs;          /* TEXCOORD outputs that use one lane of their pair. */
     Varying inputs[MAX_VARYINGS];     /* Vertex attributes or fragment varyings. */
     unsigned input_count, output_words, color_outputs, texcoord_outputs;
     unsigned sample_word;             /* First PA word of a sample after another varying. */
@@ -992,9 +994,9 @@ static int write_result(Compiler *c, unsigned slot) {
     unsigned width = out ? out->width : 4, first = out ? out->word : 0;
     unsigned saved = c->next;
     NEED(expression(c,&result) && TAKE(c->l,";"));
+    if (result.width == 1) to_float(c,&result);
     if (!c->l->glsl && result.width == 1) {
         /* Cg replicates a scalar assigned to a vector. */
-        to_float(c,&result);
         for (; result.width < width; ++result.width) result.lane[result.width] = result.lane[0];
     }
     NEED(result.width == width);
@@ -1212,12 +1214,18 @@ static int place_inputs(Compiler *c) {
         im->pa = im->sample_word+4;
         return 1;
     }
-    unsigned word = 0;
+    /* Scalars follow the other varyings and take one word each. */
+    unsigned word = 0, n = 0;
+    Varying sorted[MAX_VARYINGS];
+    for (unsigned scalar = 0; scalar < 2; ++scalar)
+        for (unsigned i = 0; i < im->input_count; ++i)
+            if ((im->inputs[i].width == 1) == scalar) sorted[n++] = im->inputs[i];
+    memcpy(im->inputs,sorted,n*sizeof *sorted);
     for (unsigned i = 0; i < im->input_count; ++i) {
         Varying *in = im->inputs+i;
         in->word = word;
         lookup(c,in->name)->value = vector(PA,word,in->width);
-        word += in->width > 2 ? 4 : 2;
+        word += in->width > 2 ? 4 : in->width;
     }
     im->pa = word;
     return 1;
@@ -1233,9 +1241,11 @@ static int place_outputs(Compiler *c) {
             if (slot != (out->semantic == SEMANTIC_COLOR ? 0u : 2u)+out->index) continue;
             for (unsigned j = 0; j < i; ++j) NEED(!same_varying(out,c->outputs+j));
             out->word = word;
-            word += slot < 2 ? 4 : out->width;
+            unsigned width = slot < 2 ? 4 : out->width < 2 ? 2 : out->width;
+            word += width;
+            if (out->width < 2 && slot >= 2) im->scalar_outputs |= 1u<<(slot-2);
             if (slot < 2) im->color_outputs |= 1u<<slot;
-            else im->texcoord_outputs |= ((1u<<(out->width-1))-1) << 3*(slot-2);
+            else im->texcoord_outputs |= ((1u<<(width-1))-1) << 3*(slot-2);
         }
     }
     im->output_words = word;
@@ -1825,11 +1835,13 @@ static GxpResult emit(const Image *im, uint8_t *p, size_t capacity, size_t *size
             put(p,vary+28,im->pa == 4 ? 0 : 0x10);
         }
     } else {
-        unsigned mask = uv ? 0x3f : im->input_count ? 0 : (1u << im->position)-1;
+        uint64_t mask = uv ? 0x3f : im->input_count ? 0 : (1u << im->position)-1;
         for (unsigned i = 0; i < im->input_count; ++i)
-            mask |= ((1u<<im->inputs[i].width)-1) << im->inputs[i].word;
+            mask |= (uint64_t)((1u<<im->inputs[i].width)-1) << im->inputs[i].word;
+        if (sdk_header && im->live_inputs) mask = im->input_mask;
         unsigned words = im->output_words ? im->output_words : uv ? 6 : 4;
-        put(p,vary,sdk_header && im->live_inputs ? im->input_mask : mask);
+        put(p,vary,(uint32_t)mask);
+        put(p,vary+4,(uint32_t)(mask>>32));
         put(p,vary+16,words<<24 | 0x1000 | (im->color_outputs&1)<<11 | (im->color_outputs&2)<<9);
         put(p,vary+20,uv ? 1 : im->texcoord_outputs);
     }

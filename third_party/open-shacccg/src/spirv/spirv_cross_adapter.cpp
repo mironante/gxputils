@@ -229,6 +229,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
             backend::TypedType type = backend::TypedType::Invalid;
             uint32_t continue_label = 0;
             bool loop_state = false;
+            unsigned edges = 0;
         };
         struct SelectSink {
             uint32_t condition = 0;
@@ -301,6 +302,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
             }
         }
 
+        uint32_t ordinal=0;
         for (const auto &resource : reflected.stage_inputs) {
             if (!compiler.has_decoration(resource.id, spv::DecorationLocation)) continue;
             uint32_t location = compiler.get_decoration(resource.id, spv::DecorationLocation);
@@ -308,7 +310,11 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
             // Texture iterators use their own zero-based indices in GXP.
             const bool texcoord = stage == backend::TypedStage::Fragment && location >= 2 &&
                 location < 12 && !compiler.has_decoration(resource.id, spv::DecorationUserSemantic);
-            if (texcoord) location -= 2;
+            const uint32_t texcoord_index = texcoord ? location-2u : 0u;
+            // Fragment registers follow declaration order. GLSL locations only name semantics.
+            if (stage==backend::TypedStage::Fragment && !compiler.has_decoration(resource.id, spv::DecorationUserSemantic))
+                location=ordinal;
+            ++ordinal;
             if (location > std::numeric_limits<uint16_t>::max()) { error = "stage input location is too large"; return false; }
             const auto type = typed_type(compiler.get_type(resource.type_id));
             if (type == backend::TypedType::Invalid) { error = "SPIRV-Cross stage input has unsupported type"; return false; }
@@ -320,7 +326,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
             auto semantic = reflected_semantic(compiler, resource.id, resource.name, semantic_index);
             if (texcoord) {
                 semantic = backend::TypedSemantic::TexCoord;
-                semantic_index = static_cast<uint8_t>(location);
+                semantic_index = static_cast<uint8_t>(texcoord_index);
             }
             // Glslang's HLSL path used by the Cg compatibility frontend can
             // lower a return value declared `: POSITION` to Location 0 without
@@ -675,6 +681,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
 
         bool in_function = false;
         uint32_t current_label = 0;
+        std::vector<uint32_t> block_values;
         for (size_t offset = 5; offset < words.size();) {
             const uint32_t first = words[offset];
             const uint16_t count = static_cast<uint16_t>(first >> 16);
@@ -706,6 +713,9 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                 }
             } else if (op == spv::OpLabel && count == 2) {
                 current_label=args[0];
+                // Another block may run without the one that built these registers.
+                for (const uint32_t id:block_values) values.erase(id);
+                block_values.clear();
                 if (!block_labels.empty()) {
                     const auto label=block_labels.find(current_label);
                     if (label==block_labels.end() || !program.bind_label(label->second)) {
@@ -1121,6 +1131,11 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                     error = "matrix/vector multiply operands are unresolved"; return false;
                 }
                 const auto dst_type = typed_type(compiler.get_type(args[0]));
+                if (op==spv::OpMatrixTimesVector) {
+                    // TransformPosition and TransformVector3 dot each uniform row with the vector.
+                    error="column-weighted matrix product is outside the typed transform subset";
+                    return false;
+                }
                 if (product!=matrix_products.end()) {
                     if (dst_type!=backend::TypedType::F32x4 || vector->second.type()!=backend::TypedType::F32x4) {
                         error="mat4 product-times-vector requires float4 input/result";
@@ -1788,6 +1803,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                         const auto scalar=program.make_value<backend::TypedType::F32>();
                         if (!program.emit<backend::TypedOpcode::FloatExtract>(0,scalar,ext->second.source)) return false;
                         values[id]=scalar;
+                        block_values.push_back(id);
                         value=scalar;
                         return true;
                     };
@@ -1921,6 +1937,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                             if (composed.kind()==backend::TypedValueKind::None) return false;
                             value=composed;
                             values[id]=composed;
+                            block_values.push_back(id);
                             return true;
                         }
                         for (uint8_t lane=1;lane<components;++lane)
@@ -1932,6 +1949,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                             return false;
                         value=splat;
                         values[id]=splat;
+                        block_values.push_back(id);
                         return true;
                     };
                     backend::TypedValue lhs{},rhs{};
@@ -2084,6 +2102,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                     for (auto &entry:phi_sinks) {
                         auto &phi=entry.second;
                         if (!phi.loop_state || phi.merge_label!=target_id) continue;
+                        ++phi.edges;
                         uint32_t incoming=0;
                         if (phi.label0==current_label) incoming=phi.value0;
                         else if (phi.label1==current_label) incoming=phi.value1;
@@ -2152,6 +2171,7 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                         auto &phi=entry.second;
                         if (phi.loop_state || phi.output_resource!=std::numeric_limits<uint16_t>::max() ||
                             phi.merge_label!=target_id) continue;
+                        ++phi.edges;
                         if (phi.type!=backend::TypedType::F32x4) {
                             error="internal structured phi is outside the validated F32x4 subset";
                             return false;
@@ -2191,14 +2211,15 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
                     }
                     // If this predecessor contributes to a two-way phi that feeds
                     // fragment COLOR0, sink the store before leaving the block.
-                    for (const auto &entry:phi_sinks) {
-                        const auto &phi=entry.second;
+                    for (auto &entry:phi_sinks) {
+                        auto &phi=entry.second;
                         if (phi.loop_state) continue;
                         if (phi.merge_label!=target_id || phi.output_resource==std::numeric_limits<uint16_t>::max()) continue;
                         uint32_t incoming=0;
                         if (phi.label0==current_label) incoming=phi.value0;
                         else if (phi.label1==current_label) incoming=phi.value1;
                         else continue;
+                        ++phi.edges;
                         const auto value=values.find(incoming);
                         if (value==values.end() || value->second.type()!=backend::TypedType::F32x4 ||
                             !program.emit<backend::TypedOpcode::StoreOutput>(0,{},value->second,{},phi.output_resource)) {
@@ -2399,6 +2420,12 @@ bool spirv_cross_to_typed_shader(const std::vector<uint32_t> &words,
             }
             offset += count;
         }
+        // A conditional branch straight to the merge block copies no phi value.
+        for (const auto &entry:phi_sinks)
+            if (entry.second.edges!=2) {
+                error="phi without a copy on every incoming edge";
+                return false;
+            }
 
         return true;
     } catch (const std::exception &e) {

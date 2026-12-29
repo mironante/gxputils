@@ -402,11 +402,11 @@ float4 main(float2 uv : TEXCOORD1, float3 a : COLOR0, float3 b : COLOR1) : COLOR
     assert evaluate(textured, [2, 3, 4, 0, 5, 6, 7, 8, 10, 20, 30, 0], []) == [20, 38, 58, 9]
 
     bad = directory / "bad.cg"
-    bad.write_text("uniform float4x4 m; float4 main() : POSITION { return m._11_22_33_44; }")
+    bad.write_text("uniform float4x4 m; float4 main() : POSITION { return m._11_22_33_44 + m._11_99; }")
     output = bad.with_suffix(".gxp")
     result = subprocess.run([sys.argv[1], "compile", bad, "--stage", "vertex", "-o", output],
                             capture_output=True, text=True)
-    assert result.returncode == 1 and "multi-row matrix swizzle" in result.stderr, result.stderr
+    assert result.returncode == 1 and "component out of range" in result.stderr, result.stderr
     assert not output.exists()
 
 

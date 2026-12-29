@@ -120,6 +120,23 @@ int main(void) {
     CHECK(build(gap, 5) == GXP_SUCCESS && !find(GXP_SSA_DEF,2,2));
     x = arg(find(GXP_SSA_DEF,4,4),0);
     CHECK(x && nodes[x-1].kind == GXP_SSA_UNKNOWN);
+    /* A comparison of floats reads pa0..pa3. The selection behind it reads halves of the same words,
+     * which still hold their values on entry. */
+    const uint64_t packed[] = {UINT64_C(0x78808aa0bf938000), UINT64_C(0x40810d7e20003c00), UINT64_C(0x388044a6a5000042)};
+    CHECK(build(packed,3) == GXP_SUCCESS);
+    x = arg(find(GXP_SSA_DEF,2,0),1);
+    CHECK(x && nodes[x-1].kind == GXP_SSA_INPUT && nodes[x-1].bank == GXP_BANK_PRIMARY &&
+          nodes[x-1].number == 2 && nodes[x-1].format == GXP_FMT_F16 && nodes[x-1].component == 1);
+    /* A comparison of halves writes one mask for each half. */
+    const uint64_t masks[] = {UINT64_C(0x78804aa20013be7d)};
+    CHECK(build(masks,1) == GXP_SUCCESS);
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        unsigned seen = 0;
+        for (size_t i = 0; i < g.node_count; ++i)
+            seen += nodes[i].kind == GXP_SSA_DEF && nodes[i].operation == GXP_IR_TEST_MASK && nodes[i].format == GXP_FMT_F16 &&
+                    nodes[i].number == lane/2 && nodes[i].component == 1+lane%2;
+        CHECK(seen == 1);
+    }
     /* A predicate definition on one path joins the incoming predicate. */
     const uint64_t pred_join[] = {P0 | BA | 2, F(9,59) | F(1,15), P0 | MOV(3,4,1)};
     CHECK(build(pred_join,3) == GXP_SUCCESS);

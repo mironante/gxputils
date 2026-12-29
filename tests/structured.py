@@ -56,8 +56,8 @@ with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "control.gxp"
     # Secondary VTSTMSK + VMOVCU8 overwrites just sa8.x before the primary pack.
     write(pack)
-    mask = (15 << 59) | (1 << 47) | (1 << 42) | (2 << 40) | (1 << 20) | (2 << 32) | (6 << 21) | (4 << 7) | 5 | (14 << 14)
-    select = (7 << 59) | (5 << 40) | (2 << 46) | (1 << 39) | (1 << 24) | (4 << 18) | (6 << 12) | (5 << 6) | 4
+    mask = (15 << 59) | (1 << 47) | (1 << 42) | (2 << 40) | (1 << 20) | (2 << 32) | (6 << 21) | (4 << 7) | 5 | (14 << 14) | (15 << 28)
+    select = (7 << 59) | (5 << 40) | (2 << 46) | (1 << 39) | (1 << 24) | (4 << 18) | (6 << 12) | (5 << 6) | 4 | (0x2F << 28) | (1 << 34)
     secondary(mask, select)
     cg = run("decompile", "--target", "cg")
     check("(testTint.x - testTint.z) < 0.0" in cg and "condition ? testTint.z : testTint.x" in cg, cg)
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as tmp:
     exports()
 
     # Secondary branch either replaces sa8.x or leaves it intact.
-    overwrite = (7 << 59) | (5 << 40) | (1 << 24) | (4 << 18) | (5 << 6)
+    overwrite = (7 << 59) | (5 << 40) | (1 << 24) | (4 << 18) | (5 << 6) | (0x2F << 28)
     secondary(test, branch | p0 | 3, overwrite, nop)
     cg = run("decompile", "--target", "cg")
     check("if (" in cg and "merged" in cg and "testTint.z" in cg, cg)

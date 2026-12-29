@@ -37,10 +37,13 @@ GxpResult gxp_get_parameter(const GxpProgram *program, size_t index, GxpParamete
     const uint8_t *row = program->bytes.data + offset;
     size_t delta = word(row);
     size_t remaining = program->bytes.size - offset;
-    if (delta < (program->parameter_count - index) * PARAMETER_SIZE || delta >= remaining)
-        return GXP_INVALID_NAME;
-    const char *name = (const char *)(row + delta);
-    if (!*name || !memchr(name, 0, remaining - delta)) return GXP_INVALID_NAME;
+    const char *name = "";
+    if (delta || (row[4] & 15) != GXP_CATEGORY_UNIFORM_BUFFER) {
+        if (delta < (program->parameter_count - index) * PARAMETER_SIZE || delta >= remaining)
+            return GXP_INVALID_NAME;
+        name = (const char *)(row + delta);
+        if (!*name) return GXP_INVALID_NAME;
+    }
 
     out->name = name;
     out->category = row[4] & 15;
@@ -141,14 +144,24 @@ GxpResult gxp_parse(GxpProgram *out, const void *data, size_t size) {
         for (size_t j = 0; j < i; ++j)
             if (overlaps(ranges[i], ranges[j])) return GXP_OVERLAPPING_SECTIONS;
 
+    /* Position after the last NUL that precedes each range, and precedes the end of the file. */
+    size_t after[sizeof ranges / sizeof ranges[0]], end = next.bytes.size;
+    while (end && input[end - 1]) --end;
+    for (size_t j = 0; j < n; ++j) {
+        after[j] = ranges[j].size ? (size_t)(ranges[j].data - input) : 0;
+        while (after[j] && input[after[j] - 1]) --after[j];
+    }
     for (size_t i = 0; i < next.parameter_count; ++i) {
         GxpParameter param;
         GxpResult result = gxp_get_parameter(&next, i, &param);
         if (result != GXP_SUCCESS) return result;
         /* Names may share strings, but must not point into code or tables. */
-        GxpBytes name = {(const uint8_t *)param.name, strlen(param.name) + 1};
+        if (!*param.name) continue;
+        size_t at = (size_t)((const uint8_t *)param.name - input);
+        if (at >= end) return GXP_INVALID_NAME;
         for (size_t j = 0; j < n; ++j)
-            if (overlaps(name, ranges[j])) return GXP_OVERLAPPING_SECTIONS;
+            if (ranges[j].size && at >= after[j] && param.name < (const char *)ranges[j].data + ranges[j].size)
+                return GXP_OVERLAPPING_SECTIONS;
     }
     *out = next;
     return GXP_SUCCESS;
@@ -360,17 +373,17 @@ const char *gxp_result_string(GxpResult result) {
     case GXP_TRUNCATED_HEADER: return "truncated GXP header";
     case GXP_INVALID_SIGNATURE: return "invalid GXP signature";
     case GXP_UNSUPPORTED_VERSION: return "unsupported GXP version (expected 1.4 or 1.5)";
-    case GXP_INVALID_SIZE: return "invalid declared GXP size";
+    case GXP_INVALID_SIZE: return "invalid size";
     case GXP_INVALID_TABLE: return "invalid parameter table";
     case GXP_INVALID_PRIMARY: return "invalid primary program";
     case GXP_INVALID_SECONDARY: return "invalid secondary program";
     case GXP_INVALID_SECONDARY_END: return "inconsistent secondary program end";
     case GXP_INVALID_NAME: return "invalid parameter name";
-    case GXP_OUT_OF_RANGE: return "parameter index out of range";
+    case GXP_OUT_OF_RANGE: return "index out of range";
     case GXP_INVALID_BINDINGS: return "invalid binding table or varying range";
     case GXP_UNSUPPORTED_SOURCE: return "invalid or unsupported embedded Cg source";
     case GXP_OVERLAPPING_SECTIONS: return "overlapping GXP sections";
-    case GXP_INSUFFICIENT_STORAGE: return "insufficient storage for reconstructed values";
+    case GXP_INSUFFICIENT_STORAGE: return "output or scratch storage is too small";
     default: return "unknown GXP error";
     }
 }

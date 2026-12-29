@@ -2885,7 +2885,8 @@ bool compile_fragment_arithmetic_machine(const MachineProgram &primary,
         out.error="fragment arithmetic profile currently covers one to three F32 inputs of width 1..4";
         return false;
     }
-    const bool classic_uniform_profile=!uniforms.empty() && float_input_count==1 && float_components==4 &&
+    const bool classic_uniform_profile=!uniforms.empty() && literal_values.empty() &&
+        float_input_count==1 && float_components==4 &&
         std::all_of(uniforms.begin(),uniforms.end(),[](const IrUniformFloat &u) { return u.components==4; });
     if (!uniforms.empty() && float_components!=4) {
         out.error="uniform arithmetic profile currently requires float4 output/input width";
@@ -3038,6 +3039,8 @@ bool compile_fragment_control_machine(const MachineProgram &primary,
     image.binary_guid=binary_guid;
     image.source_guid=source_guid;
     image.program_flags=0x00081003;
+    image.fragment_additional_inputs=static_cast<uint8_t>(float4_input_count-1u);
+    image.fragment_input_components=4;
     image.primary_register_count=static_cast<uint16_t>(float4_input_count*4u);
     image.secondary_register_count=0;
     image.primary_phase_count=1;

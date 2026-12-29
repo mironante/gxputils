@@ -119,7 +119,7 @@ bool export_shader(const std::string& cg, GxpStage stage, std::string_view targe
     else {
         bool fragment = stage == GXP_STAGE_FRAGMENT;
         source = gxpu::export_glsl(cg, fragment);
-        auto words = gxpu::glsl_module(source, fragment);
+        auto words = gxpu::glsl_module(source, fragment, target == "spirv");
         if (target == "spirv") {
             std::vector<uint8_t> bytes;
             bytes.reserve(4 * words.size());

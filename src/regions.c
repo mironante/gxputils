@@ -12,33 +12,73 @@ typedef struct {
 static int terminal(const GxpBasicBlock *b) {
     /* A predicated KILL is a side effect. Surviving fragments always continue. */
     return (!b->fallthrough && b->target == NONE) || b->exit_kind == GXP_FLOW_END ||
-           b->exit_kind == GXP_FLOW_RETURN;
+           b->exit_kind == GXP_FLOW_RETURN || b->leaves;
 }
 
 static uint32_t parent(const Graph *g, uint32_t v, int reverse) {
     return reverse ? g->r[v].ipdom : g->r[v].idom;
 }
 
-/* Intersect paths in the current dominator tree. Both directions use count
- * as a virtual root. Unknown parents are ignored until their first visit. */
-static uint32_t intersect(Graph *g, uint32_t a, uint32_t b, int reverse) {
+/* Next edge of v after *state in the forward or reversed graph. State one
+ * is the fallthrough. Reversed edges then follow the incoming list. */
+static uint32_t next_edge(Graph *g, uint32_t v, int reverse) {
+    GxpRegionScratch *s = &g->s[v];
+    if (s->mark == 1) {
+        s->mark = 2;
+        g->r[v].loop_exit = reverse ? s->incoming : g->blocks[v].target;
+        if (!reverse && g->blocks[v].fallthrough) return v + 1;
+        if (reverse && v && g->blocks[v-1].reachable && g->blocks[v-1].fallthrough) return v - 1;
+    }
+    uint32_t next = g->r[v].loop_exit;
+    if (next != NONE) g->r[v].loop_exit = reverse ? g->s[next].link : NONE;
+    return next;
+}
+
+/* Postorder from every root. merge[i] is the i-th finished block and
+ * loop_size its number. These result fields are only borrowed here. */
+static uint32_t postorder(Graph *g, int reverse) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < g->count; ++i) g->s[i].mark = 0;
+    for (uint32_t root = 0; root < (reverse ? g->count : g->count != 0); ++root) {
+        if (!g->blocks[root].reachable || g->s[root].mark || (reverse && !terminal(&g->blocks[root]))) continue;
+        uint32_t v = root;
+        g->s[v].stack = NONE;
+        g->s[v].mark = 1;
+        while (v != NONE) {
+            uint32_t next = next_edge(g, v, reverse);
+            if (next != NONE) {
+                if (g->s[next].mark) continue;
+                g->s[next].stack = v;
+                g->s[next].mark = 1;
+                v = next;
+            } else if (g->s[v].mark == 2 && g->r[v].loop_exit == NONE) {
+                g->r[v].loop_size = n;
+                g->r[n++].merge = v;
+                v = g->s[v].stack;
+            }
+        }
+    }
+    return n;
+}
+
+static uint32_t intersect(const Graph *g, uint32_t a, uint32_t b, int reverse) {
     if (parent(g, b, reverse) == NONE) return a;
-    if (a == NONE || a == b) return b;
-    if (a == g->count) return a;
-    for (uint32_t i = a; i != g->count; i = parent(g, i, reverse)) g->s[i].mark = 1;
-    while (b != g->count && !g->s[b].mark) b = parent(g, b, reverse);
-    for (uint32_t i = a; i != g->count; i = parent(g, i, reverse)) g->s[i].mark = 0;
-    return b;
+    if (a == NONE) return b;
+    while (a != b && a != g->count && b != g->count) {
+        if (g->r[a].loop_size < g->r[b].loop_size) a = parent(g, a, reverse);
+        else b = parent(g, b, reverse);
+    }
+    return a == b ? a : g->count;
 }
 
 static void dominators(Graph *g, int reverse) {
+    uint32_t n = postorder(g, reverse);
     int changed;
     do {
         changed = 0;
-        for (uint32_t j = 0; j < g->count; ++j) {
-            uint32_t i = reverse ? g->count - 1 - j : j;
+        for (uint32_t j = n; j-- > 0;) {
+            uint32_t i = g->r[j].merge;
             const GxpBasicBlock *b = &g->blocks[i];
-            if (!b->reachable) continue;
             uint32_t p = NONE;
             if (reverse) {
                 if (terminal(b)) p = g->count;
@@ -58,6 +98,10 @@ static void dominators(Graph *g, int reverse) {
             }
         }
     } while (changed);
+    for (uint32_t i = 0; i < g->count; ++i) {
+        g->r[i].merge = g->r[i].loop_exit = NONE;
+        g->r[i].loop_size = g->s[i].mark = 0;
+    }
 }
 
 static int dominates(const Graph *g, uint32_t h, uint32_t v) {
@@ -119,6 +163,8 @@ static void natural_loop(Graph *g, uint32_t h) {
             if (b->fallthrough && !g->s[i+1].mark) record_exit(r, i+1);
             uint32_t inner = g->r[i].loop;
             if (inner == NONE || dominates(g, inner, h)) g->r[i].loop = h;
+            uint32_t outer = g->r[i].loop_parent;
+            if (i != h && (outer == NONE || dominates(g, outer, h))) g->r[i].loop_parent = h;
         }
         if (r->multiple_exits || r->loop_exit == g->count) r->loop_exit = NONE;
     } else r->irreducible = 1;
@@ -163,7 +209,6 @@ GxpResult gxp_regions(const GxpBasicBlock *blocks, size_t count,
     for (uint32_t i = 0; i < count; ++i)
         if (blocks[i].reachable && blocks[i].loop_header) natural_loop(&g, i);
     for (uint32_t i = 0; i < count; ++i)
-        if (regions[i].latch_count && regions[i].idom != NONE)
-            regions[i].loop_parent = regions[regions[i].idom].loop;
+        if (!regions[i].latch_count) regions[i].loop_parent = NONE;
     return GXP_SUCCESS;
 }

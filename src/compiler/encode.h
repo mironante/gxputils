@@ -97,7 +97,8 @@ static uint64_t encode_step(unsigned source, int offsets) {
 /* Keep a word and its successor together, as the internal registers of the
  * successor do not survive a thread switch. */
 static void hold_next(uint64_t *word) {
-    *word |= UINT64_C(1)<<(*word>>52 == 0xfa1 ? 50 : 43);
+    unsigned major = (unsigned)(*word>>59);
+    *word |= UINT64_C(1)<<(*word>>52 == 0xfa1 ? 50 : major == 8 || (major >= 10 && major <= 13) ? 54 : 43);
 }
 
 /* Scale the vector at a pair into an internal register, holding the next

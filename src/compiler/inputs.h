@@ -166,6 +166,7 @@ static int input_alu(Pairs *p, Expression *e) {
     name_component(p,&e->a);
     name_component(p,&e->b);
     if (second_lanes(term_select(&e->b)) < 0) {
+        if (e->b.form == 'w' && has_immediate(e->b.select)) return 0;
         if (e->a.negative) moved = 1;
         else if (second_lanes(term_select(&e->a)) >= 0) swap_terms(&e->a,&e->b);
         else return 0;
@@ -329,12 +330,12 @@ static int trim_inputs(Image *im, uint64_t live) {
     unsigned word = 0;
     for (unsigned i = 0; i < im->input_count; ++i) {
         Varying *in = im->inputs+i;
-        unsigned used = (unsigned)(live>>in->word)&15, width = used > 3 ? 4 : used > 1 ? 2 : used;
+        unsigned used = (unsigned)(live>>in->word)&(in->width > 2 ? 15u : 3u), width = used > 3 ? 4 : used > 1 ? 2 : used;
         if (width && in->semantic == SEMANTIC_COLOR) width = 4;
         if (!width || in->word != word) return 0;
         in->width = width;
         word += width;
-        if (i+1 < im->input_count && (word&1)) return 0;
+        if ((im->query || i+1 < im->input_count) && (word&1)) return 0;
     }
     im->pa = word;
     return 1;

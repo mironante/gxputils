@@ -12,7 +12,7 @@ static GxpIrKind kind(const GxpOperation *op) {
     case GXP_OP_VDP: case GXP_OP_VDP3: case GXP_OP_VDP4: case GXP_OP_VSSQ: return GXP_IR_DOT;
     case GXP_OP_VMIN: return GXP_IR_MIN;
     case GXP_OP_VMAX: return GXP_IR_MAX;
-    case GXP_OP_VFRC: return GXP_IR_FRACT;
+    case GXP_OP_VFRC: case GXP_OP_FSUBFLR: return GXP_IR_FRACT;
     case GXP_OP_FRCP: case GXP_OP_VRCP: return GXP_IR_RCP;
     case GXP_OP_FRSQ: case GXP_OP_VRSQ: return GXP_IR_RSQ;
     case GXP_OP_FLOG: case GXP_OP_VLOG: return GXP_IR_LOG;
@@ -35,7 +35,7 @@ static GxpIrKind kind(const GxpOperation *op) {
     case GXP_OP_VTST: return GXP_IR_TEST;
     case GXP_OP_VTSTMSK: return GXP_IR_TEST_MASK;
     case GXP_OP_SMP: return GXP_IR_SAMPLE;
-    case GXP_OP_SMP_SPEC: return GXP_IR_SAMPLE_SPEC;
+    case GXP_OP_SMP_SPEC: case GXP_OP_WDF: return GXP_IR_SAMPLE_SPEC;
     case GXP_OP_LDA: case GXP_OP_LDL: case GXP_OP_LDT: return GXP_IR_LOAD;
     case GXP_OP_STA: case GXP_OP_STL: case GXP_OP_STT: return GXP_IR_STORE;
     default: return GXP_IR_OPAQUE;
@@ -45,6 +45,11 @@ static GxpIrKind kind(const GxpOperation *op) {
 static int direct(const GxpOperand *operand) {
     return operand->bank != GXP_BANK_NONE && operand->bank != GXP_BANK_INDEXED1 &&
            operand->bank != GXP_BANK_INDEXED2 && !memchr(operand->swizzle, '?', 5);
+}
+
+/* Banks that hold a coordinate or a level of detail. */
+static int is_storage(GxpBank bank) {
+    return bank == GXP_BANK_PRIMARY || bank == GXP_BANK_SECONDARY || bank == GXP_BANK_TEMP || bank == GXP_BANK_INTERNAL;
 }
 
 static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned major) {
@@ -74,12 +79,14 @@ static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned majo
         dst->write_mask = 1;
     if (k == GXP_IR_SAMPLE) {
         dst->write_mask = 0;
-        if (op->details.sample.dimension == 1 && !op->details.sample.mode &&
-            !op->details.sample.lod && !op->details.sample.mask && !op->details.sample.minpack &&
-            op->sources[0].format == GXP_FMT_F32 &&
-            (op->sources[0].bank == GXP_BANK_PRIMARY || op->sources[0].bank == GXP_BANK_TEMP) &&
-            op->sources[1].bank == GXP_BANK_SECONDARY && op->sources[2].bank == GXP_BANK_IMMEDIATE &&
-            !op->sources[2].value && (op->destination.format == GXP_FMT_F16 || op->destination.format == GXP_FMT_F32))
+        int level = op->details.sample.lod == 1 || op->details.sample.lod == 2;
+        if (op->details.sample.dimension == 1 && !op->details.sample.mode && op->details.sample.lod < 3 &&
+            !op->details.sample.mask && !op->details.sample.minpack &&
+            op->sources[0].format == GXP_FMT_F32 && is_storage(op->sources[0].bank) &&
+            op->sources[1].bank == GXP_BANK_SECONDARY &&
+            ((level && is_storage(op->sources[2].bank)) ||
+             (op->sources[2].bank == GXP_BANK_IMMEDIATE && !op->sources[2].value)) &&
+            (op->destination.format == GXP_FMT_F16 || op->destination.format == GXP_FMT_F32))
             dst->write_mask = 15;
     }
     if (k == GXP_IR_DOT) {
@@ -94,11 +101,11 @@ static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned majo
         dst->destination.format = GXP_FMT_U8;
         dst->write_mask = 15;
     }
-    /* Mask type 2 stores 1.0 or 0.0 in each internal register lane. */
-    if (op->opcode == GXP_OP_VTSTMSK && !op->details.test.group && op->details.test.mask_type == 2 &&
-        op->destination.bank == GXP_BANK_INTERNAL) {
-        dst->destination.format = GXP_FMT_F32;
-        dst->write_mask = 15;
+    /* Mask type 2 stores 1.0 or 0.0 in each lane of the compared type. */
+    if (op->opcode == GXP_OP_VTSTMSK && !op->details.test.group && op->details.test.mask_type == 2) {
+        int half = op->sources[0].format == GXP_FMT_F16;
+        dst->destination.format = half ? GXP_FMT_F16 : GXP_FMT_F32;
+        dst->write_mask = half || op->destination.bank == GXP_BANK_INTERNAL ? 15 : 3;
     }
     if (op->opcode == GXP_OP_VMOVCU8) dst->sources[0].format = GXP_FMT_U8;
     /* VMAD2 and moves enable whole words of a half vector, using bits x and z.
@@ -129,10 +136,8 @@ GxpResult gxp_lift(const GxpInstruction *inst, const GxpRepeatState *state,
     }
     if (inst->status != GXP_USSE_DECODED) return GXP_SUCCESS;
     GxpOperation expanded;
-    if (ops->repeat_count) {
-        if (!gxp_repeat_operation(state, inst, iteration, &expanded)) return GXP_SUCCESS;
-        ops = &expanded;
-    }
+    if (gxp_repeat_operation(state, inst, iteration, &expanded)) ops = &expanded;
+    else if (ops->repeat_count) return GXP_SUCCESS;
     for (unsigned k = 0; k < inst->operation_count; ++k)
         normalize(&out->operations[k], &ops[k], (unsigned)(inst->word >> 59));
     return GXP_SUCCESS;

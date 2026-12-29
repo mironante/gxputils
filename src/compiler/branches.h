@@ -594,8 +594,9 @@ static unsigned collect_outputs(const Image *im, const Lanes *lanes, Output outp
         if (slot >= 2 && width) width = width == 7 ? 4 : width == 3 ? 3 : 2;
         if (!width) continue;
         outputs[count].word = word;
-        outputs[count].width = width;
-        memcpy(outputs[count++].value.lane,lanes->output+word,width*sizeof *lanes->output);
+        outputs[count].width = slot >= 2 && (im->scalar_outputs>>(slot-2)&1) ? 1 : width;
+        memcpy(outputs[count].value.lane,lanes->output+word,outputs[count].width*sizeof *lanes->output);
+        ++count;
         word += width;
     }
     return count;
@@ -667,7 +668,7 @@ static int schedule_general(Image *im) {
             }
         }
         if (!im->fp) {
-            im->input_mask = (unsigned)live;
+            im->input_mask = live;
             im->live_inputs = 1;
         }
     }

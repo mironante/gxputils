@@ -21,8 +21,8 @@ Run `ctest --preset desktop -R shader_pairs -V` to print one CSV row per pair. [
 | Cg versus GLSL | Identical files | Identical instruction streams |
 |---|---:|---:|
 | Embedded C99 | 20/20 | 20/20 |
-| Desktop open-shacccg | 17/20 | 19/20 |
+| Desktop open-shacccg | 18/20 | 19/20 |
 
-On desktop, `quad_v` differs in the position semantic byte. `sprite_v` uses GXP 1.4 for Cg and 1.5 for GLSL. The same version difference occurs in `project_v`, where Cg also emits a scheduling NOP after PHAS. The test rejects unexpected file differences and verifies the exact extra instruction in the projection case.
+On desktop, `sprite_v` uses GXP 1.4 for Cg and 1.5 for GLSL. The same version difference occurs in `project_v`, where Cg also emits a scheduling NOP after PHAS. The test rejects unexpected file differences and verifies the exact extra instruction in the projection case.
 
 Matching embedded outputs show that both frontends generated the same binary. They share an emitter, so this comparison cannot independently prove numerical correctness. The desktop and embedded compilers can use different register allocations, schedules and metadata. Only the cube has a separate four-mode rendering comparison.

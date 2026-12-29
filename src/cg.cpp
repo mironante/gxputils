@@ -91,7 +91,7 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
             auto code = v.stream == GXP_PRIMARY ? program.primary : program.secondary;
             std::string where = v.stream == GXP_PRIMARY ? "primary" : "secondary";
             where += "[" + std::to_string(v.instruction) + "]";
-            if (gxp_disasm(code, v.stream, v.instruction, &inst) == GXP_SUCCESS)
+            if (gxp_decode(code, v.stream, v.instruction, &inst) == GXP_SUCCESS)
                 where += std::string(" ") + inst.mnemonic;
             return fail("unresolved instruction at " + where);
         }
@@ -122,7 +122,7 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
         "asm", "class", "enum", "interface", "namespace", "template", "typedef", "union",
         "unsigned", "signed", "long", "short", "char", "volatile", "varying", "packed",
         "row_major", "column_major", "technique", "pass", "compile", "shared", "string",
-        "reflect", "tex2D", "abs", "min", "max", "frac", "rsqrt", "exp2", "log2", "floor"
+        "reflect", "tex2D", "tex2Dbias", "tex2Dlod", "abs", "min", "max", "frac", "rsqrt", "exp2", "log2", "floor"
     };
     std::map<std::string, unsigned> suffixes;
     std::map<unsigned, unsigned> samplers;

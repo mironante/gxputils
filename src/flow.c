@@ -20,19 +20,8 @@ static GxpFlowExit classify(const GxpInstruction *inst) {
 static int next_phase(GxpBytes code, GxpStream stream, uint32_t pc, unsigned wait) {
     GxpInstruction next;
     return stream == GXP_PRIMARY && wait == 1 && pc + 1 < code.size / 8 &&
-           gxp_disasm(code, stream, pc + 1, &next) == GXP_SUCCESS &&
+           gxp_decode(code, stream, pc + 1, &next) == GXP_SUCCESS &&
            next.operations[0].opcode == GXP_OP_PHAS;
-}
-
-/* Compilers can skip a shared output pack by branching past the last word.
- * Accept that exit only after a complete half vector was packed into PA0. */
-static int writes_color(GxpBytes code, GxpStream stream, uint32_t pc) {
-    GxpInstruction inst;
-    if (gxp_disasm(code, stream, pc, &inst) != GXP_SUCCESS || inst.status != GXP_USSE_DECODED) return 0;
-    const GxpOperation *op = inst.operations;
-    return op->opcode == GXP_OP_VPCK && inst.condition == GXP_PRED_ALWAYS && !op->repeat_count &&
-           op->destination.bank == GXP_BANK_PRIMARY && !op->destination.value &&
-           op->destination.format == GXP_FMT_F16 && op->write_mask == 15;
 }
 
 static uint32_t find_block(const GxpBasicBlock *blocks, uint32_t count, uint32_t pc) {
@@ -83,8 +72,8 @@ GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *block
     if ((stream != GXP_PRIMARY && stream != GXP_SECONDARY) ||
         (code.size && (!code.data || !blocks))) return GXP_INVALID_ARGUMENT;
     size_t words = code.size / 8;
-    if (code.size % 8 || words >= UINT32_MAX || words > SIZE_MAX / sizeof *blocks ||
-        capacity < words) return GXP_INVALID_SIZE;
+    if (code.size % 8 || words >= UINT32_MAX || words > SIZE_MAX / sizeof *blocks) return GXP_INVALID_SIZE;
+    if (capacity < words) return GXP_INSUFFICIENT_STORAGE;
     if (!words) return GXP_SUCCESS;
 
     /* Before compaction, first is a leader flag and target is a stream PC. */
@@ -93,7 +82,7 @@ GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *block
     unsigned wait = 7;
     for (uint32_t pc = 0; pc < words; ++pc) {
         GxpInstruction inst;
-        GxpResult result = gxp_disasm(code, stream, pc, &inst);
+        GxpResult result = gxp_decode(code, stream, pc, &inst);
         if (result != GXP_SUCCESS) return result;
         const GxpOperation *op = inst.operations;
         GxpBasicBlock *b = &blocks[pc];
@@ -109,13 +98,12 @@ GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *block
             if (target >= 0 && (uint64_t)target < words) {
                 b->target = (uint32_t)target;
                 blocks[b->target].first = 1;
-            } else if (target == (int64_t)words && pc && stream == GXP_PRIMARY &&
-                       op->opcode == GXP_OP_BR && inst.condition == GXP_PRED_ALWAYS &&
-                       b->exit_kind == GXP_FLOW_BRANCH) {
-                if (writes_color(code, stream, pc-1)) b->exit_kind = GXP_FLOW_END;
-                else b->incomplete = 1;
+            } else if (target == (int64_t)words && stream == GXP_PRIMARY &&
+                       op->opcode == GXP_OP_BR && b->exit_kind == GXP_FLOW_BRANCH) {
+                b->exit_kind = GXP_FLOW_END;
             } else b->incomplete = 1;
         }
+        b->leaves = pc + 1 == words && b->exit_kind == GXP_FLOW_BRANCH && inst.condition != GXP_PRED_ALWAYS;
         if (pc + 1 < words) {
             if (b->exit_kind != GXP_FLOW_NEXT) blocks[pc + 1].first = 1;
             b->fallthrough = b->exit_kind == GXP_FLOW_NEXT || b->exit_kind == GXP_FLOW_CALL ||

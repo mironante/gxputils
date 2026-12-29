@@ -594,6 +594,16 @@ struct Lowering : Graph {
     void instruction(Op op, const Id *w, unsigned n) {
         Lanes result;
         switch (op) {
+        case OpUndef:
+        case OpConstantNull: {
+            if (cross.get_type(w[1]).basetype != spirv_cross::SPIRType::Float) {
+                integers[w[2]] = 0;
+                return;
+            }
+            const auto& t = shape(w[1]);
+            result.assign(t.vecsize * t.columns, make(Math::Literal, 0));
+            break;
+        }
         case OpConstant:
             if (cross.get_type(w[1]).basetype != spirv_cross::SPIRType::Float) {
                 require(n == 4, "unsupported index type");
@@ -739,7 +749,8 @@ struct Lowering : Graph {
                 function = true;
             } else if (op == OpExtInstImport) {
                 if (std::string(reinterpret_cast<const char *>(w + 2)) == "GLSL.std.450") glsl = w[1];
-            } else if (function || op == OpConstant || op == OpConstantComposite) {
+            } else if (function || op == OpConstant || op == OpConstantComposite || op == OpConstantNull ||
+                       op == OpUndef) {
                 instruction(op, w, n);
             }
             i += n;
@@ -1091,7 +1102,7 @@ struct Lowering : Graph {
         Id bias = node.fused == node.a ? node.b : node.a;
         Slot a = nodes[product.a].slot, b = nodes[product.b].slot, c = nodes[bias].slot;
         if (a.bank == Bank::SecondaryAttribute) std::swap(a, b);
-        if (node.uniform) a.bank = Bank::Temp; // secondary register alias
+        if (node.uniform) a.bank = result; // The PA code addresses SA in the secondary stream.
         Vmad2F32Semantic mad;
         mad.dst = node.slot.pair();
         mad.dest_mask = node.slot.mask();
@@ -1126,6 +1137,7 @@ struct Lowering : Graph {
 
     std::vector<uint64_t> secondary;
     std::set<unsigned> copied;
+    Bank result = Bank::Temp; // Bank of computed values in the stream being issued.
 
     void dotRows(Slot dst, Slot matrix, Slot vector, const Transform &t, unsigned rows, uint8_t internal = 0) {
         VpckSemantic pack;
@@ -1149,7 +1161,7 @@ struct Lowering : Graph {
         dot.no_schedule = internal != 0;
         dot.repeat_mode = rows == 1 ? 3 : 0;
         dot.write_mask = dst.mask();
-        dot.dest_bank = dst.bank == Bank::Output ? 1 : 0;
+        dot.dest_bank = dst.bank == Bank::Output ? 1 : dst.bank == Bank::PrimaryAttribute ? 2 : 0;
         dot.repeat_count = uint8_t(rows - 1);
         dot.dest_num = dst.pair().num;
         dot.src1_bank = matrix.bank == Bank::SecondaryAttribute ? 3 :
@@ -1187,14 +1199,14 @@ struct Lowering : Graph {
         unsigned base = pool.take(count, 2);
         if (product) {
             for (unsigned j = 0; j < 16; j += 4)
-                dotRows({Bank::Temp, base + j}, {Bank::SecondaryAttribute, t.transposed},
+                dotRows({result, base + j}, {Bank::SecondaryAttribute, t.transposed},
                         {matrix.bank, matrix.word + j}, t, 4);
         } else {
-            dotRows({Bank::Temp, base}, matrix, vector, t, count);
+            dotRows({result, base}, matrix, vector, t, count);
         }
         for (unsigned j = 0; j < count; ++j) {
             auto &n = nodes[t.first + j];
-            n.slot = {Bank::Temp, base + j};
+            n.slot = {result, base + j};
             if (!n.uses) pool.busy[base + j] = false;
         }
     }
@@ -1216,7 +1228,7 @@ struct Lowering : Graph {
             for (unsigned j = 0; j < 16; j += 2) {
                 unsigned column = j / 4;
                 unsigned word = src + column + (j % 4) * 4;
-                pack.dst = {Bank::Temp, uint8_t(t.transposed + j)};
+                pack.dst = {Bank::PrimaryAttribute, uint8_t(t.transposed + j)};
                 pack.src1 = {Bank::SecondaryAttribute, uint8_t(word / 2)};
                 pack.src2 = {Bank::SecondaryAttribute, uint8_t(word / 2 + 2)};
                 pack.components[0] = column % 2;
@@ -1721,13 +1733,14 @@ struct Lowering : Graph {
         fuseProducts();
         for (bool setup : {true, false}) {
             Pool pool;
+            result = setup ? Bank::PrimaryAttribute : Bank::Temp;
             if (setup) {
                 if (image.secondary_register_count) pool.take(image.secondary_register_count);
                 code.swap(secondary);
             }
             if (!setup && projection.product) pool.take(12);
             auto release = [&](Id id) {
-                if (id && !--nodes[id].uses && nodes[id].slot.bank == Bank::Temp &&
+                if (id && !--nodes[id].uses && nodes[id].slot.bank == result &&
                     nodes[id].slot.word < pool.busy.size())
                     pool.busy[nodes[id].slot.word] = false;
             };
@@ -1766,7 +1779,7 @@ struct Lowering : Graph {
                         continue;
                     }
                     if (id == dualExp || id + 1 == dualExp) n.slot = {Bank::Temp, 120}; // i0
-                    else if (n.slot.bank != Bank::Output) n.slot = {Bank::Temp, pool.take()};
+                    else if (n.slot.bank != Bank::Output) n.slot = {result, pool.take()};
                     if (id == dualExp) {
                         emitExpDot();
                         release(n.a);
@@ -1788,7 +1801,7 @@ struct Lowering : Graph {
                 code.swap(secondary);
                 image.secondary_register_count = uint16_t(pool.high);
                 for (auto &n : nodes)
-                    if (n.uniform && n.slot.bank == Bank::Temp) n.slot.bank = Bank::SecondaryAttribute;
+                    if (n.uniform && n.slot.bank == result) n.slot.bank = Bank::SecondaryAttribute;
             } else image.temp_register_count = pool.high;
         }
         return false;

@@ -37,6 +37,7 @@ typedef struct {
     unsigned primary_count, secondary_count, literal_count;
     unsigned top;         /* first SA pair past every one in use */
     unsigned temps;
+    int several;          /* later outputs may read any uniform */
     int swizzles;         /* all lanes of a term come from one vector */
     int secondary_end;    /* the last secondary word carries the end flag */
     int spare_input;      /* no later output reads PA0..1 */
@@ -384,6 +385,7 @@ static uint64_t alu_half(char op, Source dst, const Expression *e, unsigned half
 static int order_operands(Expression *e) {
     if (e->op == 'm') {
         int a = halves_fit(&e->a), b = halves_fit(&e->b);
+        if ((e->a.form == 'w' && has_immediate(e->a.select)) || (e->b.form == 'w' && has_immediate(e->b.select))) return 0; /* VPCK has no constant lanes. */
         if (!halves_fit(&e->c) || (!a && !b) || (!(a && b) && (e->a.negative || e->b.negative))) return 0;
         if (a && !b) swap_terms(&e->a,&e->b);
         return a && b ? 1 : -1;
@@ -414,6 +416,7 @@ static int repeats(const Expression *e) {
     const Term *terms[] = {&e->a,&e->b,&e->c};
     for (unsigned i = 0; i < 3; ++i) {
         const Term *t = terms[i];
+        if (t->bank == TEMP && t->pair[0] >= INTERNAL) return 0; /* One register holds both halves. */
         if ((t->form == 'v' && t->pair[0] != t->pair[1]) || (t->form == 'w' && (t->select&63) != t->select>>6)) return 0;
     }
     return 1;
@@ -597,6 +600,15 @@ static int copy_vector(Pairs *p, Channels v, unsigned output) {
 /* Vertex results are copied separately, so ZW is allocated first. */
 static int uniform_result(Pairs *p, const Expression *e, int copied, unsigned dst[2]) {
     dst[1] = 0;
+    if (p->several) {
+        /* Stay above every uniform, since the other outputs are not known here. */
+        dst[1] = (p->im->uniforms+9)/2;
+        if (dst[1] < p->top) dst[1] = p->top;
+        dst[0] = dst[1]+1;
+        if (2*dst[0]+2 > 120 || repeats(e)) return 0;
+        secondary_alu(p,e,dst);
+        return 1;
+    }
     while (copied && (reads_uniform(e,0,dst[1]) || reads_uniform(e,1,dst[1]))) ++dst[1];
     dst[0] = dst[1]+1;
     while (reads_uniform(e,1,dst[0]) || (copied && reads_uniform(e,0,dst[0]))) ++dst[0];
@@ -940,8 +952,9 @@ typedef struct {
 } Output;
 
 /* An unswizzled copy from one bank, starting on a pair. */
-static int plain_copy(const Output *o) {
+static int plain_copy(const Pairs *p, const Output *o) {
     const Reg *r = o->value.lane;
+    if (r[0].bank == SA && r[0].word+o->width > p->im->uniforms) return 0; /* Literals of the unscheduled code. */
     if ((o->word&1) || (r[0].word&1) || (r[0].bank != PA && r[0].bank != SA)) return 0;
     for (unsigned i = 1; i < o->width; ++i) if (!adjacent(r[i-1],r[i])) return 0;
     return 1;
@@ -997,7 +1010,7 @@ static void emit_copies(Pairs *p, const Output *outputs, unsigned count) {
     unsigned total = 0;
     for (unsigned i = 0; i < count; ++i) {
         const Output *o = outputs+i;
-        if (!plain_copy(o)) continue;
+        if (!plain_copy(p,o)) continue;
         for (unsigned k = 0; k < o->width/2; ++k)
             copy[total++] = (PairCopy){o->word/2+k,o->value.lane[0].bank,o->value.lane[0].word/2+k};
     }
@@ -1010,7 +1023,7 @@ static void emit_copies(Pairs *p, const Output *outputs, unsigned count) {
 static void emit_odd_copies(Pairs *p, const Output *outputs, unsigned count) {
     for (unsigned i = 0; i < count; ++i) {
         const Output *o = outputs+i;
-        if ((o->width&1) && plain_copy(o))
+        if ((o->width&1) && plain_copy(p,o))
             primary_word(p,encode_word_move((Reg){OUTPUT,o->word+o->width-1},o->value.lane[o->width-1]));
     }
 }
@@ -1039,10 +1052,11 @@ static uint64_t live_inputs(const Pairs *p, const Output *outputs, unsigned coun
 static int schedule_vertex(Pairs *p, const Output *outputs, unsigned count) {
     unsigned copies = 0, rest = 0;
     Transform t;
+    p->several = count > 1;
     int transform = read_transform(p,outputs[0].value,&t);
     p->spare_input = 1;
     for (unsigned i = 0; i < count; ++i) {
-        if (plain_copy(outputs+i)) ++copies;
+        if (plain_copy(p,outputs+i)) ++copies;
         else if (i && (live_inputs(p,outputs+i,1)&3)) p->spare_input = 0;
     }
     rest = count-copies-(transform != 0);
@@ -1053,8 +1067,8 @@ static int schedule_vertex(Pairs *p, const Output *outputs, unsigned count) {
         if (rest > 1) return 0;
         unsigned before = p->primary_count;
         for (unsigned i = 1; i < count; ++i) {
-            if (plain_copy(outputs+i)) continue;
-            if (outputs[i].width != 4 || !schedule_output(p,outputs[i].value,outputs[i].word/2) ||
+            if (plain_copy(p,outputs+i)) continue;
+            if (outputs[i].width != 4 || (outputs[i].word&1) || !schedule_output(p,outputs[i].value,outputs[i].word/2) ||
                 p->primary_count != before+2) return 0;
         }
         /* The transform fills the slot between the halves of the other output. */
@@ -1066,7 +1080,7 @@ static int schedule_vertex(Pairs *p, const Output *outputs, unsigned count) {
         return 1;
     }
     for (unsigned i = 0; i < count; ++i) {
-        if (plain_copy(outputs+i)) continue;
+        if (plain_copy(p,outputs+i)) continue;
         if (outputs[i].width != 4 || (outputs[i].word&1) ||
             !schedule_output(p,outputs[i].value,outputs[i].word/2)) return 0;
         p->spare_input = 0;

@@ -48,10 +48,27 @@ checkout(KhronosGroup/SPIRV-Tools 7f2d9ee926f98fc77a3ed1e1e0f113b8c9c49458)
 checkout(KhronosGroup/glslang a57276bf558f5cf94d3a9854ebdf5a2236849a5a)
 # The adapter needs Compiler::get_ir(), absent from the SDK's Cross revision.
 checkout(KhronosGroup/SPIRV-Cross 41c2648c7d1d45b9c97922af2f6ad75e26802c29)
+# The pinned HLSL parser dereferences a null node after `u++` on a uniform inside
+# a call. Its prefix form already reports the same error and stops.
+set(grammar "${sources}/glslang/glslang/HLSL/hlslGrammar.cpp")
+set(postfix "node = parseContext.handleLvalue(loc, \"unary operator\", node);\n")
+set(guard "            if (node == nullptr)\n                return false;\n")
+file(READ "${grammar}" text)
+string(FIND "${text}" "${postfix}${guard}" found)
+if(found EQUAL -1)
+    string(FIND "${text}" "${postfix}            break;" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "Cannot patch ${grammar}")
+    endif()
+    string(REPLACE "${postfix}            break;" "${postfix}${guard}            break;" text "${text}")
+    file(WRITE "${grammar}" "${text}")
+endif()
 install_dep(SPIRV-Tools "-DSPIRV-Headers_SOURCE_DIR=${sources}/SPIRV-Headers"
     -DSPIRV_SKIP_EXECUTABLES=ON -DSPIRV_WERROR=OFF)
 install_dep(glslang -DALLOW_EXTERNAL_SPIRV_TOOLS=ON -DENABLE_OPT=ON -DENABLE_HLSL=ON
-    -DENABLE_GLSLANG_BINARIES=OFF -DGLSLANG_TESTS=OFF)
+    -DENABLE_GLSLANG_BINARIES=OFF -DGLSLANG_TESTS=OFF
+    # Unoptimized and sanitized builds of the CLI refer to glslang type information.
+    -DENABLE_RTTI=ON)
 install_dep(SPIRV-Cross -DSPIRV_CROSS_CLI=OFF -DSPIRV_CROSS_ENABLE_TESTS=OFF
     -DSPIRV_CROSS_ENABLE_GLSL=ON -DSPIRV_CROSS_ENABLE_HLSL=OFF -DSPIRV_CROSS_ENABLE_MSL=OFF
     -DSPIRV_CROSS_ENABLE_CPP=OFF -DSPIRV_CROSS_ENABLE_REFLECT=OFF -DSPIRV_CROSS_ENABLE_C_API=OFF

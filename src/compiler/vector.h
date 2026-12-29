@@ -199,7 +199,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
             if (k || !mask_ready) im->code[out++] = pack_xyz((Reg){SA,mask},swap ? 2 : 1);
         } else {
             *sec++ = test;
-            *sec++ = UINT64_C(0x38800d0000000f40) | (1u<<(24+(mask&1))) | (mask/2<<18);
+            *sec++ = UINT64_C(0x38800d0200000f40) | (1u<<(24+(mask&1))) | (mask/2<<18);
             if (k || !mask_ready) im->code[out++] = broadcast(1,SA,mask,7);
         }
         if (!swap) out += load_rgb(im->code+out,m,2);
@@ -1286,7 +1286,8 @@ static uint64_t clamp_x(unsigned dst, unsigned x) {
  * batch. Gather them in secondary code for a single paired multiply. */
 static int split_projection(Image *im, const ScalarOp *ops, const unsigned char *label,
                             const TempSet *live, unsigned from, unsigned i, unsigned at,
-                            unsigned out, unsigned pair, unsigned masks, unsigned tail) {
+                            unsigned out, unsigned pair, unsigned masks, unsigned tail,
+                            const ColorSum *folded) {
     unsigned x = ops[i+1].b.word, y = ops[i+4].b.word, normal = ops[i+1].a.word;
     unsigned z = im->uniform_base+im->loaded_words+4*masks;
     if (from >= i || at < 2 || at > out || out+2 > i || pair < 8 || pair+1 >= 120 ||
@@ -1309,6 +1310,8 @@ static int split_projection(Image *im, const ScalarOp *ops, const unsigned char 
         if (s->kind == 'x') continue;
         if (s->width != 1 || s->dst/2 == pair/2 ||
             (s->dst >= normal && s->dst < normal+3)) return 0;
+        if ((j < folded->at || j >= folded->at+folded->consume) &&
+            (reads_temp(s,pair) || reads_temp(s,pair+1))) return 0;
     }
     uint64_t *w = im->code;
     if (!protect_internal(w+at-2) || !protect_internal(w+at-1)) return 0;
@@ -1861,7 +1864,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 uint64_t samples[5];
                 int projected = span >= 20 && project_samples(im,i,q,live+i,samples);
                 if (projected && axis == normal.word && at >= block &&
-                    split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail)) {
+                    split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail,&colors)) {
                     out += 4;
                     if (im->temps < pair+2) im->temps = pair+2;
                     if (normal_pc && normal_pc >= block && normal_pc+2 <= at && normal_word == normal.word) {

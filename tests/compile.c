@@ -43,6 +43,16 @@ int main(int argc, char **argv) {
     const char *bad = "float4 main(float4 a:POSITION):POSITION{return other;}";
     CHECK(gxp_compile_cg(GXP_STAGE_VERTEX,bad,strlen(bad),output,sizeof output,&n,&pos) == GXP_UNSUPPORTED_SOURCE);
     CHECK(!strncmp(bad+pos,"other",5));
+    /* The source name selects the SDK header, which stores a hash of it. */
+    unsigned char named[8192];
+    size_t named_size;
+    CHECK(gxp_compile_cg_named(GXP_STAGE_VERTEX,source,length,NULL,named,sizeof named,&named_size,&pos) == GXP_INVALID_ARGUMENT);
+    CHECK(gxp_compile_cg_named(GXP_STAGE_VERTEX,source,length,"",named,sizeof named,&named_size,&pos) == GXP_INVALID_ARGUMENT);
+    CHECK(gxp_compile_cg_named(GXP_STAGE_VERTEX,source,length,"a.cg",output,sizeof output,&n,&pos) == GXP_SUCCESS);
+    CHECK(gxp_compile_cg_named(GXP_STAGE_VERTEX,source,length,"b.cg",named,sizeof named,&named_size,&pos) == GXP_SUCCESS);
+    CHECK(n == named_size && memcmp(output,named,n));
+    CHECK(gxp_compile_cg_named(GXP_STAGE_VERTEX,source,length,"a.cg",named,sizeof named,&named_size,&pos) == GXP_SUCCESS);
+    CHECK(n == named_size && !memcmp(output,named,n));
     const char *invalid[] = {
         "uniform float4x4 m; half4 main():COLOR{return m._m00_m14_m22_m33;}",
         "uniform float4x4 m; half4 main():COLOR{return m._11_22_m23_44;}",
