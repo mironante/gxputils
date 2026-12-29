@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import struct
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
         renamed = bytes.fromhex(subprocess.check_output([embedded, edited, stage, "glsl"], text=True))
         if new.encode() + b"\0" not in renamed or old.encode() + b"\0" in renamed:
             raise RuntimeError("GLSL reflection did not follow source rename")
-        edited.write_text(path.read_text().replace("binding =", "binding = 9"))
+        edited.write_text(re.sub(r"binding = \d+", "binding = 9", path.read_text()))
         if subprocess.run([embedded, edited, stage, "glsl"], capture_output=True).returncode == 0:
             raise RuntimeError("Unexpected binding accepted")
 

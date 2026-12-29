@@ -64,12 +64,27 @@ static GxpSsaNode location(uint32_t block, GxpOperand reg, unsigned lane) {
     return n;
 }
 
-static uint32_t read_reg(Builder *b, uint32_t block, const GxpSsaNode *key) {
-    uint32_t barrier = b->work[block].visited;
-    for (uint32_t id = b->work[block].pending; id; id = node(b, id)->previous) {
+static uint32_t read_reg(Builder *b, uint32_t block, const GxpSsaNode *wanted) {
+    GxpSsaNode found = *wanted, *key = &found;
+    uint32_t barrier = b->work[block].visited, last = 0;
+    int copied = 0;
+    for (uint32_t id = b->work[block].pending; id; last = id, id = node(b, id)->previous) {
         const GxpSsaNode *n = node(b, id);
         if (n->number != key->number || n->bank != key->bank) continue;
         if (n->component == key->component) return id;
+        /* OR with zero copies all bits. Look for the packed part in the source
+         * register as it was before the copy. */
+        if (n->kind == GXP_SSA_DEF && n->operation == GXP_IR_OR && n->copy && n->count == 1 && key->component) {
+            const GxpSsaNode *from = node(b, b->g->edges[n->first].value);
+            if (from->bank != GXP_BANK_INTERNAL && !from->component) {
+                key->bank = from->bank;
+                key->number = from->number;
+                copied = 1;
+                continue;
+            }
+        }
+        /* An earlier read of the value on entry changes nothing. */
+        if (n->kind == GXP_SSA_PHI) continue;
         /* Do not forward a stale value through a change of packing. */
         if (n->bank != GXP_BANK_INTERNAL &&
             ((!n->component || !key->component) || (n->component >= 3) != (key->component >= 3))) {
@@ -86,7 +101,9 @@ static uint32_t read_reg(Builder *b, uint32_t block, const GxpSsaNode *key) {
     n.pc = barrier ? node(b, barrier)->pc : UINT32_MAX;
     n.kind = barrier ? GXP_SSA_UNKNOWN : GXP_SSA_PHI;
     uint32_t id = append(b, n);
-    if (!barrier) publish(b, id);
+    if (barrier || !id) return id;
+    if (copied && last) node(b, last)->previous = id; /* Older than every write in this block. */
+    else publish(b, id);
     return id;
 }
 
@@ -109,12 +126,16 @@ static uint32_t guard(Builder *b, uint32_t block, GxpPredicate pred) {
 static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned lane) {
     if (!id) return;
     uint32_t block = node(b, id)->block;
-    /* All four texel lanes depend on both coordinate components. The
+    /* All four texel lanes depend on both coordinate components and a level or bias. The
      * reflected sampler is a resource, not another coordinate. */
     if (op->kind == GXP_IR_SAMPLE) {
         for (unsigned k = 0; k < 2; ++k) {
             GxpSsaNode key = location(block,op->sources[0],k);
             edge(b,id,read_reg(b,block,&key),UINT32_MAX,0,k);
+        }
+        if (op->details.sample.lod && op->sources[2].bank != GXP_BANK_IMMEDIATE) {
+            GxpSsaNode key = location(block,op->sources[2],0);
+            edge(b,id,read_reg(b,block,&key),UINT32_MAX,2,0);
         }
         return;
     }
@@ -133,16 +154,19 @@ static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned 
                 index = (unsigned)(p - letters);
             }
             if (op->kind == GXP_IR_CONVERT && op->source_count == 2 && index >= 2 &&
-                op->sources[1].bank != GXP_BANK_IMMEDIATE &&
-                (src->bank != op->sources[1].bank || src->value != op->sources[1].value ||
-                 (op->write_mask & (op->write_mask + 1)) ||
-                 strncmp(src->swizzle, "xyzw", op->write_mask == 7 ? 3 : 4))) {
+                op->sources[1].bank != GXP_BANK_IMMEDIATE) {
                 slot = 1;
                 src = &op->sources[1];
                 index -= 2;
             }
             if (src->bank == GXP_BANK_IMMEDIATE || src->bank == GXP_BANK_NONE) continue;
             GxpSsaNode key = location(block, *src, index);
+            if (src->bank == GXP_BANK_CONSTANT && gxp_constant(src, index, &key.constant)) {
+                /* Hardware constants never change, so they need no lookup. */
+                key.known = 1;
+                edge(b, id, append(b, key), UINT32_MAX, slot, index);
+                continue;
+            }
             edge(b, id, read_reg(b, block, &key), UINT32_MAX, slot, index);
         }
     }
@@ -265,7 +289,8 @@ static void simplify(Builder *b) {
     int changed;
     do {
         changed = 0;
-        for (uint32_t id = 1; id <= g->node_count; ++id) {
+        /* Later IDs belong to values nearer the entry. Resolve those first. */
+        for (uint32_t id = (uint32_t)g->node_count; id; --id) {
             GxpSsaNode *n = node(b, id);
             if (n->kind != GXP_SSA_PHI || n->alias) continue;
             uint32_t same = 0;
@@ -419,6 +444,28 @@ GxpResult gxp_optimize_ssa(GxpSsaGraph *g, GxpSsaRead *reads, size_t read_count)
             } else if (fold_scalar(&b,n)) changed = 1;
         }
         if (changed) simplify(&b);
+    } while (changed);
+
+    /* A phi carries the format of the read that created it. A raw word copy
+     * reads U32, so take the common format of its definitions instead. */
+    do {
+        changed = 0;
+        for (uint32_t id = 1; id <= g->node_count; ++id) {
+            GxpSsaNode *n = node(&b,id);
+            if (n->kind != GXP_SSA_PHI || n->alias || n->component || n->bank == GXP_BANK_INTERNAL ||
+                n->format != GXP_FMT_U32) continue;
+            GxpFormat format = GXP_FMT_NONE;
+            for (uint32_t j = 0; j < n->count; ++j) {
+                const GxpSsaNode *a = node(&b,resolve(&b,g->edges[n->first+j].value));
+                if (a == n || (a->kind == GXP_SSA_PHI && a->format == GXP_FMT_U32)) continue;
+                if (format && format != a->format) { format = GXP_FMT_NONE; break; }
+                format = a->format;
+            }
+            if (format == GXP_FMT_F32) {
+                n->format = format;
+                changed = 1;
+            }
+        }
     } while (changed);
 
     uint32_t top = 0;

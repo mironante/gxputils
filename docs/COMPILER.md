@@ -21,15 +21,16 @@ GxpResult compile_position(void *buffer, size_t capacity, size_t *size) {
 }
 ```
 
-Call with a null output and zero capacity to obtain the padded size with `GXP_INSUFFICIENT_STORAGE`. Supply distinct output storage, aligned for GXM on Vita, and keep it alive while parsed views or GXM use it. Input is limited to 1 MiB with identifiers up to 127 bytes. Pass the length excluding any trailing NUL. Unsupported syntax returns `GXP_UNSUPPORTED_SOURCE` and an optional byte offset. There is no fallback to packaged shader bytes.
+Call with a null output and zero capacity to obtain the padded size with `GXP_INSUFFICIENT_STORAGE`. Supply distinct output storage, aligned for GXM on Vita, and keep it alive while parsed views or GXM use it. Input is limited to 1 MiB with identifiers up to 127 bytes. Pass the length excluding any trailing NUL. Unsupported syntax returns `GXP_UNSUPPORTED_SOURCE` and an optional byte offset. There is no fallback to packaged shader bytes. Large fragment shaders such as Prism need about 112 KiB of stack, so call the compiler from a thread with at least 128 KiB.
 
 The embedded compiler accepts a subset of Cg with a single `main` function. Its [public test cases](../tests/shaders/) show supported forms.
 
-- Vertex shaders accept a float2 or float4 position. Supported outputs include POSITION, POSITION with COLOR0, and the position plus TEXCOORD0 layout in [cube_v.cg](../examples/vita/cube/cube_v.cg).
+- Vertex shaders accept a float2, float3 or float4 position. They can write POSITION with COLOR0, COLOR1 and TEXCOORD outputs of any width. Return several outputs in a struct. `out` parameters of `void main` are not supported.
+- Declare a sampler with `: TEXUNIT0`. The SDK also accepts one without it.
 - Fragment shaders can use float4 uniforms and `tex2D` on TEXUNIT0. A direct TEXCOORD0 read uses a texture query. Computed float2 coordinates use implicit-LOD F32 sampling. See [composite_f.cg](../tests/shaders/composite_f.cg) and [texture_f.cg](../tests/shaders/texture_f.cg).
 - Expressions include float vectors, constructors, swizzles, scalar broadcast, parentheses, addition, subtraction, multiplication and division. Floating-point division uses a reciprocal followed by multiplication. Decimal literals support a minus sign, decimal point, scientific exponent and optional f suffix. Use at most 15 mantissa digits, an exponent magnitude up to 64 and zero or a normal binary32 value. Initialized local vectors and floats can be `const`. The general path computes in F32 and packs fragment output to half precision. Intermediate half rounding is not modeled.
 - A float4x4 uniform can multiply a vector on either side. `mul(a, mul(b, point))` applies two transforms. Direct position transforms retain the repeated dot-product path.
-- Initialized locals, assignments, nested `if` and `else`, `while` and `for` use scalar `<` and `>` comparisons. A `for` initializer can also declare an integer counter. Assignment, compound assignment and integer increment or decrement work in the update. Loop termination depends on the shader inputs.
+- Initialized locals, assignments, nested `if` and `else`, `while` and `for` use the scalar comparisons `<`, `>`, `<=`, `>=`, `==` and `!=`. Integers support the four ordered forms. A `for` initializer can also declare an integer counter. Assignment, compound assignment and integer increment or decrement work in the update. Loop termination depends on the shader inputs.
 - Read vector lanes and uniform float4 arrays with a zero-based constant or a dynamic scalar converted using `int(expr)`. For example, `int i = int(uv.x * 4.0);` followed by `palette[i]` selects a color. Mutable local vector lanes and whole elements of initialized local arrays accept indexed assignment and compound updates. Local arrays support scalar int, float and float vectors. Initialize every element with braces in Cg or the matching array constructor in GLSL. Uniforms remain read-only. Sampler arrays and writes through multiple nested indices are unsupported. Static out-of-range subscripts fail compilation. For finite dynamic inputs, comparisons select the first element below zero and the last beyond the array. This fallback is specific to the shared source compiler. Keep indices in range for portability.
 - The general emitter is bounded to 768 instruction words before compaction, 120 temporary words and 120 secondary words. Uniform arrays use four secondary words per element, dependent sampling uses four and distinct stored literals use one each. Dynamic selection generates a linear chain of comparisons and branches. Large arrays can exhaust the instruction budget. Includes and arbitrary functions remain unsupported.
 
@@ -55,7 +56,51 @@ gxputils compare local.gxp sdk.gxp
 
 The [color scheduler](../src/compiler/color.h) follows the four fragment outputs through moves and register reuse. It checks for a contiguous uniform vector and a scalar shared by all four lanes. It supports scaling, addition, subtraction in both directions, multiply-add and UV products. For example, `gain * uv.x + uv.y` uses five instructions and no temporary words. The earlier scalar output needed fourteen instructions and sixteen temporary words. The last operation writes the half-precision color directly.
 
-For a chain of UV products, the scheduler groups X before Y and uses F32 until the output operation. It uses an available PA pair for the first product or reserves one temporary word when X must survive and only two PA words are allocated. Reassociation and multiply-add fusion can change floating-point rounding. Swizzled uniforms, different per-channel factors and unsupported control flow retain the ordinary compiler path.
+For a chain of UV products, the scheduler groups X before Y and uses F32 until the output operation. It uses an available PA pair for the first product or reserves one temporary word when X must survive and only two PA words are allocated. Reassociation and multiply-add fusion can change floating-point rounding. Other expressions pass to the [pair scheduler](#generated-schedule-cases) or retain the ordinary compiler path.
+
+### Standalone SDK comparisons
+
+Run `python tools/compare_independent.py gxputils psp2cgc` with the local SDK 3.5.0 compiler. The [generator](../tools/compare_independent.py) writes original Cg sources to a temporary directory. Both compilers receive the same source path. The tool validates each output and checks both instruction streams and the entire GXP file, including identifiers and padding.
+
+| Group | Cases | Coverage |
+| --- | ---: | --- |
+| Arithmetic | 22 | Uniform addition, subtraction, multiplication, UV scaling and multiply-add |
+| Branches | 12 | Early returns selecting two colors using UV, uniform or literal comparisons |
+| Matrices | 8 | Row and column products, distinct matrices in both orders and a matrix square |
+| Texture sampling | 16 | One direct texture query, with optional UV arithmetic, gain and bias |
+| Repeated inputs | 7 | Repeated weighted terms and shared vector factors |
+| Register pressure | 12 | Three through fourteen float4 inputs with alternating X and Y weights |
+
+The C99 compiler follows the four output lanes through scalar moves before choosing a vector schedule. Uniform products and sums can run in the secondary program. For matrix products, the order of writes depends on which input rows are still live. Reassociation and fused arithmetic can change floating-point rounding. The tested early returns use one predicate and a conditional pack. The [generated cases](#generated-schedule-cases) add nested branches and loops. These cases cover specific expression families and do not establish parity for arbitrary Cg programs.
+
+The `independent_sdk_parity` test compiles from the temporary directory using only the source basename and ASCII bytes without a trailing newline. It checks complete files against [SHA-256 digests](../tests/independent.sha256) recorded from `psp2cgc -O3` using the corresponding vertex or fragment profile. The SDK and reference binaries stay local.
+
+### Generated schedule cases
+
+`python tools/compare_pairs.py gxputils psp2cgc` compiles 2,253 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
+
+| Family | Identical | Coverage |
+| --- | ---: | --- |
+| `arithmetic` | 147/147 | Two operands from vectors, single lanes and constants |
+| `multiply_add` | 194/197 | Operand order, literals and swizzles in `a*b+c` |
+| `constants` | 225/225 | Hardware constants and pooled literals |
+| `swizzles` | 977/980 | All 256 lane selections as copies and factors |
+| `constructors` | 96/100 | `float4` from lanes and constants |
+| `chains` | 19/19 | Uniform subexpressions moved to the secondary program |
+| `flat_positions` | 40/41 | float2 positions, with and without a matrix |
+| `interfaces` | 142/180 | Vertex attributes and outputs in different orders |
+| `varyings` | 72/72 | COLOR and TEXCOORD inputs of all widths |
+| `samples` | 112/113 | One texture query with arithmetic or a varying |
+| `branches` | 72/80 | Early returns, selected values and nested conditions |
+| `loops` | 97/99 | `while` loops updating one lane or a vector |
+
+Use `--list` to print the differing sources. Most of them are vertex programs that pack several float2 and float3 attributes into their outputs. These compile to a correct program with another order of instructions.
+
+The [pair scheduler](../src/compiler/pairs.h) rebuilds output expressions from the scalar program and emits one instruction per register pair. [Interpolated inputs](../src/compiler/inputs.h) and [branches and loops](../src/compiler/branches.h) use the same operand rules. If any output has no known schedule, the scalar program stays unchanged. The [named encoders](../src/compiler/encode.h) document the instruction fields.
+
+With `--sdk-header`, unused uniforms and samplers are left out of the parameter table, as in SDK files. The ordinary mode keeps them. Both modes share the schedules.
+
+The `pairs` test checks the identical files against [recorded digests](../tests/pairs.sha256). It also decompiles every case to Cg and GLSL and evaluates the result against the source with random inputs. After changing a family, run the comparison tool with `--record`. The `semantics` test does the same for the public shaders and random expressions. Pass a count for a longer run, for example `python tests/semantics.py gxputils 4000`. The [interpreter](../tests/shader_eval.py) evaluates source text in double precision. It does not model USSE rounding or replace a hardware test.
 
 ### GGX variant comparisons
 
@@ -154,13 +199,56 @@ The [indexed fragment pair](../tests/extended/) checks the high bit of a wrappin
 
 The [fragment compactor](../src/compiler/compact.h) forwards copies within basic blocks, threads unconditional branch chains, eliminates unused scalar writes and assigns noninterfering temporaries to common storage. Texture samples retain aligned four-word destinations. It runs on the supported F32 dependent-sampling subset. Unknown operations, integer conversion sequences, back edges or a larger resulting register footprint keep the original allocation.
 
-### Embedded GLSL
+## SDK-compatible Cg compiler
+
+`gxp_compile_cg_sdk` is a second C99 compiler in [`src/cg`](../src/cg/). It handles Cg in general instead of a fixed set of shader forms, and it aims at the exact files of `psp2cgc` 3.5.0 at `-O3`. The rules come from comparing SDK output for small generated sources.
+
+```c
+static unsigned char memory[4u << 20], output[65536];
+const char *message;
+size_t size, at;
+GxpResult result = gxp_compile_cg_sdk(GXP_STAGE_FRAGMENT, source, length, "color.cg",
+                                      memory, sizeof memory, output, sizeof output,
+                                      &size, &at, &message);
+```
+
+All intermediate data lies in the memory of the caller, so the core still makes no heap allocation. Small shaders take below 1 MiB. `GXP_INSUFFICIENT_MEMORY` asks for more. For rejected sources, `message` explains the reason and `at` is the byte offset, or `SIZE_MAX` when no single place is to blame.
+
+| Area | Supported | Rejected |
+| --- | --- | --- |
+| Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions | Uniform structs and buffers, uniform arrays with computed indices, integer results in colors |
+| Control flow | Loops with constant counts, selections, `if` around one assignment of one operation, early `return`, `discard`, `clip` | Loops on uniforms, longer bodies, `&&` and `\|\|` in conditions |
+| Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs | `tex2Dproj`, gradients, computed `half` coordinates, shadow compares, vertex textures |
+| Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS` | `DEPTH` outputs |
+
+A rejected source returns an error and never a partly written file. The CLI combines the compilers:
+
+- With `--sdk-header`, `gxp_compile_cg_sdk` runs first. The embedded compiler above handles what it rejects.
+- Without the option, open-shacccg runs first, then the embedded compiler, then `gxp_compile_cg_sdk`.
+
+These rules of the SDK can surprise. The compiler follows them.
+
+- A global `const` without `static` is a uniform. Its value in the source is ignored.
+- Library functions take their type from the first argument that decides it. `max(0.0, color)` returns one value and not a vector.
+- An untyped literal takes the precision of the other operand.
+
+A variable that is read before it is written holds zero. The SDK reads whatever the register contains.
+
+The stages follow the file names: `lexer.c` and `parser.c` read the source, `lower.c` and `intrinsics.c` build one graph of single lanes, `rewrite.c` applies the fast-math rewrites, `select.c` and `encode.c` choose instructions and their order, `assign.c` assigns registers and `container.c` writes the file.
+
+### Recorded expressions
+
+The `expressions` test compiles 3,925 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+
+This is not a coverage figure, because only matching expressions are recorded. For random expressions, the share of identical files is between two and four fifths, depending on the family. The others compile to correct code with a different schedule or are rejected.
+
+## Embedded GLSL
 
 `gxp_compile_glsl` uses the same signature and buffer contract as `gxp_compile_cg`. The GLSL 450 frontend and Cg frontend share expression lowering, branches, loop updates, register allocation and GXP writing. The GLSL path checks that every output is assigned before a return and on every path reaching the end of `main`. The [public shaders](../tests/shaders/) show the supported syntax.
 
-- Supply a single `void main()` with explicit layouts. Location 0 carries the vec2 or vec4 position attribute, location 1 the optional UV attribute. Write `gl_Position` and optionally a vec4 color at location 0 or pass through UV at location 2.
+- Supply a single `void main()` with explicit layouts. Location 0 carries the vec2, vec3 or vec4 position attribute, location 1 the optional UV attribute. Write `gl_Position` and optionally a vec4 color at location 0 or pass through UV at location 2.
 - Fragment shaders write a vec4 at location 0. Use `texture(sampler, uv)` with a sampler2D at binding 0 and UV at location 2. A computed vec2 such as `uv * 0.5 + vec2(0.25, -1e-2)` also works. If any coordinate is computed, all samples in the program use the dependent path.
-- Declare vec4 uniforms and fixed-size vec4 arrays in one anonymous-instance block at binding 16 for vertices or 17 for fragments. Use `row_major` for mat4. The parser accepts explicit set 0 and `std140`. Use `matrix * vector`, `vector * matrix` or nested products with parentheses.
+- Declare vec4 uniforms and fixed-size vec4 arrays in one block, with or without an instance name, at binding 16 for vertices or 17 for fragments. A fragment block can use binding 0 when there is no sampler. Use `row_major` for mat4. The parser accepts explicit set 0 and `std140`. Use `matrix * vector`, `vector * matrix` or nested products with parentheses.
 - The same expression and storage limits as embedded Cg apply. The compiler accepts a limited grammar and does not perform full GLSL validation.
 
 Both frontends share the optimized USSE emitter and GXP writer. The desktop CLI uses glslang and open-shacccg for broader language coverage.
@@ -179,7 +267,7 @@ ctest --preset desktop
 
 The first configure runs the [dependency bootstrap](../cmake/BuildShaderDeps.cmake) automatically. It requires network access. To set the initial parallel job count or rebuild after a pin change, run `cmake -Djobs=4 -P cmake/BuildShaderDeps.cmake` before configuring. The previous `compiler` preset remains available for existing build directories and cached SDK paths. Both presets build the same CLI.
 
-Checkouts reside in `build/upstream` and can be shared between Windows and WSL. Each host has its own `build/compiler-<host>/install` directory. The script stops at an existing checkout with a different revision. Move that checkout aside before retrying. No system install or network access is required for subsequent gxputils builds. Verify the checkouts are clean if you edit the dependency sources.
+Checkouts reside in `build/upstream` and can be shared between Windows and WSL. Each host has its own `build/compiler-<host>/install` directory. The script stops at an existing checkout with a different revision. Move that checkout aside before retrying. No system install or network access is required for subsequent gxputils builds. The script adds a null check to the pinned glslang HLSL parser, which otherwise crashes on `u++` for a uniform inside a call. Use the RelWithDebInfo configuration to debug the CLI on Windows, as the dependencies are only built in Release.
 
 | Host and generator | Executable |
 | --- | --- |
@@ -199,7 +287,7 @@ Use a single `main` entry point with explicit locations and descriptor bindings.
 - The cube uploads four matrix rows. Its handwritten GLSL uses a row-major matrix times a column vector. The exported GLSL uses a row vector times a column-major transpose, preserving the dot products.
 - Inputs must fit the GXP compiler's supported operations and resource profiles. A valid Vulkan module can still fail GXP compilation. Exact original source names, half precision behavior and general control flow remain outside the guarantee.
 
-`shader_roundtrip` compares the six public shaders through all three formats and also builds the handwritten GLSL pairs. It checks reflected parameters, descriptors and raw instructions. Local GLSL export tests additionally check the four available private inputs. On reimport, the clear vertex acquired a position semantic and the lighting vertex had flattened attribute names and a different schedule. Their rendering equivalence is unverified.
+`shader_roundtrip` compares the six public shaders through all three formats and also builds the handwritten GLSL pairs. It checks reflected parameters, descriptors and raw instructions. GLSL exports of four private inputs were also checked locally. On reimport, the clear vertex acquired a position semantic and the lighting vertex had flattened attribute names and a different schedule. Their rendering equivalence is unverified.
 
 ## Try a round trip
 
@@ -235,7 +323,7 @@ ctest --preset desktop -R psp2cgc -V
 The setting is cached locally. Clear it with `cmake --preset desktop -UGXP_PSP2CGC`. The SDK compiler is optional and stays outside the repository. The tests use the Vita vertex or fragment profile at optimization level 3.
 
 - `compare_psp2cgc` checks reflected parameters, binding locations, fragment descriptors and raw backend instruction streams for all six public shaders across compilers. It also decompiles each SDK binary, recompiles it with the SDK and requires identical primary and secondary instruction bytes.
-- Each available local Cg/GXP pair gets a `local_psp2cgc_*` regression. The SDK and gxputils builds of **both** the original and reconstructed Cg must match the supplied GXP instruction streams. This also detects differences introduced by using another compiler revision or optimization level.
+- CTest does not use private shaders. Check a local Cg/GXP pair with `tools/check_cg.py` as shown above. It compares the SDK and gxputils builds of **both** the original and reconstructed Cg with the supplied GXP instruction streams, which also detects another compiler revision or optimization level.
 
 The strict comparison uses the declared count and field-relative offset of each stream. It reports the first differing zero-based instruction or a length mismatch. Header identifiers, padding and physical offsets are excluded. The separate gxputils compiler can emit different machine code.
 
@@ -299,7 +387,7 @@ Both source forms were checked against psp2cgc 3.5 and libshacccg 3.0 in Vita3K.
 | Local textured fragment | 6 / 0 | 6 / 0 | Identical |
 | Local lighting vertex | 74 / 53 | 74 / 53 | Identical |
 
-For each of the ten shaders, the runtime compiler produced identical files from original and reconstructed Cg. Backend comparisons require matching instructions and layouts. File flags and padding can differ. The desktop SDK can differ in version and identifier fields. The lighting vertex shader uses 12 primary attribute words, 75 secondary attribute words and 16 temporary words. CTest checks backend streams for all public shaders with either configured reference and for all four local pairs with psp2cgc.
+For each of the ten shaders, the runtime compiler produced identical files from original and reconstructed Cg. Backend comparisons require matching instructions and layouts. File flags and padding can differ. The desktop SDK can differ in version and identifier fields. The lighting vertex shader uses 12 primary attribute words, 75 secondary attribute words and 16 temporary words. CTest checks backend streams for all public shaders with either configured reference.
 
 ### Vertex scheduling
 
@@ -311,7 +399,7 @@ Uniform-only arithmetic runs in the secondary stream. A shared transpose uses ei
 
 The [inverse-lighting schedule](../src/compiler/lighting.hpp) handles a specific combination of non-dependent vertex transforms, inverse-view camera direction, diffuse and specular lighting. The compiler checks the expression graph, output widths and register layout before choosing it. Secondary code shares cofactors and stores three transposed columns in scratch registers. Primary code computes the eye vector first and gathers the last column after shading. A public test varies input and matrix order and checks that changing the camera subtraction bypasses this schedule. This coverage does not imply general instruction parity.
 
-Run `ctest --preset desktop -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produces identical gxputils files on each tested host. When the lighting pair is available, `local_vertex_pair` runs `check_cg.py` with both `--require-pair-bytes` and `--require-backend-streams` to check file equality between compilations and instruction equality with the supplied reference. This test runs without an SDK. Hardware rendering remains unverified.
+Run `ctest --preset desktop -R compiler_math` to evaluate decoded instructions on synthetic inputs. This checks lane selection, arithmetic and bindings using host math. It does not simulate GPU precision, interpolation, texture filtering or scheduling. All four local original/decompiled pairs compiled on Windows and WSL. The complex vertex pair produces identical gxputils files on each tested host. To repeat the check for a local pair, run `tools/check_cg.py` with `--require-pair-bytes` and `--require-backend-streams`. It compares files between compilations and instructions with the supplied reference and needs no SDK. Hardware rendering remains unverified.
 
 ## Pinned source and licensing
 

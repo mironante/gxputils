@@ -52,6 +52,7 @@
       "name": "desktop",
       "configurePreset": "desktop",
       "configuration": "Release",
+      "execution": { "jobs": 8 },
       "output": {
         "outputOnFailure": true
       }

@@ -107,9 +107,14 @@ void packet(uint32_t index, uint32_t pc, const GxpIrPacket* ir, void* context) {
             std::cout << " temps=" << unsigned(op.details.phase.temps) << " wait=" << unsigned(op.details.phase.wait);
         if (op.kind == GXP_IR_EMIT)
             std::cout << " target=" << unsigned(op.details.emit.target);
-        if (op.kind == GXP_IR_TEST || op.kind == GXP_IR_TEST_MASK)
-            std::cout << " alu=" << unsigned(op.details.test.group) << ':' << unsigned(op.details.test.alu)
-                      << " sign=" << unsigned(op.details.test.sign) << " zero=" << unsigned(op.details.test.zero);
+        if (op.kind == GXP_IR_TEST || op.kind == GXP_IR_TEST_MASK) {
+            const auto& test = op.details.test;
+            std::cout << " alu=" << unsigned(test.group) << ':' << unsigned(test.alu);
+            // A scalar test reads one lane. A mask test covers all of them.
+            if (op.kind == GXP_IR_TEST) std::cout << " channel=" << "xyzw"[test.channel & 3];
+            else std::cout << " mask_type=" << unsigned(test.mask_type);
+            std::cout << " sign=" << unsigned(op.details.test.sign) << " zero=" << unsigned(op.details.test.zero);
+        }
         if (op.kind == GXP_IR_SAMPLE)
             std::cout << " dim=" << unsigned(op.details.sample.dimension) << " lod=" << unsigned(op.details.sample.lod);
         if (op.transfer_count)

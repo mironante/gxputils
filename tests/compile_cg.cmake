@@ -18,7 +18,7 @@ function(check_shader fixture stage)
     execute_process(COMMAND "${CLI}" compile "${source}" --stage "${stage}" -o "${binary}"
                     RESULT_VARIABLE rc ERROR_VARIABLE diagnostic)
     file(SHA256 "${binary}" after)
-    if(NOT rc EQUAL 1 OR NOT before STREQUAL after OR NOT diagnostic MATCHES "cannot create")
+    if(NOT rc EQUAL 1 OR NOT before STREQUAL after OR NOT diagnostic MATCHES "output file exists")
         message(FATAL_ERROR "Existing binary was not protected")
     endif()
     file(REMOVE "${source}" "${binary}")
@@ -32,4 +32,5 @@ execute_process(COMMAND "${CLI}" compile "${dir}/bad.cg" --stage vertex -o "${di
 if(NOT rc EQUAL 1 OR EXISTS "${dir}/bad.gxp" OR NOT diagnostic MATCHES "open-shacccg")
     message(FATAL_ERROR "Invalid Cg was not rejected: ${diagnostic}")
 endif()
-file(REMOVE "${dir}/bad.cg")
+# A failed run stops earlier and keeps its folder for inspection.
+file(REMOVE_RECURSE "${dir}")

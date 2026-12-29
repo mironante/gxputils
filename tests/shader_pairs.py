@@ -48,7 +48,7 @@ def compile_pair(path, tmp):
 def check_desktop(name, cg, glsl):
     if cg == glsl:
         return
-    if name in ("quad_v", "sprite_v") and streams(cg) == streams(glsl):
+    if name == "sprite_v" and streams(cg) == streams(glsl):
         return
     if name == "project_v":
         primary, secondary = streams(cg)

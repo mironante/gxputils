@@ -1,0 +1,881 @@
+#include "terms.h"
+#include <string.h>
+
+/* The graph of lanes becomes vector operations. */
+
+static const uint32_t selector_bits[] = {0,0x3f800000u,0x40000000u,0x3f000000u};
+
+static Term *add_term(Program *p, TermKind kind, unsigned base, unsigned width) {
+    Term *t = NEW(p->cg,Term);
+    t->kind = (uint8_t)kind;
+    t->base = (uint8_t)base;
+    t->width = (uint8_t)width;
+    t->live = (uint8_t)((1u<<width)-1);
+    *PUSH(p->cg,p->terms) = t;
+    return t;
+}
+
+static int same_use(const Use *a, const Use *b, unsigned lanes) {
+    return a->of == b->of && a->negative == b->negative && a->absolute == b->absolute && !memcmp(a->lane,b->lane,lanes);
+}
+
+int term_same_block(const Program *p, uint32_t a, uint32_t b) {
+    const Graph *g = p->graph;
+    return g->blocks.count < 2 || a >= g->nodes.count || b >= g->nodes.count || g->nodes.items[a].block == g->nodes.items[b].block;
+}
+/* Where the blocks of the selection at place begin. */
+uint32_t term_opens(const Program *p, uint32_t place) {
+    for (uint32_t i = 0; i < p->cuts.count; ++i) if (p->cuts.items[i].place == place) return p->cuts.items[i].opens;
+    return place;
+}
+int term_stays(const Program *p, uint32_t place) {
+    for (uint32_t i = 0; i < p->cuts.count; ++i) if (p->cuts.items[i].wide && place && place < p->cuts.items[i].opens) return 1;
+    return 0;
+}
+int term_is_early(const Program *p, const Term *leaf, unsigned lane) {
+    for (uint32_t i = 0; i < p->early_reads.count; ++i) if (p->early_reads.items[i].leaf == leaf && (lane > LANE_W || p->early_reads.items[i].lane == lane)) return 1;
+    return 0;
+}
+int term_is_cut(const Program *p, uint32_t a, uint32_t b) {
+    for (uint32_t i = 0; i < p->cuts.count; ++i) if (a < p->cuts.items[i].place && p->cuts.items[i].place < b) return 1;
+    return 0;
+}
+Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place) {
+    Term model = {0};
+    model.kind = (uint8_t)kind;
+    model.width = (uint8_t)width;
+    model.lanes = kind == TERM_DOT ? (uint8_t)width : 0;
+    unsigned lanes = kind == TERM_DOT ? width : term_reads(&model);
+    if (kind == TERM_DOT) width = 1;
+    for (uint32_t i = p->terms.count; i-- > 0;) {
+        Term *t = p->terms.items[i];
+        if (t->kind != kind || t->base != base || t->width != width || t->count != count || t->lanes != model.lanes) continue;
+        unsigned k = 0;
+        while (k < count && same_use(t->in+k,in+k,lanes)) ++k;
+        if (k == count) return t;
+    }
+    Term *t = add_term(p,kind,base,width);
+    t->count = (uint8_t)count;
+    t->lanes = model.lanes;
+    t->place = place;
+    memcpy(t->in,in,count*sizeof *in);
+    return t;
+}
+
+Term *term_sample(Program *p, const Term *like, const Use *in, unsigned count) {
+    for (uint32_t i = p->terms.count; i-- > 0;) {
+        Term *t = p->terms.items[i];
+        if (t->kind != TERM_SAMPLE || t->leaf != like->leaf || t->lookup != like->lookup || t->lanes != like->lanes || t->base != like->base || t->count != count) continue;
+        unsigned k = 0;
+        while (k < count && same_use(t->in+k,in+k,like->lanes)) ++k;
+        if (k == count) return t;
+    }
+    Term *t = add_term(p,TERM_SAMPLE,like->base,4);
+    t->leaf = like->leaf;
+    t->lookup = like->lookup;
+    t->lanes = like->lanes;
+    t->place = like->place;
+    t->count = (uint8_t)count;
+    t->stored = 1;
+    memcpy(t->in,in,count*sizeof *in);
+    return t;
+}
+
+Term *term_constants(Program *p, unsigned base, const uint32_t *bits, unsigned width) {
+    for (uint32_t i = 0; i < p->terms.count; ++i) {
+        Term *t = p->terms.items[i];
+        if (t->kind == TERM_LITERAL && t->base == base && t->width == width && !memcmp(t->bits,bits,width*sizeof *bits)) return t;
+    }
+    Term *t = add_term(p,TERM_LITERAL,base,width);
+    memcpy(t->bits,bits,width*sizeof *bits);
+    return t;
+}
+
+Ref term_literal(Program *p, unsigned base, uint32_t bits) { return (Ref){term_constants(p,base,&bits,1),0,0,0,0}; }
+
+static uint32_t modified(uint32_t bits, int negative, int absolute) {
+    if (absolute) bits &= 0x7fffffffu;
+    return negative ? bits ^ 0x80000000u : bits;
+}
+
+int term_constant(const Use *u, unsigned k, uint32_t *bits) {
+    if (u->lane[k] >= LANE_0) *bits = selector_bits[u->lane[k]-LANE_0];
+    else if (u->of->kind == TERM_LITERAL) *bits = u->of->bits[u->lane[k]];
+    else return 0;
+    *bits = modified(*bits,u->negative,u->absolute);
+    return 1;
+}
+
+int term_is_uniform(const Term *t) {
+    if (t->kind == TERM_UNIFORM || t->kind == TERM_LITERAL) return 1;
+    if (term_is_leaf(t)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (!term_is_uniform(t->in[k].of)) return 0;
+    return 1;
+}
+int term_is_spread(const Term *t, unsigned k) {
+    const Use *u = t->in+k;
+    if (term_is_choice(t) && !k) return 0;
+    return u->of->width == 1 && term_is_pair(u->of) && !u->of->narrow && !u->of->single && !u->absolute && (!u->negative || t->kind == TERM_ADD) && term_is_uniform(u->of);
+}
+
+Ref term_ref(Program *p, const Use *u, unsigned k) {
+    uint32_t bits;
+    if (term_constant(u,k,&bits)) {
+        int with = u->negative && u->of->kind != TERM_LITERAL && !p->cg->fragment; /* it keeps the sign it has with the other lanes */
+        Ref r = term_literal(p,u->of->base,with ? bits^0x80000000u : bits);
+        r.negative = (uint8_t)with;
+        return r;
+    }
+    if (u->of->kind == TERM_JOIN) {
+        Ref r = term_ref(p,u->of->in+u->lane[k],0);
+        if (u->absolute) { r.absolute = 1; r.negative = 0; }
+        r.negative ^= u->negative;
+        if (r.of->kind == TERM_LITERAL) return term_literal(p,r.of->base,modified(r.of->bits[r.lane],r.negative,r.absolute));
+        return r;
+    }
+    return (Ref){u->of,u->lane[k],u->negative,u->absolute,0};
+}
+
+int cg_constant_lane(uint32_t bits) {
+    for (unsigned i = 0; i < 4; ++i) if (bits == selector_bits[i]) return (int)(LANE_0+i);
+    return -1;
+}
+
+Use term_use(Program *p, const Ref *lanes, unsigned count) {
+    Use u = {0};
+    const Ref *first = NULL;
+    unsigned constants = 0, signs = 0;
+    int same = 1, selectors = 1, selected = 1, negative = 0;
+    for (unsigned i = 0; i < count && !negative; ++i) negative = lanes[i].of->kind != TERM_LITERAL && lanes[i].negative;
+#define VALUE(r) modified((r)->of->bits[(r)->lane],(r)->negative,(r)->absolute)
+#define UNSIGNED(r) ((r)->of->bits[(r)->lane]<<1 ? (r)->of->bits[(r)->lane] : 0) /* the constant without the sign of the operand */
+    for (unsigned i = 0; i < count; ++i) {
+        const Ref *r = lanes+i;
+        selected = selected && r->selected;
+        if (r->of->kind == TERM_LITERAL) {
+            /* The sign of the operand also applies to constants, so they are negated with it or zeros. */
+            int with = negative && (r->negative || !(VALUE(r)<<1));
+            ++constants;
+            signs += (unsigned)with;
+            selectors = selectors && cg_constant_lane(with ? UNSIGNED(r) : VALUE(r)) >= 0;
+        } else if (!first) first = r;
+        else same = same && r->of == first->of && r->negative == first->negative && r->absolute == first->absolute;
+    }
+    if (first && same && selectors && (!constants || !first->negative || signs == constants)) {
+        u.of = first->of;
+        u.negative = first->negative;
+        u.absolute = first->absolute;
+        u.selected = (uint8_t)selected;
+        for (unsigned i = 0; i < count; ++i)
+            u.lane[i] = lanes[i].of->kind != TERM_LITERAL ? lanes[i].lane : (uint8_t)cg_constant_lane(negative ? UNSIGNED(lanes+i) : VALUE(lanes+i));
+    } else if (!first) {
+        uint32_t bits[4];
+        unsigned n = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned k = 0;
+            while (k < n && bits[k] != VALUE(lanes+i)) ++k;
+            if (k == n) bits[n++] = VALUE(lanes+i);
+            u.lane[i] = (uint8_t)k;
+        }
+        u.of = term_constants(p,lanes[0].of->base,bits,n);
+    } else {
+        Use in[4] = {{0}};
+        uint32_t place = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            in[i] = (Use){lanes[i].of,{lanes[i].lane,0,0,0},lanes[i].negative,lanes[i].absolute,0,0,0,0,0,0};
+            if (lanes[i].of->kind == TERM_LITERAL && (lanes[i].negative || lanes[i].absolute)) in[i] = (Use){term_literal(p,lanes[i].of->base,VALUE(lanes+i)).of,{0,0,0,0},0,0,0,0,0,0,0,0};
+            if (lanes[i].of->place > place) place = lanes[i].of->place;
+        }
+        u.of = term_make(p,TERM_JOIN,first->of->base,count,in,count,place);
+        for (unsigned i = 0; i < count; ++i) u.lane[i] = (uint8_t)i;
+    }
+    for (unsigned i = count; i < 4; ++i) u.lane[i] = 0;
+#undef VALUE
+#undef UNSIGNED
+    return u;
+}
+
+Use term_pick(const Use *u, const uint8_t *lanes, unsigned count) {
+    Use out = *u;
+    for (unsigned i = 0; i < 4; ++i) out.lane[i] = i < count ? u->lane[lanes[i]] : 0;
+    return out;
+}
+
+/* The one value in all lanes. */
+static int splat(const Ref *lanes, unsigned width, uint32_t *bits) {
+    for (unsigned i = 0; i < width; ++i) {
+        if (lanes[i].of->kind != TERM_LITERAL || lanes[i].of->bits[lanes[i].lane] != lanes[0].of->bits[lanes[0].lane]) return 0;
+    }
+    *bits = lanes[0].of->bits[lanes[0].lane];
+    return 1;
+}
+
+static void fill(Program *p, unsigned base, uint32_t bits, unsigned width, Ref *out) {
+    for (unsigned i = 0; i < width; ++i) out[i] = term_literal(p,base,bits);
+}
+
+static void term_lanes(Term *t, Ref *out) { for (unsigned i = 0; i < t->width; ++i) out[i] = (Ref){t,(uint8_t)i,0,0,0}; }
+
+static int is_zero(const Ref *r) { return r->of->kind == TERM_LITERAL && !(r->of->bits[r->lane]<<1); }
+static void operation(Program *p, TermKind kind, unsigned base, unsigned width, const Ref *a, const Ref *b, uint32_t place, Ref *out) {
+    const Ref *x[2] = {a,b};
+    uint32_t bits[2] = {0,0};
+    int known[2] = {splat(a,width,bits),splat(b,width,bits+1)};
+    for (unsigned k = 0; k < 2; ++k) {
+        if (!known[1-k]) continue;
+        uint32_t c = bits[1-k];
+        if ((kind == TERM_MUL && c == 0x3f800000u) || (kind == TERM_ADD && !(c & 0x7fffffffu))) {
+            memcpy(out,x[k],width*sizeof *out);
+            return;
+        }
+        if (kind == TERM_MUL && !(c & 0x7fffffffu)) {
+            fill(p,base,0,width,out);
+            return;
+        }
+    }
+    Use in[2] = {term_use(p,x[0],width),term_use(p,x[1],width)};
+    term_lanes(term_make(p,kind,base,width,in,2,place),out);
+}
+
+static const Ref *node_lanes(Program *p, uint32_t index);
+
+static void operand_lanes(Program *p, const Operand *in, unsigned count, Ref *out) {
+    int signs = !p->cg->fragment, others = 0; /* constants keep a sign that all lanes have */
+    for (unsigned i = 0; i < count; ++i) {
+        int known = cg_node(p->graph,in->lane[i])->op == OP_CONSTANT;
+        signs = signs && (known || in->lane[i].negative);
+        others += !known;
+    }
+    signs = signs && others;
+    for (unsigned i = 0; i < count; ++i) {
+        Lane l = in->lane[i];
+        const Node *n = cg_node(p->graph,l);
+        if (n->op == OP_UNIFORM) {
+            const Uniform *u = p->graph->uniforms.items+n->value;
+            const Type *t = u->type;
+            while (t->base == BASE_ARRAY) t = t->element;
+            if (t->base == BASE_STRUCT) cg_fail(p->cg,n->at,"uniform structs are not supported");
+            unsigned columns = t->columns ? t->columns : 1;
+            uint32_t row = l.lane/columns;
+            Term *term = NULL;
+            for (uint32_t k = 0; k < p->terms.count && !term; ++k) {
+                Term *x = p->terms.items[k];
+                if (x->kind == TERM_UNIFORM && x->leaf == n->value && x->row == row) term = x;
+            }
+            if (!term) {
+                term = add_term(p,TERM_UNIFORM,t->base,columns);
+                term->leaf = (uint16_t)n->value;
+                term->row = row;
+            }
+            out[i] = (Ref){term,(uint8_t)(l.lane%columns),0,0,0};
+        } else out[i] = node_lanes(p,l.node)[l.lane];
+        if (l.absolute) { out[i].absolute = 1; out[i].negative = 0; }
+        out[i].negative ^= (uint8_t)l.negative;
+        out[i].selected = (uint8_t)l.selected;
+        if (out[i].of->kind == TERM_LITERAL && !(signs && l.negative && !l.absolute))
+            out[i] = term_literal(p,out[i].of->base,modified(out[i].of->bits[out[i].lane],out[i].negative,out[i].absolute));
+    }
+}
+
+/* The iterator reads the texture when the coordinate is a plain input. */
+static int is_iterated(const Program *p, const Node *n) {
+    const Lane *l = n->in->lane;
+    const Node *input = cg_node(p->graph,*l);
+    unsigned need = p->graph->uniforms.items[n->value].type->base == BASE_SAMPLERCUBE ? 3 : 2;
+    static const uint8_t projected[] = {0,1,3};
+    if (n->detail != TEXTURE_PLAIN && n->detail != TEXTURE_PROJECTED) return 0;
+    for (const Node *x = p->graph->nodes.items; x < n; ++x) if (x->op == OP_KILL) return 0; /* only surviving fragments read it */
+    if (n->detail == TEXTURE_PROJECTED && (n->stride != 3 || need != 2)) return 0;
+    if (input->op != OP_INPUT || !cg_is_coordinate(p->graph->inputs.items[input->value].semantic)) return 0;
+    for (unsigned i = 0; i < need; ++i) if (l[i].node != l->node || l[i].negative || l[i].absolute || l[i].lane != i) return 0;
+    if (n->detail == TEXTURE_PROJECTED) return n->in[1].lane[0].node == l->node && !n->in[1].lane[0].negative && !n->in[1].lane[0].absolute && n->in[1].lane[0].lane == projected[2];
+    return n->stride == need;
+}
+Term *term_iterated(Program *p, const Term *like, const Use *in) {
+    const Term *x = in->of;
+    if (like->lookup != TEXTURE_PLAIN || x->kind != TERM_INPUT || in->negative || in->absolute || !cg_is_coordinate(p->graph->inputs.items[x->leaf].semantic)) return NULL;
+    for (unsigned l = 0; l < like->lanes; ++l) if (in->lane[l] != l) return NULL;
+    for (uint32_t i = 0; i < like->place && i < p->graph->nodes.count; ++i) if (p->graph->nodes.items[i].op == OP_KILL) return NULL;
+    for (uint32_t i = 0; i < p->queries.count; ++i) {
+        const Query *q = p->queries.items+i;
+        if (q->sampler == like->leaf && q->input == x->leaf && q->lookup == TEXTURE_PLAIN) return q->term->base == like->base ? q->term : NULL;
+    }
+    Term *t = add_term(p,TERM_QUERY,like->base,4);
+    t->leaf = (uint16_t)p->queries.count;
+    t->place = like->place;
+    *PUSH(p->cg,p->queries) = (Query){like->leaf,x->leaf,TEXTURE_PLAIN,4,t,0,0,0,0};
+    return t;
+}
+static Term *query(Program *p, const Node *n, uint32_t index) {
+    uint16_t input = (uint16_t)cg_node(p->graph,n->in->lane[0])->value;
+    for (uint32_t i = 0; i < p->queries.count; ++i) {
+        const Query *q = p->queries.items+i;
+        if (q->sampler != n->value || q->input != input || q->lookup != n->detail) continue;
+        if (p->reads[index] & READ_FLOAT) q->term->base = BASE_FLOAT;
+        return q->term;
+    }
+    Term *t = add_term(p,TERM_QUERY,p->reads[index] & READ_FLOAT ? BASE_FLOAT : n->base,n->width);
+    t->leaf = (uint16_t)p->queries.count;
+    t->place = index;
+    *PUSH(p->cg,p->queries) = (Query){(uint16_t)n->value,input,n->detail,n->width,t,0,0,0,0};
+    return t;
+}
+
+/* The program reads the texture. A projected coordinate is divided first. */
+static void sample(Program *p, const Node *n, uint32_t index, Ref *out) {
+    Term like = {0};
+    Use in[2];
+    Ref a[4], b[4];
+    unsigned cube = p->graph->uniforms.items[n->value].type->base == BASE_SAMPLERCUBE, need = cube ? 3 : 2;
+    int packed = n->detail == TEXTURE_BIAS || n->detail == TEXTURE_LEVEL;
+    if (!p->cg->fragment || (p->graph->uniforms.items[n->value].type->base != BASE_SAMPLER2D && !cube) ||
+        !(packed ? n->stride == 4 : n->detail == TEXTURE_PLAIN && n->stride == need)) cg_fail(p->cg,n->at,"this lookup is not supported");
+    like.leaf = (uint16_t)n->value;
+    like.lookup = n->detail;
+    like.lanes = (uint8_t)need;
+    like.base = p->reads[index] & READ_FLOAT ? BASE_FLOAT : n->base;
+    like.place = index;
+    operand_lanes(p,n->in,need,a);
+    in[0] = term_use(p,a,need);
+    if (packed) {
+        operand_lanes(p,n->in+1,1,b);
+        for (unsigned l = 1; l < need; ++l) b[l] = b[0];
+        in[1] = term_use(p,b,need);
+    }
+    for (unsigned k = 0; k < 1u+(unsigned)packed; ++k) if (in[k].of->base != BASE_FLOAT) cg_fail(p->cg,n->at,"only float coordinates are supported");
+    term_lanes(term_sample(p,&like,in,1u+(unsigned)packed),out);
+}
+
+/* An operation on vectors only makes the first lane of a variable available. */
+static int knows(const Term *t, unsigned lane, int single, const Ref *x, int below, unsigned *budget) {
+    if (t == x->of || (t->kind == TERM_QUERY && x->of->kind == TERM_QUERY && t->web && t->web == x->of->web)) return single ? lane == x->lane || (below && term_is_leaf(t) && lane > x->lane) : !x->lane;
+    if (term_is_leaf(t) || !*budget) return 0;
+    --*budget;
+    for (unsigned k = 0; k < t->count; ++k) if (knows(t->in[k].of,t->in[k].lane[lane < 4 && t->width > 1 ? lane : 0],term_reads(t) == 1,x,below,budget)) return 1;
+    return 0;
+}
+int term_knows(const Term *t, unsigned lane, const Ref *x, int below) {
+    unsigned budget = 256;
+    return knows(t,lane,1,x,below,&budget);
+}
+/* Whether a difference of the sides decides without a register of its own for the value. */
+static int is_near(const Ref *x, const Ref *side) {
+    if (x->negative || x->absolute) return 0;
+    return (x->of->kind == TERM_QUERY && !x->lane) || term_knows(side[0].of,side[0].lane,x,1) || term_knows(side[1].of,side[1].lane,x,1);
+}
+/* Whether an operation before the selection n has read a lane. One on vectors only makes the first lane available. */
+static int is_read_before(const Program *p, const Node *n, uint32_t index, Lane l) {
+    const Graph *g = p->graph;
+    unsigned op = cg_node(g,l)->op;
+    if (l.negative || l.absolute) return 0;
+    if (op != OP_INPUT && op != OP_UNIFORM && op != OP_TEXTURE) return 0;
+    for (uint32_t i = 0; i < g->looks.count && !(l.lane%4); ++i) {
+        const Look *x = g->looks.items+i;
+        if (x->at <= n->in[0].lane[0].node && x->block == n->block && x->lane.node == l.node && x->lane.lane/4 == l.lane/4) return 1;
+    }
+    for (uint32_t i = 0; i < index; ++i) {
+        const Node *x = g->nodes.items+i;
+        if (!p->reads[i] || x->block != n->block || x->op == OP_SELECT || x->op == OP_PHI || x->op == OP_CONVERT || (x->op == OP_TEXTURE && is_iterated(p,x))) continue;
+        unsigned width = x->op == OP_DOT ? x->value : x->op == OP_TEXTURE ? 1 : x->width;
+        for (unsigned k = 0; k < x->count; ++k) {
+            const Lane *in = x->in[k].lane;
+            int even = 1, found = 0;
+            for (unsigned m = 0; m < width && m < 4; ++m) {
+                even = even && in[m].node == in[0].node && in[m].lane == in[0].lane;
+                found = found || (in[m].node == l.node && in[m].lane/4 == l.lane/4);
+            }
+            if (found && (!(l.lane%4) || (even && in[0].lane == l.lane))) return 1;
+        }
+    }
+    return 0;
+}
+static int is_same(const Ref *a, const Ref *b) { return a->of == b->of && a->lane == b->lane && a->negative == b->negative && a->absolute == b->absolute; }
+/* Selects by the sign of a difference, as long as every lane has its own condition or both values are constants. */
+static int is_computed(const Ref *r) { return !term_is_leaf(r->of) && r->of->kind != TERM_ONE && r->of->kind != TERM_COPY; }
+static void choice(Program *p, const Node *n, uint32_t index, const Operand *when, const Ref *yes, const Ref *no, Ref *out) {
+    static const uint8_t turned[] = {[REL_EQ] = REL_EQ, [REL_NE] = REL_NE, [REL_LT] = REL_GT, [REL_LE] = REL_GE, [REL_GT] = REL_LT, [REL_GE] = REL_LE};
+    const Graph *g = p->graph;
+    const Node *first = cg_node(g,when->lane[0]);
+    unsigned base = 0, relation = first->detail, spread = 1, constants = 1, zeros[2] = {1,1}, negative = 1;
+    Ref side[2][4], d[4], minus[4];
+    for (unsigned i = 0; i < n->width; ++i) {
+        const Node *c = cg_node(g,when->lane[i]);
+        if (c->op != OP_COMPARE || c->detail != relation) cg_fail(p->cg,n->at,"this condition is not supported");
+        base = cg_node(g,c->in[0].lane[when->lane[i].lane])->base;
+        if (base != BASE_FLOAT && base != BASE_HALF) cg_fail(p->cg,n->at,"this condition is not supported");
+        for (unsigned k = 0; k < 2; ++k) {
+            Operand v = {0};
+            v.lane[0] = c->in[k].lane[when->lane[i].lane];
+            operand_lanes(p,&v,1,side[k]+i);
+            zeros[k] = zeros[k] && is_zero(side[k]+i);
+        }
+        spread = spread && cg_same(when->lane[i],when->lane[0]);
+        constants = constants && yes[i].of->kind == TERM_LITERAL && no[i].of->kind == TERM_LITERAL;
+    }
+    int equal = spread;
+    for (unsigned i = 1; i < n->width; ++i) equal = equal && is_same(yes,yes+i) && is_same(no,no+i);
+    if (equal && n->width > 1 && n->base != BASE_BOOL) { /* one lane is selected for all */
+        Node one = *n;
+        one.width = 1;
+        choice(p,&one,index,when,yes,no,out);
+        for (unsigned i = 1; i < n->width; ++i) out[i] = out[0];
+        return;
+    }
+    if (zeros[0] && !zeros[1]) {
+        Ref x[4];
+        memcpy(x,side[0],sizeof x);
+        memcpy(side[0],side[1],sizeof x);
+        memcpy(side[1],x,sizeof x);
+        relation = turned[relation];
+        zeros[1] = 1;
+    }
+    const Ref sides[2] = {*side[0],*side[1]};
+    int known[2] = {yes->of->kind == TERM_LITERAL || is_same(yes,side[0]) || is_same(yes,side[1]) || is_near(yes,sides),no->of->kind == TERM_LITERAL || is_same(no,side[0]) || is_same(no,side[1]) || is_near(no,sides)};
+    for (unsigned k = 0; k < 2; ++k) if (n->op == OP_SELECT && n->width == 1 && !known[k]) known[k] = is_read_before(p,n,index,n->in[1+k].lane[0]);
+    int alone = n->width == 1 && !constants && (!known[0] || !known[1]);
+    int uniform = term_is_uniform(yes->of) && term_is_uniform(no->of) && term_is_uniform(side[0]->of) && term_is_uniform(side[1]->of);
+    if (p->cg->fragment && n->op == OP_SELECT && spread && !constants && !uniform && (n->width > 1 || !known[0] || !known[1])) *PUSH(p->cg,p->cuts) = (Cut){index,when->lane[0].node,n->width > 1};
+    int computed = p->cg->fragment && base == BASE_FLOAT && spread && (is_computed(yes) || is_computed(no));
+    if (p->cg->fragment && n->base == BASE_HALF && base == BASE_FLOAT && spread) /* a value that is converted counts as well */
+        computed = computed || (yes->of->base == BASE_FLOAT && yes->of->kind != TERM_LITERAL) || (no->of->base == BASE_FLOAT && no->of->kind != TERM_LITERAL);
+    if (((spread && n->width > 1) || alone) && (!zeros[1] || computed || (p->cg->fragment && side[0]->absolute))) { /* a comparison of its own gives a mask */
+        static const uint8_t kinds[] = {[REL_EQ] = TERM_MASK_EQ, [REL_NE] = TERM_MASK_NE, [REL_LT] = TERM_MASK_LT, [REL_LE] = TERM_MASK_LE, [REL_GT] = TERM_MASK_GT, [REL_GE] = TERM_MASK_GE};
+        Use of[2] = {term_use(p,side[0],1),term_use(p,side[1],1)};
+        Ref mask = {term_make(p,(TermKind)kinds[relation],base,1,of,2,index),0,0,0,0}, lanes[4] = {mask,mask,mask,mask};
+        Use uses[3] = {term_use(p,lanes,n->width),term_use(p,yes,n->width),term_use(p,no,n->width)};
+        term_lanes(term_make(p,TERM_IF_NE,n->base,n->width,uses,3,index),out);
+        return;
+    }
+    if (n->width == 1 && !constants && !zeros[1] && n->base != BASE_HALF && (!known[0] || !known[1]))
+        cg_fail(p->cg,n->at,"this selection is not supported");
+    memcpy(minus,side[1],sizeof minus);
+    for (unsigned i = 0; i < n->width; ++i) minus[i].negative ^= 1;
+    for (unsigned i = 0; i < n->width; ++i) if (side[1][i].of->kind == TERM_LITERAL && !zeros[1]) *PUSH(p->cg,p->compared) = side[1][i].of->bits[side[1][i].lane];
+    if (zeros[1]) memcpy(d,side[0],sizeof d);
+    else {
+        operation(p,TERM_ADD,base,n->width,side[0],minus,index,d);
+        for (unsigned i = 0; i < n->width; ++i) if (d[i].of->kind == TERM_ADD && d[i].of->place == index) d[i].of->difference = 1;
+    }
+    for (unsigned i = 0; i < n->width; ++i) negative = negative && d[i].negative && !d[i].absolute;
+    if (negative) {
+        for (unsigned i = 0; i < n->width; ++i) d[i].negative = 0;
+        relation = turned[relation];
+    }
+    int turn = relation == REL_GT || relation == REL_GE;
+    unsigned kind = relation == REL_EQ ? TERM_IF_EQ : relation == REL_NE ? TERM_IF_NE : relation == REL_LT || relation == REL_GE ? TERM_IF_LT : TERM_IF_LE;
+    Use in[3] = {term_use(p,d,n->width),term_use(p,turn ? no : yes,n->width),term_use(p,turn ? yes : no,n->width)};
+    term_lanes(term_make(p,(TermKind)kind,n->base,n->width,in,3,index),out);
+}
+
+/* An if statement whose body holds no other statement of its kind and nothing that has to run in it. */
+typedef struct { Lane condition; unsigned yes, both; uint32_t body; } Decision;
+static Decision decision(const Program *p, uint16_t block) {
+    const Graph *g = p->graph;
+    const Block *join = g->blocks.items+block, *head = NULL;
+    Decision d = {{0,0,0,0,0},0,1,0};
+    uint16_t top[2];
+    if (join->from.count != 2) cg_fail(p->cg,NULL,"branches are not supported");
+    for (unsigned i = 0; i < 2; ++i) {
+        const Block *b = g->blocks.items+join->from.items[i];
+        int alone = b->to[1] == NO_BLOCK;
+        if (alone && b->from.count != 1) cg_fail(p->cg,NULL,"branches are not supported");
+        top[i] = alone ? b->from.items[0] : join->from.items[i];
+        d.both = d.both && alone;
+    }
+    head = g->blocks.items+top[0];
+    if (top[0] != top[1] || head->to[1] == NO_BLOCK) cg_fail(p->cg,NULL,"branches are not supported");
+    d.condition = head->condition;
+    d.yes = join->from.items[0] == head->to[0] || (join->from.items[0] == top[0] && head->to[0] == block) ? 0 : 1;
+    for (uint32_t i = g->nodes.count; i-- > 0;) {
+        const Node *n = g->nodes.items+i;
+        if (n->block != join->from.items[0] && n->block != join->from.items[1]) continue;
+        if (n->block == top[0]) continue;
+        if (n->op == OP_KILL || n->op == OP_DDX || n->op == OP_DDY || (n->op == OP_TEXTURE && !is_iterated(p,n))) cg_fail(p->cg,n->at,"branches are not supported");
+        d.body = i;
+    }
+    return d;
+}
+
+static const Ref *node_lanes(Program *p, uint32_t index) {
+    const Node *n = p->graph->nodes.items+index;
+    Ref *out = p->lanes+4*index, a[4], b[4], c[4];
+    uint32_t known = p->terms.count;
+    if (out->of) return out;
+    if (n->base != BASE_FLOAT && n->base != BASE_HALF) cg_fail(p->cg,n->at,"only values of real numbers are supported");
+    if (n->base == BASE_HALF && !p->cg->fragment) cg_fail(p->cg,n->at,"only float operations are supported");
+    switch (n->op) {
+    case OP_TEXTURE:
+        if (is_iterated(p,n)) term_lanes(query(p,n,index),out);
+        else sample(p,n,index,out);
+        break;
+    case OP_SELECT:
+        operand_lanes(p,n->in+1,n->width,a);
+        operand_lanes(p,n->in+2,n->width,b);
+        choice(p,n,index,n->in,a,b,out);
+        break;
+    case OP_PHI: {
+        Decision d = decision(p,n->block);
+        Operand when;
+        for (unsigned i = 0; i < 4; ++i) when.lane[i] = d.condition;
+        operand_lanes(p,n->in+d.yes,n->width,a);
+        operand_lanes(p,n->in+(1-d.yes),n->width,b);
+        choice(p,n,index,&when,a,b,out);
+        if (term_is_choice(out->of)) {
+            out->of->body = d.body ? d.body : index;
+            out->of->both = (uint8_t)d.both;
+            out->of->returned = n->block == p->graph->finish;
+        }
+        break;
+    }
+    case OP_CONVERT:
+        if (cg_node(p->graph,n->in[0].lane[0])->base == BASE_BOOL) {
+            fill(p,n->base,0x3f800000u,n->width,a);
+            fill(p,n->base,0,n->width,b);
+            choice(p,n,index,n->in,a,b,out);
+            break;
+        }
+        operand_lanes(p,n->in,n->width,a);
+        for (unsigned i = 0; i < n->width; ++i) {
+            if (a[i].of->base != BASE_FLOAT && a[i].of->base != BASE_HALF) cg_fail(p->cg,n->at,"this conversion is not supported");
+            if (a[i].of->kind == TERM_LITERAL) a[i] = term_literal(p,n->base,a[i].of->bits[a[i].lane]);
+            else if (a[i].of->base != n->base && n->base != BASE_HALF && p->reads[index] & (READ_HALF|READ_FLOAT) && term_is_uniform(a[i].of)) cg_fail(p->cg,n->at,"this conversion of a uniform is not supported");
+        }
+        memcpy(out,a,n->width*sizeof *out);
+        break;
+    case OP_CONSTANT: *out = term_literal(p,n->base,n->value); break;
+    case OP_INPUT: {
+        Term *t = add_term(p,TERM_INPUT,n->base,n->width);
+        t->leaf = (uint16_t)n->value;
+        t->place = index;
+        term_lanes(t,out);
+        break;
+    }
+    case OP_ADD: case OP_MULTIPLY: case OP_MIN: case OP_MAX:
+        operand_lanes(p,n->in,n->width,a);
+        operand_lanes(p,n->in+1,n->width,b);
+        operation(p,n->op == OP_ADD ? TERM_ADD : n->op == OP_MULTIPLY ? TERM_MUL : n->op == OP_MIN ? TERM_MIN : TERM_MAX,
+                  n->base,n->width,a,b,index,out);
+        if (n->begun && term_is_leaf(a->of) && term_is_cut(p,n->begun-1u,index)) {
+            int turned = 0;
+            for (unsigned i = 0; i < n->width; ++i) turned = turned || a[i].of != a->of || a[i].lane != i;
+            if (turned) *PUSH(p->cg,p->early_reads) = (Early){a->of,a->lane};
+        }
+        break;
+    case OP_MAD:
+        operand_lanes(p,n->in,n->width,a);
+        operand_lanes(p,n->in+1,n->width,b);
+        operation(p,TERM_MUL,n->base,n->width,a,b,index,c);
+        operand_lanes(p,n->in+2,n->width,b);
+        operation(p,TERM_ADD,n->base,n->width,c,b,index,out);
+        break;
+    case OP_DOT: {
+        operand_lanes(p,n->in,n->value,a);
+        operand_lanes(p,n->in+1,n->value,b);
+        unsigned lanes = n->value, only = 0, count = 0;
+        for (unsigned i = 0; i < lanes; ++i) if (!is_zero(a+i) && !is_zero(b+i)) { only = i; ++count; }
+        if (count == 1) { operation(p,TERM_MUL,n->base,1,a+only,b+only,index,out); break; }
+        if (lanes == 4 && (is_zero(a+3) || is_zero(b+3))) lanes = 3;
+        Use in[2] = {term_use(p,a,lanes),term_use(p,b,lanes)};
+        term_lanes(term_make(p,TERM_DOT,n->base,lanes,in,2,index),out);
+        break;
+    }
+    case OP_FRACTION: case OP_FLOOR: case OP_SINE: case OP_COSINE: case OP_DDX: case OP_DDY: case OP_RECIPROCAL: case OP_INVERSE_ROOT: case OP_ROOT: case OP_LOG2: case OP_EXP2: {
+        static const uint8_t kinds[] = {
+            [OP_FRACTION] = TERM_FRACTION, [OP_FLOOR] = TERM_FLOOR, [OP_SINE] = TERM_SIN, [OP_COSINE] = TERM_COS, [OP_DDX] = TERM_DDX, [OP_DDY] = TERM_DDY, [OP_RECIPROCAL] = TERM_RCP,
+            [OP_INVERSE_ROOT] = TERM_RSQ, [OP_ROOT] = TERM_SQRT, [OP_LOG2] = TERM_LOG, [OP_EXP2] = TERM_EXP};
+        operand_lanes(p,n->in,n->width,a);
+        /* The fraction of a fraction and the floor of a floor are the same again. */
+        int same = n->op == OP_FRACTION || n->op == OP_FLOOR;
+        for (unsigned i = 0; i < n->width; ++i) same = same && a[i].of->kind == (n->op == OP_FLOOR ? TERM_FLOOR : TERM_FRACTION) && !a[i].negative && !a[i].absolute;
+        if (same) {
+            memcpy(out,a,n->width*sizeof *out);
+            break;
+        }
+        Use in[2] = {term_use(p,a,n->width),term_use(p,a,n->width)};
+        term_lanes(term_make(p,(TermKind)kinds[n->op],n->base,n->width,in,n->op == OP_FRACTION ? 2 : 1,index),out);
+        break;
+    }
+    default: cg_fail(p->cg,n->at,"this operation is not supported");
+    }
+    /* Equal expressions belong to the program when one of them does. */
+    for (uint32_t i = known; i < p->terms.count; ++i) if (p->terms.items[i]->place == index) p->terms.items[i]->late = n->late;
+    if (!n->late && out->of->late) out->of->late = 0;
+    return out;
+}
+
+/* Finds the values that the outputs need, and the texels that float operations read. */
+static void find_reads(Program *p) {
+    const Graph *g = p->graph;
+    p->reads = cg_alloc(p->cg,g->nodes.count+1);
+    for (uint32_t i = 0; i < g->outputs.count; ++i) {
+        const Output *o = g->outputs.items+i;
+        for (unsigned k = 0; k < (o->io.type->columns ? o->io.type->columns : 1u); ++k) p->reads[o->value.lane[k].node] |= READ_PLAIN;
+    }
+    for (uint32_t i = g->nodes.count; i-- > 0;) {
+        const Node *n = g->nodes.items+i;
+        if (n->op == OP_KILL) { p->reads[n->in[0].lane[0].node] |= READ_PLAIN; continue; }
+        if (!p->reads[i]) continue;
+        if (n->op == OP_PHI) for (uint32_t k = 0; k < g->blocks.items[n->block].from.count; ++k) { /* the condition decides */
+            const Block *b = g->blocks.items+g->blocks.items[n->block].from.items[k];
+            if (b->to[1] == NO_BLOCK && b->from.count == 1) b = g->blocks.items+b->from.items[0];
+            if (b->to[1] != NO_BLOCK) p->reads[b->condition.node] |= READ_PLAIN;
+        }
+        for (unsigned k = 0; k < n->count; ++k) for (unsigned l = 0; l < (n->op == OP_DOT ? n->value : n->op != OP_TEXTURE ? n->width : k ? 1u : n->stride); ++l) {
+            unsigned x = n->in[k].lane[l].node;
+            if (x >= i) continue;
+            unsigned base = n->op == OP_COMPARE ? cg_node(g,n->in[k].lane[l])->base : n->base;
+            unsigned as = base == BASE_FLOAT || n->op == OP_TEXTURE ? READ_FLOAT : base == BASE_HALF ? READ_HALF : 0;
+            p->reads[x] |= (uint8_t)(n->op != OP_CONVERT ? READ_PLAIN | as : p->reads[i] & as ? as : as && p->reads[i] & READ_FLOAT ? READ_FLOAT : READ_PLAIN);
+        }
+    }
+}
+
+/* The parts of a condition, the last one first. A fragment is discarded when the condition holds, or when it does not. */
+static void add_tests(Program *p, Lane l, int holds, unsigned when) {
+    static const uint8_t opposite[] = {[REL_EQ] = REL_NE, [REL_NE] = REL_EQ, [REL_LT] = REL_GE, [REL_LE] = REL_GT, [REL_GT] = REL_LE, [REL_GE] = REL_LT};
+    const Node *n = cg_node(p->graph,l);
+    uint32_t bits;
+    if (n->op == OP_XOR && cg_node(p->graph,n->in[1].lane[l.lane])->op == OP_CONSTANT) {
+        bits = cg_node(p->graph,n->in[1].lane[l.lane])->value;
+        add_tests(p,n->in[0].lane[l.lane],bits ? !holds : holds,when);
+        return;
+    }
+    if (n->op == OP_AND || n->op == OP_OR) {
+        unsigned chain = (n->op == OP_OR) == holds ? WHEN_P1 : WHEN_NOT_P1; /* all parts have to let it survive, or one of them */
+        if (when != WHEN_ALWAYS && when != chain) cg_fail(p->cg,n->at,"this condition of a discard is not supported");
+        add_tests(p,n->in[1].lane[l.lane],holds,when);
+        add_tests(p,n->in[0].lane[l.lane],holds,chain);
+        return;
+    }
+    Result side[2];
+    memset(side,0,sizeof side);
+    Test t = {0,(uint8_t)when,0,p->discards};
+    int truth = n->op == OP_CONVERT && n->base == BASE_BOOL;
+    if (n->op != OP_COMPARE && !truth) cg_fail(p->cg,n->at,"this condition of a discard is not supported");
+    unsigned base = cg_node(p->graph,n->in[0].lane[l.lane])->base;
+    if (base != BASE_FLOAT && base != BASE_HALF) cg_fail(p->cg,n->at,"this condition of a discard is not supported");
+    t.relation = truth ? REL_NE : n->detail;
+    if (holds) t.relation = opposite[t.relation];
+    *PUSH(p->cg,p->tests) = t;
+    for (unsigned k = 0; k < 2; ++k) {
+        side[k].width = 1;
+        side[k].side = (uint8_t)k;
+        side[k].test = (uint16_t)p->tests.count;
+        if (truth && k) side[k].lane[0] = term_literal(p,base,0);
+        else {
+            Operand v = {0};
+            v.lane[0] = n->in[k].lane[l.lane];
+            operand_lanes(p,&v,1,side[k].lane);
+        }
+    }
+    for (unsigned k = 0; k < 2; ++k) *PUSH(p->cg,p->results) = side[k];
+}
+
+static int is_unset(const Graph *g, Lane l) { const Node *n = cg_node(g,l); return n->op == OP_CONSTANT && n->detail; }
+void cg_terms(Program *p) {
+    const Graph *g = p->graph;
+    find_reads(p);
+    for (uint32_t i = 0; i < g->nodes.count; ++i) if (g->nodes.items[i].op == OP_KILL) for (uint32_t k = 0; k < g->blocks.count; ++k) /* a discard in a statement */
+        if (g->blocks.items[k].to[1] != NO_BLOCK && (g->blocks.items[k].to[0] == g->nodes.items[i].block || g->blocks.items[k].to[1] == g->nodes.items[i].block)) cg_fail(p->cg,NULL,"branches are not supported");
+    for (uint32_t i = 0; i < g->nodes.count; ++i) if (g->nodes.items[i].op == OP_PHI && p->reads[i])
+        for (uint32_t k = 0; k < i; ++k) if (g->nodes.items[k].op == OP_PHI && p->reads[k] && g->nodes.items[k].block == g->nodes.items[i].block) cg_fail(p->cg,NULL,"branches are not supported"); /* two values change */
+    p->lanes = cg_alloc(p->cg,4*(size_t)g->nodes.count*sizeof *p->lanes);
+    for (uint32_t i = 0; i < g->nodes.count; ++i) if (g->nodes.items[i].op == OP_KILL) {
+        add_tests(p,g->nodes.items[i].in[0].lane[0],1,p->tests.count ? WHEN_P1 : WHEN_ALWAYS); /* all discards are done at once */
+        ++p->discards;
+    }
+    if (p->tests.count) p->tests.items[p->tests.count-1].last = 1;
+    for (uint32_t i = 0; i < g->outputs.count; ++i) {
+        const Output *o = g->outputs.items+i;
+        unsigned width = o->io.type->columns ? o->io.type->columns : 1, first = 0, end;
+        for (; !p->cg->fragment && first < width; first = end+1) { /* vertex outputs are written as far as the source does */
+            Result part = {0};
+            Operand v = {0};
+            for (end = first; end < width && !is_unset(g,o->value.lane[end]); ++end) v.lane[end-first] = o->value.lane[end];
+            if (end == first || end-first == width) continue;
+            part.width = (uint8_t)(end-first);
+            part.first = (uint8_t)first;
+            part.output = (uint16_t)i;
+            operand_lanes(p,&v,part.width,part.lane);
+            *PUSH(p->cg,p->results) = part;
+        }
+        unsigned set = 0;
+        while (set < width && !is_unset(g,o->value.lane[set])) ++set;
+        if (!p->cg->fragment && set < width) continue;
+        Result r = {0};
+        r.width = (uint8_t)width;
+        r.output = (uint16_t)i;
+        operand_lanes(p,&o->value,r.width,r.lane);
+        if (!p->cg->fragment && r.width == 1 && cg_is_point_size(g->outputs.items[i].io.semantic)) { /* from 1 to 511 */
+            static const uint32_t limits[] = {0x3f800000u,0x43ff8000u};
+            for (unsigned k = 0; k < 2; ++k) {
+                Ref limit = term_literal(p,BASE_FLOAT,limits[k]);
+                Use in[2] = {term_use(p,r.lane,1),term_use(p,&limit,1)};
+                r.lane[0] = (Ref){term_make(p,k ? TERM_MIN : TERM_MAX,BASE_FLOAT,1,in,2,r.lane[0].of->place),0,0,0,0};
+            }
+        }
+        *PUSH(p->cg,p->results) = r;
+    }
+}
+
+/* Lanes -------------------------------------------------------------------- */
+
+typedef struct {
+    Term *term, *trimmed;
+    uint8_t same[4];    /* the first lane with the same value */
+    uint8_t needed;
+    uint8_t lane[4];    /* the lanes that were kept */
+} Trim;
+typedef struct { Program *p; LIST(Trim) list; } Trims;
+
+static Trim *find_trim(Trims *s, const Term *t) {
+    for (uint32_t i = s->list.count; i-- > 0;) if (s->list.items[i].term == t) return s->list.items+i;
+    return NULL;
+}
+
+static void collect(Trims *s, Term *t) {
+    if (term_is_leaf(t) || find_trim(s,t)) return;
+    for (unsigned k = 0; k < t->count; ++k) collect(s,t->in[k].of);
+    if (!find_trim(s,t)) PUSH(s->p->cg,s->list)->term = t;
+}
+
+static uint8_t first_same(Trims *s, const Term *t, uint8_t lane) {
+    const Trim *x = lane < LANE_0 ? find_trim(s,t) : NULL;
+    return x ? x->same[lane] : lane;
+}
+
+static void need(Trims *s, const Term *t, uint8_t lane) {
+    Trim *x = lane < LANE_0 ? find_trim(s,t) : NULL;
+    if (x) x->needed |= (uint8_t)(1u << x->same[lane]);
+}
+
+/* An operand with the given lanes of its old self, renumbered for the trimmed term. */
+static Use moved(Trims *s, const Use *u, const uint8_t *lanes, unsigned count) {
+    Use out = term_pick(u,lanes,count);
+    const Trim *x = find_trim(s,u->of);
+    if (!x) return out;
+    out.of = x->trimmed;
+    for (unsigned i = 0; i < count; ++i) if (out.lane[i] < LANE_0) out.lane[i] = x->lane[x->same[out.lane[i]]];
+    return out;
+}
+
+static int is_whole_use(const Use *u) {
+    for (unsigned l = 0; l < 4; ++l) if (u->lane[l] != l) return 0;
+    return !u->negative && !u->absolute && u->of->width == 4 && u->of->base == BASE_FLOAT;
+}
+static int equal_uses(const Use *a, const Use *b) { return a->of == b->of && !memcmp(a->lane,b->lane,4) && a->negative == b->negative && a->absolute == b->absolute; }
+
+/* Whether four values are the dot products of uniform rows with one vector. */
+static int is_transform(Term *const *value, Term **row, Use *vector) {
+    for (unsigned first = 0; first < 2; ++first) { /* the operand with the row */
+        unsigned i = 0;
+        for (; i < 4; ++i) {
+            const Term *t = value[i];
+            if (t->kind != TERM_DOT || t->lanes != 4 || t->base != BASE_FLOAT) return 0;
+            const Use *u = t->in+first, *v = t->in+1-first;
+            if (!is_whole_use(u) || !term_is_uniform(u->of) || term_is_uniform(v->of) || (i && !equal_uses(v,vector))) break;
+            row[i] = u->of;
+            *vector = *v;
+        }
+        if (i == 4) return 1;
+    }
+    return 0;
+}
+static int transformed(Program *p, Term **value) {
+    Term *outer[4], *inner[4], *part[4], *row[4];
+    Use v, w;
+    int found = 0;
+    while (is_transform(value,outer,&v) && is_whole_use(&v) && v.of->kind == TERM_JOIN) {
+        for (unsigned j = 0; j < 4; ++j) {
+            const Use *u = v.of->in+j;
+            if (u->negative || u->absolute || u->lane[0]) return found;
+            part[j] = u->of;
+        }
+        if (!is_transform(part,inner,&w)) return found;
+        for (unsigned i = 0; i < 4; ++i) {
+            Term *sum = NULL;
+            for (unsigned j = 0; j < 4; ++j) {
+                Use in[3] = {{inner[j],{0,1,2,3},0,0,0,0,0,0,NULL,0},{outer[i],{(uint8_t)j,(uint8_t)j,(uint8_t)j,(uint8_t)j},0,0,0,0,0,0,NULL,0},{sum,{0,1,2,3},0,0,0,0,0,0,NULL,0}};
+                sum = term_make(p,j ? TERM_MAD : TERM_MUL,BASE_FLOAT,4,in,j ? 3 : 2,value[i]->place);
+            }
+            row[i] = sum;
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            Use in[2] = {{row[i],{0,1,2,3},0,0,0,0,0,0,NULL,0},w};
+            value[i] = term_make(p,TERM_DOT,BASE_FLOAT,4,in,2,value[i]->place);
+        }
+        found = 1;
+    }
+    return found;
+}
+void cg_fold_matrices(Program *p) {
+    for (uint32_t i = 0; i < p->results.count; ++i) {
+        Result *r = p->results.items+i;
+        Term *value[4];
+        unsigned l = 0;
+        if (r->width != 4) continue;
+        for (; l < 4 && !r->lane[l].lane && !r->lane[l].negative && !r->lane[l].absolute && r->lane[l].of->kind == TERM_DOT; ++l) value[l] = r->lane[l].of;
+        if (l == 4 && transformed(p,value)) for (l = 0; l < 4; ++l) r->lane[l].of = value[l];
+    }
+}
+
+void cg_trim(Program *p) {
+    Trims state = {p,{0}}, *s = &state;
+    static const uint8_t identity[4] = {0,1,2,3};
+    for (uint32_t i = 0; i < p->results.count; ++i)
+        for (unsigned k = 0; k < p->results.items[i].width; ++k) collect(s,p->results.items[i].lane[k].of);
+    for (uint32_t i = 0; i < s->list.count; ++i) {
+        Trim *x = s->list.items+i;
+        const Term *t = x->term;
+        for (unsigned l = 0; l < 4; ++l) {
+            unsigned first = term_is_lanewise(t) && l < t->width && !t->wide ? 0 : l;
+            for (unsigned k = 0; k < t->count; ++k) if (term_is_lanewise(t) && term_is_spread(t,k)) first = l;
+            for (; first < l; ++first) {
+                unsigned k = 0;
+                while (k < t->count && first_same(s,t->in[k].of,t->in[k].lane[first]) == first_same(s,t->in[k].of,t->in[k].lane[l])) ++k;
+                if (k == t->count) break;
+            }
+            x->same[l] = (uint8_t)first;
+        }
+    }
+    for (uint32_t i = 0; i < p->results.count; ++i) for (unsigned k = 0; k < p->results.items[i].width; ++k)
+        need(s,p->results.items[i].lane[k].of,p->results.items[i].lane[k].lane);
+    for (uint32_t i = s->list.count; i-- > 0;) {
+        const Term *t = s->list.items[i].term;
+        for (unsigned k = 0; k < t->count; ++k) for (unsigned l = 0; l < term_reads(t); ++l)
+            if (!term_is_lanewise(t) || s->list.items[i].needed>>l & 1) need(s,t->in[k].of,t->in[k].lane[l]);
+    }
+    for (uint32_t i = 0; i < s->list.count; ++i) {
+        Trim *x = s->list.items+i;
+        Term *t = x->term;
+        uint8_t kept[4];
+        unsigned count = 0, low = 0;
+        Use in[4];
+        memcpy(kept,identity,4);
+        if (term_is_lanewise(t)) {
+            unsigned needed = t->wide ? (1u<<t->width)-1 : x->needed ? x->needed : 1u;
+            while (!(needed>>low & 1)) ++low;
+            while (needed>>(low+count) & 1) ++count;
+            if (needed>>(low+count)) { low = 0; count = t->width; } /* with a hole, all lanes stay */
+            for (unsigned l = 0; l < count; ++l) kept[l] = needed>>(low+l) & 1 ? (uint8_t)(low+l) : x->same[low+l];
+            for (unsigned l = 0; l < 4; ++l) x->lane[l] = (uint8_t)(l >= low ? l-low : 0);
+            for (unsigned k = 0; k < t->count; ++k) in[k] = moved(s,t->in+k,kept,count);
+            x->trimmed = term_make(p,(TermKind)t->kind,t->base,count,in,t->count,t->place);
+            x->trimmed->live = (uint8_t)(needed>>low);
+            x->trimmed->body = t->body;
+            x->trimmed->both = t->both;
+            x->trimmed->returned = t->returned;
+            if (count == 1 && t->width > 1) x->trimmed->alike = 1;
+            for (unsigned k = 0; k < t->count; ++k) if (count == 1 && t->width > 1 && (t->narrow || in[k].of->width > 1)) x->trimmed->narrow = 1;
+        } else {
+            memcpy(x->lane,identity,4);
+            for (unsigned k = 0; k < t->count; ++k) in[k] = moved(s,t->in+k,identity,term_reads(t));
+            x->trimmed = t->kind == TERM_SAMPLE ? term_sample(p,t,in,t->count) : term_make(p,(TermKind)t->kind,t->base,t->kind == TERM_DOT ? t->lanes : t->width,in,t->count,t->place);
+        }
+    }
+    for (uint32_t i = 0; i < p->results.count; ++i) for (unsigned k = 0; k < p->results.items[i].width; ++k) {
+        Ref *r = p->results.items[i].lane+k;
+        const Trim *x = find_trim(s,r->of);
+        if (x) { r->lane = x->lane[x->same[r->lane]]; r->of = x->trimmed; }
+    }
+}

@@ -378,8 +378,9 @@ struct VtstF32Semantic {
     Predicate predicate = Predicate::Always;
     CompareOp op = CompareOp::Equal;
     uint8_t predicate_destination = 0;
-    uint8_t component = 0;
+    uint8_t component = 0; // Selects the lane of lhs, and of rhs unless rhs_scalar is set.
     bool skip_invalid = false;
+    bool rhs_scalar = false;
 };
 
 // Oracle-validated packed F32 lane < scalar comparison. Sony uses the VTST

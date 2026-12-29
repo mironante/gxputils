@@ -6,6 +6,7 @@
 #include <iterator>
 #include <string_view>
 #include "commands.hpp"
+#include <cstdio>
 #include <iostream>
 #include <iomanip>
 #include <vector>
@@ -17,7 +18,7 @@ constexpr auto usage = "Usage: gxputils info FILE.gxp [--json]\n"
                        "       gxputils decompile FILE.gxp --target spirv -o NEW.spv\n"
                        "       gxputils compile FILE.cg|.vert|.frag|.glsl|.spv --stage vertex|fragment -o NEW.gxp [--sdk-header]\n"
                        "       gxputils compare A.gxp B.gxp [--match file|streams|bindings] [--json]\n"
-                       "       gxputils batch compile DIR -o NEW_DIR [--from cg|glsl|spirv] [--stage vertex|fragment] [--recursive]\n"
+                       "       gxputils batch compile DIR -o NEW_DIR [--from cg|glsl|spirv] [--stage vertex|fragment] [--recursive] [--sdk-header]\n"
                        "       gxputils batch decompile DIR --target cg|glsl|spirv -o NEW_DIR [--recursive]\n"
                        "       gxputils cfg FILE.gxp --deps\n"
                        "       gxputils disasm FILE.gxp --expand-repeats\n"
@@ -378,9 +379,56 @@ bool decompile_file(const GxpProgram& program, std::string_view target, const ch
     return values(program,"decompile",target,output);
 }
 
-int main(int argc, char** argv) try {
+namespace {
+struct Options {
+    const char* input = nullptr;
+    const char* output = nullptr;
+    std::string_view target, stage;
+    bool json = false, expand = false, deps = false, sdk_header = false;
+
+    // Options may precede or follow the file.
+    bool parse(std::string_view command, int argc, char** argv) {
+        for (int i = 2; i < argc; ++i) {
+            std::string_view arg = argv[i];
+            bool* flag = arg == "--json" && command == "info" ? &json :
+                         arg == "--expand-repeats" && command == "disasm" ? &expand :
+                         arg == "--deps" && command == "cfg" ? &deps :
+                         arg == "--sdk-header" && command == "compile" ? &sdk_header : nullptr;
+            const bool compile = command == "compile", decompile = command == "decompile";
+            if (flag) *flag = true;
+            else if ((arg == "-o" && (compile || decompile)) || (arg == "--stage" && compile) ||
+                     (arg == "--target" && decompile)) {
+                if (i + 1 == argc || argv[i+1][0] == '-') return fail("missing value for ", arg);
+                const char* value = argv[++i];
+                if (arg == "-o") output = value;
+                else (compile ? stage : target) = value;
+            } else if (arg.starts_with('-')) return fail("unknown option ", arg);
+            else if (input) return fail("unexpected argument ", arg);
+            else input = argv[i];
+        }
+        if (!input) return fail("missing input file", "");
+        if (command == "compile") {
+            if (stage != "vertex" && stage != "fragment") return fail("expected --stage vertex or fragment", "");
+            if (!output) return fail("missing -o NEW.gxp", "");
+        }
+        if (command == "decompile") {
+            if (target != "cg" && target != "glsl" && target != "spirv")
+                return fail("expected --target cg, glsl or spirv", "");
+            if (target == "spirv" && !output) return fail("--target spirv needs -o NEW.spv", "");
+        }
+        return true;
+    }
+
+private:
+    static bool fail(const char* text, std::string_view arg) {
+        std::cerr << "gxputils: " << text << arg << "\n";
+        return false;
+    }
+};
+
+int run(int argc, char** argv) try {
     const std::string_view command = argc > 1 ? argv[1] : "";
-    if (argc == 2 && command == "--help") {
+    if (command == "--help" || command == "-h" || (argc == 3 && std::string_view(argv[2]) == "--help")) {
         std::cout << usage;
         return 0;
     }
@@ -390,53 +438,53 @@ int main(int argc, char** argv) try {
     }
     if (command == "compare") return compare_command(argc,argv);
     if (command == "batch") return batch_command(argc,argv);
-    const bool json = argc == 4 && command == "info" && std::string_view(argv[3]) == "--json";
-    const bool expand = argc == 4 && command == "disasm" && std::string_view(argv[3]) == "--expand-repeats";
-    const bool deps = argc == 4 && command == "cfg" && std::string_view(argv[3]) == "--deps";
-    const std::string_view target = argc >= 5 ? argv[4] : "";
-    const bool decompile = command == "decompile" &&
-        (argc == 5 || (argc == 7 && std::string_view(argv[5]) == "-o")) &&
-        std::string_view(argv[3]) == "--target" &&
-        (target == "cg" || target == "glsl" || (target == "spirv" && argc == 7));
-    const bool compile = command == "compile" &&
-        (argc == 7 || (argc == 8 && std::string_view(argv[7]) == "--sdk-header")) &&
-        std::string_view(argv[3]) == "--stage" &&
-        (std::string_view(argv[4]) == "vertex" || std::string_view(argv[4]) == "fragment") &&
-        std::string_view(argv[5]) == "-o";
-    if ((argc != 3 && !json && !expand && !deps && !decompile && !compile) ||
-        (command != "info" && command != "validate" && command != "disasm" && command != "cfg" &&
-         command != "bindings" && command != "ir" && command != "ssa" && command != "values" && command != "pseudocode" && !decompile && !compile)) {
-        std::cerr << usage;
-        return 2;
-    }
+    constexpr std::string_view commands[] = {"info", "validate", "bindings", "ir", "ssa", "values", "pseudocode",
+                                             "disasm", "cfg", "compile", "decompile"};
+    Options options;
+    if (std::find(std::begin(commands), std::end(commands), command) == std::end(commands) ||
+        !options.parse(command, argc, argv)) return usage_error();
     ShaderFile file;
-    if (!file.read(argv[2])) return 1;
-    if (compile) {
-        auto stage = std::string_view(argv[4]) == "vertex" ? GXP_STAGE_VERTEX : GXP_STAGE_FRAGMENT;
-        return compile_shader(file.data, argv[2], stage, argv[6], argc == 8) ? 0 : 1;
+    if (!file.read(options.input)) return 1;
+    if (command == "compile") {
+        auto stage = options.stage == "vertex" ? GXP_STAGE_VERTEX : GXP_STAGE_FRAGMENT;
+        return compile_shader(file.data, options.input, stage, options.output, options.sdk_header) ? 0 : 1;
     }
-    if (!file.parse(argv[2])) return 1;
+    if (!file.parse(options.input)) return 1;
     const auto& program = file.program;
-    if (json) return print_json(program) ? 0 : 1;
-    if (command == "info") info(program);
-    else if (command == "ssa")
+    if (command == "info") {
+        if (options.json) return print_json(program) ? 0 : 1;
+        info(program);
+    } else if (command == "ssa")
         return print_ssa(program.secondary, GXP_SECONDARY) &&
                print_ssa(program.primary, GXP_PRIMARY) ? 0 : 1;
     else if (command == "ir")
         return bindings(program) && print_ir(program.secondary, GXP_SECONDARY) &&
                print_ir(program.primary, GXP_PRIMARY) ? 0 : 1;
     else if (command == "bindings") return bindings(program) ? 0 : 1;
-    else if (command == "values" || command == "pseudocode" || decompile)
-        return values(program, command, target, argc == 7 ? argv[6] : nullptr) ? 0 : 1;
+    else if (command == "values" || command == "pseudocode" || command == "decompile")
+        return values(program, command, options.target, options.output) ? 0 : 1;
     else if (command == "cfg") {
-        if (!cfg(program.primary, GXP_PRIMARY, deps) || !cfg(program.secondary, GXP_SECONDARY, deps)) return 1;
+        if (!cfg(program.primary, GXP_PRIMARY, options.deps) ||
+            !cfg(program.secondary, GXP_SECONDARY, options.deps)) return 1;
     }
     else if (command == "disasm") {
-        disasm(program, GXP_PRIMARY, expand);
-        disasm(program, GXP_SECONDARY, expand);
+        disasm(program, GXP_PRIMARY, options.expand);
+        disasm(program, GXP_SECONDARY, options.expand);
     }
     else std::cout << "GXP structure OK\n";
+    return 0;
 } catch (const std::exception& error) {
     std::cerr << "gxputils: " << error.what() << '\n';
     return 1;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    // The Windows runtime does not buffer a console, so every number would be
+    // written one character at a time.
+    std::setvbuf(stdout, nullptr, _IOFBF, 1 << 16);
+    const int code = run(argc, argv);
+    if (std::cout.flush()) return code;
+    std::cerr << "gxputils: cannot write standard output\n";
+    return argc > 1 && std::string_view(argv[1]) == "compare" ? 2 : 1;
 }

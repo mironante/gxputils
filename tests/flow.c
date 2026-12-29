@@ -89,7 +89,7 @@ static int components(void) {
     put(bytes, 2, VECTOR(1, 8, 1, 4) | BIT(44));
     put(bytes, 3, VECTOR(5, 3, 1, 4));
     CHECK(!analyze(code, GXP_SECONDARY, &log) && log.count == 1);
-    CHECK(log.edges[0].writer_iteration == 1 && log.edges[0].bank == GXP_BANK_SECONDARY);
+    CHECK(log.edges[0].writer_iteration == 1 && log.edges[0].bank == GXP_BANK_TEMP);
     put(bytes, 0, P0 | BA | 2);
     put(bytes, 1, UINT64_C(0xfa10000002010101));
     CHECK(!analyze(code, GXP_PRIMARY, &log) && !log.count);
@@ -125,7 +125,7 @@ static int dependencies(void) {
     put(bytes, 2, NOP);
     put(bytes, 4, NOP);
     CHECK(!analyze(code, GXP_SECONDARY, &log) && log.count == 1);
-    CHECK(log.edges[0].writer == 0 && log.edges[0].bank == GXP_BANK_SECONDARY);
+    CHECK(log.edges[0].writer == 0 && log.edges[0].bank == GXP_BANK_TEMP);
     put(bytes, 4, P0 | MOV(1, 8));
     CHECK(!analyze(code, GXP_PRIMARY, &log) && log.count == 2);
     put(bytes, 1, BA | 5);
@@ -168,7 +168,7 @@ static int dependencies(void) {
     GxpBasicBlock blocks[4];
     size_t n;
     CHECK(gxp_control_flow(code, GXP_PRIMARY, blocks, 4, &n) == GXP_SUCCESS);
-    CHECK(gxp_dependencies(code, GXP_PRIMARY, blocks, n, scratch, 3, collect, &log) == GXP_INVALID_SIZE);
+    CHECK(gxp_dependencies(code, GXP_PRIMARY, blocks, n, scratch, 3, collect, &log) == GXP_INSUFFICIENT_STORAGE);
     blocks[0].target = 42;
     CHECK(gxp_dependencies(code, GXP_PRIMARY, blocks, n, scratch, 4, collect, &log) == GXP_INVALID_ARGUMENT);
     CHECK(gxp_dependencies((GxpBytes){NULL,0}, GXP_PRIMARY, NULL, 0, NULL, 0, collect, &log) == GXP_SUCCESS);
@@ -204,7 +204,7 @@ static int check_ir(void) {
                   BIT(40) | BIT(19) | (7u << 7) | 3);
     put(bytes, 4, UINT64_C(14) << 59);
     CHECK(gxp_control_flow(code, GXP_PRIMARY, blocks, 5, &count) == GXP_SUCCESS);
-    CHECK(gxp_visit_ir(code, GXP_PRIMARY, blocks, count, scratch, 4, collect_ir, &log) == GXP_INVALID_SIZE);
+    CHECK(gxp_visit_ir(code, GXP_PRIMARY, blocks, count, scratch, 4, collect_ir, &log) == GXP_INSUFFICIENT_STORAGE);
     CHECK(gxp_visit_ir(code, GXP_PRIMARY, blocks, count, scratch, 5, collect_ir, &log) == GXP_SUCCESS);
     CHECK(log.count == 6 && log.blocks[3] == 1 && log.pcs[3] == 2);
     CHECK(log.packets[1].operations[0].kind == GXP_IR_BRANCH && blocks[0].target == 1);
@@ -229,10 +229,15 @@ static int check_ir(void) {
     GxpRepeatState state = {0};
     GxpInstruction inst;
     GxpIrPacket packet;
-    put(bytes, 0, (UINT64_C(2) << 59) | BIT(39) | BIT(41));
+    /* VMAD2.F16 writes half pairs. V16NMAD with the same mask writes x and z. */
+    put(bytes, 0, BIT(58) | BIT(39) | BIT(41));
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(gxp_lift(&inst, &state, 0, &packet) == GXP_SUCCESS);
     CHECK(packet.operations[0].write_mask == 15 && packet.operations[0].destination.format == GXP_FMT_F16);
+    put(bytes, 0, (UINT64_C(2) << 59) | BIT(39) | BIT(41));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_lift(&inst, &state, 0, &packet) == GXP_SUCCESS);
+    CHECK(packet.operations[0].write_mask == 5 && packet.operations[0].destination.format == GXP_FMT_F16);
     CHECK(gxp_lift(&inst, &state, 1, &packet) == GXP_OUT_OF_RANGE && !packet.operation_count);
     CHECK(gxp_lift(NULL, &state, 0, &packet) == GXP_INVALID_ARGUMENT);
     return 0;
@@ -250,7 +255,22 @@ int main(void) {
         CHECK(n == 2 && blocks[0].exit_kind == GXP_FLOW_END && !blocks[0].incomplete);
         put(stream,0,NOP);
         CHECK(gxp_control_flow((GxpBytes){stream,24},GXP_PRIMARY,blocks,3,&n) == GXP_SUCCESS);
+        CHECK(n == 2 && blocks[0].exit_kind == GXP_FLOW_END && !blocks[0].incomplete && !blocks[0].fallthrough);
+        /* A predicated exit also continues. Only primary code can leave this way. */
+        put(stream,1,BR | P0 | 2);
+        CHECK(gxp_control_flow((GxpBytes){stream,24},GXP_PRIMARY,blocks,3,&n) == GXP_SUCCESS);
+        CHECK(n == 2 && blocks[0].exit_kind == GXP_FLOW_END && !blocks[0].incomplete && blocks[0].fallthrough);
+        CHECK(gxp_control_flow((GxpBytes){stream,24},GXP_SECONDARY,blocks,3,&n) == GXP_SUCCESS);
         CHECK(blocks[0].incomplete);
+        /* Past the end by more than one word. */
+        put(stream,1,BR | 3);
+        CHECK(gxp_control_flow((GxpBytes){stream,24},GXP_PRIMARY,blocks,3,&n) == GXP_SUCCESS);
+        CHECK(blocks[0].incomplete);
+        /* A loop whose predicated branch is the last word leaves when it is not taken. */
+        put(stream,1,NOP);
+        put(stream,2,BR | P0 | 0xfffff);
+        CHECK(gxp_control_flow((GxpBytes){stream,24},GXP_PRIMARY,blocks,3,&n) == GXP_SUCCESS);
+        CHECK(n == 2 && blocks[1].leaves && blocks[1].target == 1 && !blocks[0].leaves);
     }
     CHECK(check_ir() == 0);
     CHECK(!components());
@@ -260,7 +280,7 @@ int main(void) {
     GxpBasicBlock b[8];
     size_t n = 99;
     CHECK(gxp_control_flow((GxpBytes){NULL,0}, GXP_PRIMARY, NULL, 0, &n) == GXP_SUCCESS && !n);
-    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 7, &n) == GXP_INVALID_SIZE && !n);
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 7, &n) == GXP_INSUFFICIENT_STORAGE && !n);
     CHECK(gxp_control_flow(code, GXP_PRIMARY, NULL, 8, &n) == GXP_INVALID_ARGUMENT);
     CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, NULL) == GXP_INVALID_ARGUMENT);
     CHECK(gxp_control_flow((GxpBytes){data,7}, GXP_PRIMARY, b, 8, &n) == GXP_INVALID_SIZE);
@@ -305,6 +325,33 @@ int main(void) {
     CHECK(b[1].incomplete && b[1].target == UINT32_MAX && b[1].fallthrough);
     CHECK(b[2].exit_kind == GXP_FLOW_UNKNOWN && b[2].incomplete && b[2].fallthrough);
     CHECK(b[3].exit_kind == GXP_FLOW_KILL && b[3].reachable);
+
+    /* An end marker continues when PHAS announced another phase. */
+    code.size = 24;
+    put(data, 0, BA | BIT(57) | BIT(54) | BIT(50) | (UINT64_C(1) << 40));
+    put(data, 1, NOP | BIT(50));
+    put(data, 2, BA | BIT(57) | BIT(54) | BIT(50) | (UINT64_C(7) << 40));
+    GxpInstruction phase;
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &phase) == GXP_SUCCESS);
+    CHECK(phase.operations[0].opcode == GXP_OP_PHAS && phase.operations[0].details.phase.wait == 1);
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS);
+    CHECK(b[0].exit_kind == GXP_FLOW_NEXT && b[n-1].reachable);
+    put(data, 0, BA | BIT(57) | BIT(54) | BIT(50) | (UINT64_C(7) << 40));
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS);
+    CHECK(b[0].exit_kind == GXP_FLOW_END && !b[n-1].reachable);
+
+    /* A branch past the last word leaves the stream. */
+    code.size = 32;
+    put(data, 0, BR | P0 | 3);
+    put(data, 1, UINT64_C(0x40810d7e2019bc00));
+    put(data, 2, BR | 2);
+    put(data, 3, NOP | BIT(50));
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS && n == 3);
+    CHECK(b[1].exit_kind == GXP_FLOW_END && !b[1].incomplete);
+    put(data, 1, UINT64_C(0x40810d7e2019bc00) & ~BIT(37)); /* Without W */
+    CHECK(gxp_control_flow(code, GXP_PRIMARY, b, 8, &n) == GXP_SUCCESS && n == 3);
+    CHECK(b[1].exit_kind == GXP_FLOW_END && !b[1].incomplete);
+    code.size = 32;
 
     /* A backward address alone does not prove a cycle. */
     put(data, 0, BA | 3);

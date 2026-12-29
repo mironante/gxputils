@@ -24,12 +24,14 @@ typedef enum {
     GXP_INVALID_BINDINGS,
     GXP_INSUFFICIENT_STORAGE,
     GXP_OVERLAPPING_SECTIONS,
-    GXP_UNSUPPORTED_SOURCE
+    GXP_UNSUPPORTED_SOURCE,
+    GXP_INSUFFICIENT_MEMORY
 } GxpResult;
 
 typedef enum { GXP_STAGE_VERTEX, GXP_STAGE_FRAGMENT } GxpStage;
 
 /* Compile the embedded Cg subset described in docs/COMPILER.md. No allocation.
+ * Large fragment shaders use about 112 KiB of stack. Reserve at least 128 KiB.
  * Source is length-delimited and borrowed only during this call. Use distinct
  * source and output storage. On success or insufficient storage, *size receives
  * the required padded byte count. Pass NULL and zero to query capacity.
@@ -43,6 +45,17 @@ GxpResult gxp_compile_cg(GxpStage stage, const char *source, size_t length,
 GxpResult gxp_compile_cg_named(GxpStage stage, const char *source, size_t length,
                                const char *source_name, void *output, size_t capacity,
                                size_t *size, size_t *error_offset);
+/* General Cg sources with the instruction selection, schedule and header of
+ * SDK 3.5 -O3. Sources, names and output follow gxp_compile_cg_named.
+ * All intermediate data lies in memory, which needs no initialization and
+ * may be reused after the call. Small shaders take below 1 MiB, larger ones
+ * several. GXP_INSUFFICIENT_MEMORY asks for more. Optional message receives a
+ * static text that explains GXP_UNSUPPORTED_SOURCE, or NULL, and error_offset
+ * SIZE_MAX when no single place in the source is to blame. */
+GxpResult gxp_compile_cg_sdk(GxpStage stage, const char *source, size_t length,
+                             const char *source_name, void *memory, size_t memory_size,
+                             void *output, size_t capacity, size_t *size,
+                             size_t *error_offset, const char **message);
 /* GLSL 450 subset described in docs/COMPILER.md, with the same buffer contract as gxp_compile_cg. */
 GxpResult gxp_compile_glsl(GxpStage stage, const char *source, size_t length,
                            void *output, size_t capacity, size_t *size, size_t *error_offset);
@@ -71,7 +84,7 @@ typedef struct {
 } GxpProgram;
 
 typedef struct {
-    const char *name; /* Borrowed, NUL-terminated. */
+    const char *name; /* Borrowed, NUL-terminated. Empty for the records of uniform buffers. */
     uint8_t category; /* GxpCategory or an unrecognized raw value. */
     uint8_t type, components, container, semantic, semantic_index;
     uint32_t array_size, resource_index;
@@ -190,6 +203,11 @@ typedef struct {
     uint8_t negate, absolute, invert, rotate;
 } GxpOperand;
 
+/* Read one component of a hardware constant (bank CONSTANT) or raw literal
+ * bits (bank IMMEDIATE) in the operand's F32 or F16 format, ignoring swizzle
+ * and modifiers. Returns zero for unlisted slots and leaves *value unchanged. */
+int gxp_constant(const GxpOperand *operand, unsigned component, float *value);
+
 typedef enum {
     GXP_COMPARE_NONE, GXP_COMPARE_EQ, GXP_COMPARE_NE, GXP_COMPARE_LT, GXP_COMPARE_LE
 } GxpComparison;
@@ -228,6 +246,9 @@ typedef struct {
     GxpDecodeStatus status;
     const char *predicate; /* Static string, empty for unconditional instructions. */
     const char *mnemonic;
+    /* "slot=register" items. A register is a bank prefix and number, for example pa4.
+     * idx1: and idx2: add the first or second index register to the number, index is
+     * the index register itself, p a predicate, # an immediate and i an internal register. */
     char operands[192];
     GxpPredicate condition;
     uint8_t operation_count; /* Zero for unknown or unresolved dual layouts. */
@@ -237,6 +258,10 @@ typedef struct {
 /* Decode one little-endian word by instruction index, retaining unknown words.
  * The result does not borrow storage from the input. */
 GxpResult gxp_disasm(GxpBytes code, GxpStream stream, size_t index, GxpInstruction *out);
+
+/* As gxp_disasm, with the operands text left empty. This is several times
+ * faster and suits analyses that only read the typed fields. */
+GxpResult gxp_decode(GxpBytes code, GxpStream stream, size_t index, GxpInstruction *out);
 
 typedef enum {
     GXP_FLOW_NEXT, GXP_FLOW_BRANCH, GXP_FLOW_CALL, GXP_FLOW_RETURN,
@@ -250,6 +275,7 @@ typedef struct {
     GxpFlowExit exit_kind;
     uint8_t fallthrough; /* Also models a possible return from a call. */
     uint8_t reachable, incomplete, loop_header;
+    uint8_t leaves; /* The untaken path of a branch in the last word leaves the stream. */
 } GxpBasicBlock;
 
 /* Indices refer to the original CFG. UINT32_MAX means absent, including

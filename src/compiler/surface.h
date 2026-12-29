@@ -36,6 +36,12 @@ static void place_material(uint64_t *w, unsigned end, unsigned last) {
         } else if (group == 7) {
             /* Clamps read i1 or r2, later moves read the diagnostic lanes. */
             v = rename_pair(v,18,material,light);
+            /* A repeated clamp reads its own result. */
+            unsigned x = (unsigned)v&63;
+            if (x < 60 && ((v>>12)&63) == x && (v&~(UINT64_C(0x20000303ffffff))) == UINT64_C(0x38c24d0040000000)) {
+                v = rename_pair(v,12,material,light);
+                v = rename_pair(v,0,material,light);
+            }
         }
         w[i] = v;
     }

@@ -1,0 +1,271 @@
+"""Generated sources for the vector schedules in src/compiler.
+
+The families follow the rules noted in pairs.h, inputs.h and branches.h. Each
+one varies a single decision of the SDK compiler, such as operand order, lane
+selection or register placement. Names count the cases of a family and enter
+the binaries, so record the digests again after changing a family.
+"""
+from itertools import permutations, product
+
+LANES = "xyzw"
+
+
+def vertex(expression, width=4):
+    return "vertex", ("uniform float4 a; uniform float4 b; uniform float4 c; "
+                      f"float4 main(float{width} p : POSITION) : POSITION {{ return {expression}; }}")
+
+
+def body(text):
+    return "fragment", f"uniform float4 a; uniform float4 b; uniform float4 c; float4 main() : COLOR {{ {text} }}"
+
+
+def color(expression):
+    return body(f"return {expression};")
+
+
+def shaded(params, expression, sampler=False):
+    texture = "uniform sampler2D s : TEXUNIT0; " if sampler else ""
+    return "fragment", (f"uniform float4 a; uniform float4 b; {texture}"
+                        f"float4 main({params}) : COLOR {{ return {expression}; }}")
+
+
+def position(params, expression):
+    return "vertex", f"uniform float4x4 m; uniform float4 z; float4 main({params}) : POSITION {{ return {expression}; }}"
+
+
+def arithmetic():
+    operands = ["p", "a", "b", "p.x", "p.w", "a.x", "a.w", "0.5", "0.3"]
+    for op, x, y in product("*+-", operands, operands):
+        if {x, y} & {"p", "p.x", "p.w"} and {x, y} & {"p", "a", "b"}:
+            yield vertex(x + op + y)
+    operands = ["a", "b", "a.x", "b.w", "0.5", "0.3", "1"]
+    for op, x, y in product("*+-", operands, operands):
+        if {x, y} & {"a", "b"}:
+            yield color(x + op + y)
+
+
+def multiply_add():
+    for x, y, z in product(("p", "a", "b"), ("p", "b", "p.y", "b.z", "0.5", "0.3"), ("p", "c", "p.x", "c.y", "1", "0.7")):
+        if "p" in (x, y, z) and ((x, y, z).count("p") < 2 or z == "c"):
+            yield vertex(f"{x}*{y}+{z}")
+    for x, y, z in product("ab", ("b", "a", "b.z", "b.w", "a.y", "0.5", "0.3"), ("c", "a", "c.y", "c.x", "0.5", "0.7")):
+        if x != y:
+            yield color(f"{x}*{y}+{z}")
+    operands = (("p", "a", "b"), ("p", "a.x", "b"), ("p", "0.5", "b"), ("p", "a", "0.5"), ("p", "0.5", "0.5"),
+                ("a", "p.x", "b"), ("p", "0.3", "0.7"), ("p", "2", "1"), ("a", "p", "p"), ("p", "a", "p.x"))
+    for shape in ("{2}+{0}*{1}", "{0}*{1}-{2}", "{2}-{0}*{1}", "{1}*{0}+{2}"):
+        for x in operands:
+            yield vertex(shape.format(*x))
+    for text in ("c+a*b", "c*a+b", "b*c+a", "a*b-c", "c-a*b", "a-b*c", "a*b.x-c", "c-a*b.x", "a*b-0.5", "0.5-a*b",
+                 "1-a*b", "a*b-1", "a*2-1", "a*0.5+0.5", "a*0.3-0.3", "a*0.3+0.3", "a.wzyx*b+c", "a*b.wzyx+c",
+                 "a.wzyx*b.x+c", "a.wzyx*0.3+c", "a.yxwz*b+c", "a.xyzz*b+c", "a.xxyy*b+c", "a.xyxy*b.xyxy+c.xyxy",
+                 "a*b+c.wzyx", "a.wzyx*b.wzyx+c"):
+        yield color(text)
+    for text in ("p.wzyx*a+b", "p.wzyx*a.x+b", "p.wzyx*2.0+a", "p.wzyx*a+0.3", "p.yxwz*a+b", "p.xyzz*a+b",
+                 "p.xxyy*a+b", "p.wzyx*a-b", "p.xyxy*a+b", "p*a.zwxy+b", "p*a+b.zwxy", "p.xyxy*a.xyxy+b.zwzw",
+                 "p*a.wzyx+b", "p*a+b.wzyx", "a-p.wzyx*b"):
+        yield vertex(text)
+
+
+def constants():
+    for value in ("0", "1", "2", "3", "4", "8", "16", "32", "0.5", "0.25", "0.125", "0.0625", "0.75", "1.5", "6", "10",
+                  "100", "255", "3.14159265", "6.2831853", "2.7182818", "1.41421356", "0.70710678", "0.31830989",
+                  "1e-3", "1024", "0.33333333", "0.69314718", "0.36787944", "1.57079633", "0.78539816", "-0.5", "-2"):
+        yield color("a*" + value)
+        yield color("a+" + value)
+        yield color(value)
+        yield vertex(value)
+        yield vertex("p*" + value)
+        yield vertex("p+" + value)
+        yield vertex("p*a+" + value)
+
+
+def swizzles():
+    for lanes in map("".join, product(LANES, repeat=4)):
+        yield vertex(f"p.{lanes}*a")
+        yield vertex("p." + lanes)
+        yield color("a." + lanes)
+    for lanes in [*map("".join, permutations(LANES)), "xyxy", "zwzw", "xxyy", "zzww", "xyzx", "xyzz", "yzww", "xxyz",
+                  "xxzz", "xyxz", "yyzz", "xzxz", "ywyw", "zzxy", "wwwx", "xyww", "yyxx", "xxzw", "zwxx", "yyww"]:
+        yield color(f"a.{lanes}*b")
+        yield color(f"a+b.{lanes}")
+        yield vertex(f"p*a.{lanes}")
+        yield vertex(f"a-p.{lanes}")
+    for text in ("p.wzyx*2.0", "p.wzyx*0.3", "p.wzyx*a.x", "p-a.wzyx", "p-a.xxyy", "a.zzzz-p", "p.wzyx-a.wzyx",
+                 "p.xyxy*a.zwzw", "p.xyxy+a.xyxy", "p.xyxy*a.wzyx", "p.xxyy*a.zwzw", "-p", "-p.yyyy", "-p.xyxy",
+                 "-p.yxwz", "-p.wzyx", "-a", "-a.wzyx", "p.wzyx-a", "p.wzyx*a.wzyx"):
+        yield vertex(text)
+    for text in ("a.wzyx*b.wzyx", "a.wzyx*b.yxwz", "a.xyxy*b.xyxy", "a.xyxy*b.wzyx", "a.wzyx*2.0", "a.wzyx*b.x",
+                 "a.wzyx-b.wzyx", "-a.wzyx", "a-b.zzzz", "b.wwww-a", "a.xxyy*b.xxyy", "(a*b).wzyx", "(a*b).xyxy",
+                 "a.wzyx-b", "(a+b).xxxx", "(a*b+c).wzyx"):
+        yield color(text)
+
+
+def constructors():
+    for lanes in ("$.xyz,1", "$.xyz,0", "$.xyz,2", "$.xyz,0.5", "$.xy,0,1", "$.zw,0,1", "$.xy,1,1", "$.xy,0.5,1",
+                  "$.x,0,0,1", "$.y,0,0,1", "$.z,0,0,1", "0,$.y,0,1", "0,$.x,0,1", "0,0,$.x,1", "0,0,$.z,1", "1,$.xyz",
+                  "0,$.yzw", "1,1,$.xy", "0,1,$.zw", "1,$.xy,1", "$.zyx,1", "$.xzy,1", "$.yxz,1", "$.yzw,1", "$.xxx,1",
+                  "$.yyy,1", "$.zzz,1", "$.www,1", "$.xx,0,1", "$.x,1,$.y,1", "$.x,0,$.z,1", "$.xzw,0", "$.xyw,1",
+                  "0,$.xw,1", "$.xyx,1", "$.xxy,1", "$.w,$.xy,1"):
+        yield color(f"float4({lanes.replace('$', 'a')})")
+        yield vertex(f"float4({lanes.replace('$', 'p')})")
+    for lanes in ("a.xy,0,1", "a.xyz,1", "a.x,0,0,1", "1,a.xyz", "p.xyz,a.x", "p.xyz,a.w", "p.xyz,0.3", "p.xy,a.zw",
+                  "a.xy,p.zw", "p.zw,a.xy", "p.zw,a.xx", "p.x,a.yzw", "p.xx,a.xx", "p.yx,a.yx", "p.xy,-1,1",
+                  "0,0,0,0", "1,1,1,1", "a.xyz,p.w", "p.xy,a.x,1", "0.5,0.5,0,1", "-p.xyz,1", "p.xyz,4", "p.xyz,0.25", "p.xyz,16", "a.xyz,4", "a.xyz,3"):
+        yield vertex(f"float4({lanes})")
+
+
+def chains():
+    for text in ("(a*b)*p", "p*(a*b)", "(a+b)*p", "p*(a+b)", "(a+b)*p.x", "p.x*(a*b)", "(a*b)*p.x", "(a*b)+p",
+                 "p+(a+b)", "a+p+b", "a*p*b", "(a*2.0)*p", "p*(a*2.0)", "p*a*2.0", "p*2.0*a", "a*b.x*p", "p*b.x*a",
+                 "a.wzyx*b+p", "p*a*c+b"):
+        yield vertex(text)
+
+
+def flat_positions():
+    for text in ("p,0,1", "p,1,0", "p,0.5,1", "p,0.3,1", "p,0,0", "p.yx,0,1", "p*a.xy,0,1", "a.xy*p,0,1", "p+a.xy,0,1",
+                 "p-a.xy,0,1", "p*a.xy+a.zw,0,1", "p*a.zw+a.xy,0,1", "p*a.xy+b.xy,0.5,1", "a.xy*p+b.zw,1,1",
+                 "b.xy+p*a.xy,0,1", "p*2-1,0,1", "p*a.xy-1,0,1", "p*a.xy-b.xy,0,1", "b.xy-p*a.xy,0,1", "p*p,0,1",
+                 "p.x,0,p.y,1", "a.xy-p,0,1", "p*2.0,0,1", "p*a.x,0,1", "-p,0,1", "p*a.xy,a.zw"):
+        yield vertex(f"float4({text})", 2)
+    for width, text in ((2, "p,0,1"), (2, "p,0.5,1"), (2, "p,1,1"), (3, "p,1"), (4, "p.xy,0,1"), (2, "p+z.xy,0,1"),
+                        (2, "p*z.xy+z.zw,0,1"), (2, "p*z.xy,0.5,1"), (2, "p,0.3,1"), (2, "p,z.x,1"), (4, "p")):
+        yield position(f"float{width} p : POSITION", f"mul(m,float4({text}))")
+    for width, text in ((3, "p.xy*z.xy+z.zw,0,1"), (3, "p.xy*z.xy+z.zw,p.z,1"), (3, "p*z.xyz,1"), (3, "p*z.w+z.xyz,1")):
+        yield position(f"float{width} p : POSITION", f"float4({text})")
+
+
+FIELDS = {"p": ("p", "float4", "POSITION"), "c": ("c", "float4", "COLOR0"), "d": ("d", "float4", "COLOR1")}
+FIELDS.update({str(i): (f"t{i}", f"float{width}", f"TEXCOORD{i}") for i, width in enumerate((2, 2, 2, 2, 4, 3, 2, 4, 2, 2))})
+
+
+def interface(order, position="p", width=4, color="c"):
+    """Pass attributes, declared in any order, to outputs in semantic order."""
+    inputs = [(FIELDS[k][0], f"float{width}" if k == "p" else FIELDS[k][1], FIELDS[k][2]) for k in order]
+    outputs = [field for key, field in FIELDS.items() if key in order]
+    members = " ".join(f"{kind} {name} : {semantic};" for name, kind, semantic in outputs)
+    params = ", ".join(f"{kind} {name} : {semantic}" for name, kind, semantic in inputs)
+    values = {"p": position, "c": color}
+    copies = " ".join(f"o.{name} = {values.get(name, name)};" for name, _, _ in outputs)
+    return "vertex", (f"uniform float4x4 m; uniform float4 z; struct Output {{ {members} }}; "
+                      f"Output main({params}) {{ Output o; {copies} return o; }}")
+
+
+def interfaces():
+    for group in ("p0c", "pcd", "p01"):
+        yield from map(interface, map("".join, permutations(group)))
+    # A fixed sample of longer attribute lists.
+    keys = sorted(FIELDS)
+    state = 7
+    for _ in range(100):
+        order = list(keys)
+        for i in range(len(order)-1, 0, -1):
+            state = (state*1103515245 + 12345) % 2**31
+            j = (state >> 16) % (i+1)
+            order[i], order[j] = order[j], order[i]
+        count = 3 + state % 5
+        order = [key for key in order if key != "p"][:count]
+        order.insert(state % (count+1), "p")
+        yield interface("".join(order))
+    for order in ("p0", "0p", "pc", "cp", "pc0", "p0c"):
+        for width, text in ((4, "mul(m,p)"), (3, "mul(m,float4(p,1))"), (2, "mul(m,float4(p,0,1))"), (3, "float4(p,1)"),
+                            (2, "float4(p,0,1)"), (2, "float4(p*z.xy+z.zw,0,1)"),
+                            (2, "mul(m,float4(p*z.xy+z.zw,0,1))")):
+            yield interface(order, text, width)
+            if "c" in order and width != 3:
+                yield interface(order, text, width, "c*z")
+
+
+def varyings():
+    c, d, t, u = "float4 c : COLOR0", "float4 d : COLOR1", "float2 uv : TEXCOORD0", "float4 u : TEXCOORD1"
+    for params, texts in (
+            (c, ("c", "c*a", "a*c", "c+a", "c*a+b", "c-a", "a-c", "c*0.5", "c*a.x", "c*c", "a", "c*a.w+b", "c*0.5+0.5",
+                 "c*2-1", "1-c", "c*a*b", "c*(a+b)", "c*a+c", "float4(c.xyz,1)", "c*c.w", "c+0.3", "c*0.3", "c*a-b",
+                 "b-c*a", "c*a+0.5", "-c", "c.wzyx*a", "c*a.wzyx", "c*a.xyxy", "c*a.xxyy", "a.wzyx*c", "c.xyxy*a",
+                 "a*c.xyxy", "c.wzyx", "c.xxyy", "c.xxxx*a", "a.x*c", "a.xyxy+c", "c.wzyx+a", "c.wzyx-a", "c-a.wzyx",
+                 "c.wzyx*a+b", "c*c.wzyx", "c.wzyx*0.5", "c.xxyy*0.5", "c.xxyy*a.x", "(c+a)*b", "c+a+b",
+                 "float4(c.xyz*a.xyz,c.w)", "c*a.wzyx+b")),
+            (d, ("d", "d*a")), (f"{c}, {d}", ("c*d", "c+d", "c*a+d", "d*a+c", "c*d+a", "c", "d")),
+            (f"{d}, {c}", ("c*a+d", "c*d")), (u, ("u", "u*a", "u*a+b")), (f"{c}, {t}", ("c*uv.x", "c+uv.y")),
+            (t, ("uv.xyxy", "float4(uv,0,1)", "a*uv.x", "a+uv.y")),
+            ("float3 v : TEXCOORD0", ("float4(v,1)",)), ("float3 v : COLOR0", ("float4(v,1)",))):
+        for text in texts:
+            yield shaded(params, text)
+
+
+def samples():
+    uv, c = "float2 uv : TEXCOORD0", "float4 c : COLOR0"
+    for text in ("$", "$*uv.xyxy", "$*uv.yxyx", "$*uv.xxyy", "$*uv.xyyx", "uv.xyxy*$", "$+uv.xyxy", "$*uv.xyyy", "$*0.5",
+                 "$*a.x", "$*a.w+b", "$*a", "a*$", "$+a", "$-a", "a-$", "$*a+b", "$*a-b", "b-$*a", "$*(a+b)", "$*a*b",
+                 "$.wzyx", "$.xxxx", "$*$", "float4($.xyz,1)", "1-$", "$*2", "$*0.3", "$+0.5", "$-0.5", "0.5-$", "$+0.3",
+                 "$*0.5+0.5", "$*2-1", "$*0.3+0.7", "$*0.5+a", "$*a+0.5", "-$", "$*$+a", "$*a.x+b.y", "$*a.x+a.y",
+                 "$.xxyy", "$.zzzz", "$.wwww", "$.yxwz", "$.xyzx", "float4($.xyz,0)", "float4($.xyz,0.5)", "$*a+a",
+                 "$*a*2", "$.xxxx*a", "$.wzyx*a", "$*a.wzyx", "$*a.xyxy", "$*a.xxyy", "$*uv.yyxx", "$*uv.yyyy",
+                 "$*uv.xxxx", "$+uv.yxyx", "$-uv.xyxy", "uv.xyxy-$", "$*uv.xyxy+a", "$*a+uv.xyxy", "$*0.25", "$*4", "$*8",
+                 "$*0.125", "$*3.0", "$+1", "$-1", "1+$", "$*-1", "$*-2", "2-$", "$*0.25+1", "$*1.5+0.1", "1-$*2",
+                 "1-$*0.5", "$*4-$", "$+$", "$*0.5-1", "$.wzyx*0.5", "0.5*$", "-$+1", "$-$*0.5", "$*2+b", "b-$*2",
+                 "$*2-b", "$.xyxy", "$.zwzw", "$.xzyw", "$.yyxx", "$*$*a", "float4($.xyz*a.xyz,1)", "float4($.xyz,a.w)",
+                 "($+a)*b", "$*0.5*a"):
+        yield shaded(uv, text.replace("$", "tex2D(s,uv)"), True)
+    for params in (f"{c}, {uv}", f"{uv}, {c}"):
+        for text in ("$*c", "c*$", "$+c", "$*c+a", "$", "$*c*a", "float4($.xyz*c.xyz,c.w)", "$*c.w"):
+            yield shaded(params, text.replace("$", "tex2D(s,uv)"), True)
+
+
+def branches():
+    for op in (">", "<", ">=", "<=", "==", "!="):
+        yield body(f"if (a.x{op}b.x) return a; return b;")
+        yield body(f"if (a.x{op}0.5) return a; return b;")
+        yield body(f"float4 s=a; if (a.x{op}a.z) {{ s=b; }} return s;")
+        yield body(f"float v=a.x; if (a.y{op}a.z) v=a.w; return float4(v,a.yzw);")
+        yield "vertex", ("uniform float4x4 m; float4 main(float4 p : POSITION) : POSITION "
+                         f"{{ if (p.x{op}p.z) return mul(m,p); return p; }}")
+        yield "fragment", ("float4 main(float2 uv : TEXCOORD0, uniform float4 a, uniform float4 b) : COLOR "
+                           f"{{ if (uv.x{op}0.5) return a; return b; }}")
+    for test in ("a.x>a.z", "a.x<a.z", "a.x>a.y", "a.y>a.x", "a.w<a.x", "a.z>0.5", "a.x>0", "0.3<a.y", "a.z>a.x", "a.z>b.z",
+                 "a.w>a.z", "b.x>a.x", "a.y>0.3", "1.0>a.z", "a.x>1.0", "a.y>b.w", "a.x*a.y>a.z"):
+        yield body(f"if ({test}) return a; return a.zwxy;")
+    for yes, no in (("a.zwxy", "a"), ("a", "a.wzyx"), ("a", "b"), ("b", "a"), ("a.wzyx", "a.zwxy"), ("a*b", "a"), ("a", "a+b")):
+        yield body(f"if (a.x>a.z) return {yes}; return {no};")
+    for test in ("a.x<a.z", "a.y<a.x", "a.y<0.5", "a.x>b.x", "a.x<0.3", "a.z<a.w"):
+        yield body(f"float v=a.x; if ({test}) v=a.w; return float4(v,a.yzw);")
+    for test, yes, no in (("a.x>a.y", "a.yzwx", "a.wxyz"), ("a.x<a.y", "a.yzwx", "a.wxyz"), ("a.x>a.z", "a.yzwx", "a.wxyz"),
+                          ("a.x>a.y", "b", "b.wzyx")):
+        yield body(f"float4 c=a; if ({test}) {{ if (a.z{test[3]}a.w) c={yes}; else c={no}; }} return c;")
+    for text in ("p.x>p.z", "p.y<p.w", "p.x<0.5", "p.x<z.x", "z.x<z.z"):
+        for yes, no in (("mul(m,p)", "p"), ("p", "mul(m,p)")):
+            yield "vertex", ("uniform float4x4 m; uniform float4 z; float4 main(float4 p : POSITION) : POSITION "
+                             f"{{ if ({text}) return {yes}; return {no}; }}")
+
+
+def loops():
+    for op, lane, step in product("+-*", LANES, LANES):
+        yield body(f"float4 s=a; while (s.x>b.x) {{ s.{lane}{op}=b.{step}; }} return s;")
+    for op, step in product("+-*", LANES):
+        yield body(f"float v=a.x; while (v>a.z) {{ v{op}=a.{step}; }} return float4(v,a.yzw);")
+    for limit, lane, step in product("yz", "xyw", "yzw"):
+        yield body(f"float4 s=a; while (s.x>a.{limit}) {{ s.{lane}+=a.{step}; }} return s;")
+    for limit, lane, step in product("xz", "zw", LANES):
+        yield body(f"float4 s=a; while (s.x>b.{limit}) {{ s.x-=b.y; s.{lane}+=b.{step}; }} return s;")
+    for text in ("while (s.x>b.x) { s-=b; }", "while (s.x>b.x) { s*=b; }", "while (s.x>=b.z) { s.x-=b.y; }",
+                 "while (s.y<a.w) { s.y+=a.x; }", "while (s.x>a.z) { s.x-=a.y; s.y+=a.z; }"):
+        yield body(f"float4 s=a; {text} return s;")
+
+
+FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
+            samples, branches, loops)
+
+
+def cases():
+    """Yield (name, stage, source), without repeated sources."""
+    seen = set()
+    for family in FAMILIES:
+        for i, (stage, source) in enumerate(family()):
+            if source not in seen:
+                seen.add(source)
+                yield f"{family.__name__}{i}", stage, source
+
+
+if __name__ == "__main__":
+    for name, stage, source in cases():
+        print(name, stage, source)

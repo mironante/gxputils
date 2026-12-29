@@ -60,8 +60,8 @@ static int scalar_op(ScalarOp *op, uint64_t w, unsigned pc, unsigned count) {
         op->kind = tag == 0xfd ? '?' : 'j';
         op->target = pc + (w & 0xfffffu);
         if (op->target <= pc || op->target >= count) return 0;
-    } else if (w != UINT64_C(0xfa44070000000000) && w != UINT64_C(0xf920080000000000) &&
-               w != UINT64_C(0x40c40d7e00198002)) return 0;
+    } else if (w != PHASE && w != UINT64_C(0xf920080000000000) &&
+               w != PACK_RESULT) return 0;
     return op->dst + op->width <= 120 && op->a.word < 120 && op->b.word < 120;
 }
 

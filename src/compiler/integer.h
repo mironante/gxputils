@@ -51,6 +51,16 @@ static Reg unpack_halfword(Compiler *c, Reg a, int high, int sign) {
 static void to_float(Compiler *c, Value *v) {
     if (!v->integral) return;
     Reg a = v->lane[0];
+    const Image *im = c->image;
+    unsigned base = im->uniforms+4*im->dependent;
+    if (a.bank == SA && a.word >= base && a.word < base+im->literal_count) {
+        /* Convert an integer literal now, as in 2*x. */
+        uint32_t bits = im->literals[a.word-base];
+        v->lane[0] = float_constant(c,v->integral == SIGNED_INT && bits > INT32_MAX ?
+                                      -(float)(0u-bits) : (float)bits);
+        v->integral = 0;
+        return;
+    }
     Reg lo = unpack_halfword(c,a,0,0);
     Reg hi = unpack_halfword(c,a,1,v->integral == SIGNED_INT);
     v->lane[0] = arithmetic(c,'+',lo,arithmetic(c,'*',hi,literal(c,65536)));

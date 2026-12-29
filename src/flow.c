@@ -14,6 +14,16 @@ static GxpFlowExit classify(const GxpInstruction *inst) {
     }
 }
 
+/* A fragment program with a pixel test runs in phases. PHAS names the event
+ * that starts the next phase, and seven means that no phase follows. An end
+ * marker before another PHAS therefore continues instead of leaving. */
+static int next_phase(GxpBytes code, GxpStream stream, uint32_t pc, unsigned wait) {
+    GxpInstruction next;
+    return stream == GXP_PRIMARY && wait == 1 && pc + 1 < code.size / 8 &&
+           gxp_decode(code, stream, pc + 1, &next) == GXP_SUCCESS &&
+           next.operations[0].opcode == GXP_OP_PHAS;
+}
+
 static uint32_t find_block(const GxpBasicBlock *blocks, uint32_t count, uint32_t pc) {
     uint32_t lo = 0, hi = count;
     while (lo < hi) {
@@ -62,21 +72,25 @@ GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *block
     if ((stream != GXP_PRIMARY && stream != GXP_SECONDARY) ||
         (code.size && (!code.data || !blocks))) return GXP_INVALID_ARGUMENT;
     size_t words = code.size / 8;
-    if (code.size % 8 || words >= UINT32_MAX || words > SIZE_MAX / sizeof *blocks ||
-        capacity < words) return GXP_INVALID_SIZE;
+    if (code.size % 8 || words >= UINT32_MAX || words > SIZE_MAX / sizeof *blocks) return GXP_INVALID_SIZE;
+    if (capacity < words) return GXP_INSUFFICIENT_STORAGE;
     if (!words) return GXP_SUCCESS;
 
     /* Before compaction, first is a leader flag and target is a stream PC. */
     for (size_t i = 0; i < words; ++i) blocks[i] = (GxpBasicBlock){0};
     blocks[0].first = 1;
+    unsigned wait = 7;
     for (uint32_t pc = 0; pc < words; ++pc) {
         GxpInstruction inst;
-        GxpResult result = gxp_disasm(code, stream, pc, &inst);
+        GxpResult result = gxp_decode(code, stream, pc, &inst);
         if (result != GXP_SUCCESS) return result;
         const GxpOperation *op = inst.operations;
         GxpBasicBlock *b = &blocks[pc];
         b->parent = b->target = UINT32_MAX;
         b->exit_kind = classify(&inst);
+        if (op->opcode == GXP_OP_PHAS) wait = op->details.phase.wait;
+        else if (b->exit_kind == GXP_FLOW_END && inst.condition == GXP_PRED_ALWAYS &&
+                 next_phase(code, stream, pc, wait)) b->exit_kind = GXP_FLOW_NEXT;
         b->incomplete = inst.status != GXP_USSE_DECODED;
         if (b->exit_kind == GXP_FLOW_BRANCH || b->exit_kind == GXP_FLOW_CALL) {
             int64_t target = op->branch_target;
@@ -84,18 +98,12 @@ GxpResult gxp_control_flow(GxpBytes code, GxpStream stream, GxpBasicBlock *block
             if (target >= 0 && (uint64_t)target < words) {
                 b->target = (uint32_t)target;
                 blocks[b->target].first = 1;
-            } else if (target == (int64_t)words && pc && stream == GXP_PRIMARY &&
-                       op->opcode == GXP_OP_BR && inst.condition == GXP_PRED_ALWAYS &&
-                       b->exit_kind == GXP_FLOW_BRANCH) {
-                /* The SDK can skip the shared output pack after writing
-                 * PA0 directly. Only recognize the verified pack form. */
-                GxpInstruction prev;
-                if (gxp_disasm(code,stream,pc-1,&prev) == GXP_SUCCESS &&
-                    prev.word == UINT64_C(0x40810d7e2019bc00))
-                    b->exit_kind = GXP_FLOW_END;
-                else b->incomplete = 1;
+            } else if (target == (int64_t)words && stream == GXP_PRIMARY &&
+                       op->opcode == GXP_OP_BR && b->exit_kind == GXP_FLOW_BRANCH) {
+                b->exit_kind = GXP_FLOW_END;
             } else b->incomplete = 1;
         }
+        b->leaves = pc + 1 == words && b->exit_kind == GXP_FLOW_BRANCH && inst.condition != GXP_PRED_ALWAYS;
         if (pc + 1 < words) {
             if (b->exit_kind != GXP_FLOW_NEXT) blocks[pc + 1].first = 1;
             b->fallthrough = b->exit_kind == GXP_FLOW_NEXT || b->exit_kind == GXP_FLOW_CALL ||

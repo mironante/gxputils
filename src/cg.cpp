@@ -37,10 +37,16 @@ std::string safe_name(const char* raw, bool attribute, std::set<std::string>& us
                      (*p >= '0' && *p <= '9');
         stem += valid ? *p : '_';
     }
+    // Reserve type names such as float4 or int2x2, but keep words like interval.
+    auto reserved = [&](std::string_view word) {
+        if (!stem.starts_with(word)) return false;
+        char next = stem.size() == word.size() ? '0' : stem[word.size()];
+        return (next >= '0' && next <= '9') || next == '_';
+    };
+    constexpr std::string_view types[] = {"float", "half", "int", "bool", "fixed", "uint", "double"};
     if (stem.empty() || (stem.front() >= '0' && stem.front() <= '9') ||
-        stem.starts_with("gxpSSA") || stem.starts_with("__") || stem.starts_with("float") || stem.starts_with("half") ||
-        stem.starts_with("int") || stem.starts_with("bool") || stem.starts_with("sampler") ||
-        stem.starts_with("fixed") || stem.starts_with("uint") || stem.starts_with("double"))
+        stem.starts_with("gxpSSA") || stem.starts_with("__") || stem.starts_with("sampler") ||
+        std::any_of(std::begin(types), std::end(types), reserved))
         stem = "param_" + stem;
     auto& suffix = suffixes[stem];
     std::string name = stem;
@@ -85,7 +91,7 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
             auto code = v.stream == GXP_PRIMARY ? program.primary : program.secondary;
             std::string where = v.stream == GXP_PRIMARY ? "primary" : "secondary";
             where += "[" + std::to_string(v.instruction) + "]";
-            if (gxp_disasm(code, v.stream, v.instruction, &inst) == GXP_SUCCESS)
+            if (gxp_decode(code, v.stream, v.instruction, &inst) == GXP_SUCCESS)
                 where += std::string(" ") + inst.mnemonic;
             return fail("unresolved instruction at " + where);
         }
@@ -116,7 +122,7 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
         "asm", "class", "enum", "interface", "namespace", "template", "typedef", "union",
         "unsigned", "signed", "long", "short", "char", "volatile", "varying", "packed",
         "row_major", "column_major", "technique", "pass", "compile", "shared", "string",
-        "reflect", "tex2D", "abs", "min", "max", "frac", "rsqrt", "exp2", "log2"
+        "reflect", "tex2D", "tex2Dbias", "tex2Dlod", "abs", "min", "max", "frac", "rsqrt", "exp2", "log2", "floor"
     };
     std::map<std::string, unsigned> suffixes;
     std::map<unsigned, unsigned> samplers;

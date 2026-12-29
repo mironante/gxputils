@@ -152,7 +152,7 @@ The CLI writes source to stdout and diagnostics to stderr. To save a shader from
 
 For [structured control flow](docs/USSE.md#structured-source-generation), the decompiler can emit `if/else`, conditional assignments, `while` and `for` loops, and separate loop exit paths. [SSA optimization](docs/USSE.md#ssa-optimization) propagates copies, folds constants, simplifies joins and drops unused calculations. The formatter combines compatible lanes and recognizes square matrix products inside branches. The `ssa` listing keeps the original register definitions for debugging. This path supports floating-point arithmetic, secondary branches and loops, scalar mask tests, conditional moves and selected 2D texture reads. Calls, nested multi-exit loops and irreducible regions remain outside this subset. Run `gxputils cfg shader.gxp` to inspect branch destinations, then `gxputils pseudocode shader.gxp` to see the reconstruction. A partial listing can still be useful when decompilation fails.
 
-The experimental Cg backend supports straight-line vertex and fragment expressions, float and half values, uniform arrays, inferred matrices and ordinary non-dependent 2D texture samples. It generates stage interfaces and a `main` entry point. Review inferred widths, matrix layouts, sampler units and fallback attribute semantics before integrating the result. The [cube example](examples/vita/cube/) exercises runtime Cg and GLSL compilation in Vita3K. Rendering equivalence across the full shader corpus remains unverified.
+The experimental Cg backend also supports half values, uniform arrays, inferred matrices and 2D texture reads with direct or computed coordinates. It generates stage interfaces and a `main` entry point. Review inferred widths, matrix layouts, sampler units and fallback attribute semantics before integrating the result. The [cube example](examples/vita/cube/) exercises runtime Cg and GLSL compilation in Vita3K. Rendering equivalence across the full shader corpus remains unverified.
 
 An unresolved instruction, missing output or unsupported binding produces exit code 1 and no source. Use `pseudocode` to inspect partial results. See [Cg reconstruction](docs/USSE.md#cg-reconstruction) for supported interfaces and assumptions.
 
@@ -187,7 +187,7 @@ gxputils compile color.cg --stage fragment -o color.gxp
 gxputils validate color.gxp
 ```
 
-The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Public tests cover simple shaders, direct `tex2D` sampling with color arithmetic, multiple vertex outputs and matrix expressions. See [supported operations and limits](docs/COMPILER.md#extended-lowering). Hardware testing covers the cube. Other shaders still need rendering checks.
+The compiler uses `main`, checks the returned GXP structure and stage, and refuses to overwrite files. Public tests cover simple shaders, direct `tex2D` sampling with color arithmetic, multiple vertex outputs and matrix expressions. See [supported operations and limits](docs/COMPILER.md#extended-lowering). If the desktop backend rejects a Cg or GLSL source, the CLI tries the embedded compiler. Hardware testing covers the cube and [Prism 01.50](examples/vita/prism/), where intermittent blinking pixels are still open. Other shaders still need rendering checks.
 
 To reproduce the [SDK comparison](docs/COMPILER.md) for the Prism fragments, use the named Cg compiler from the repository root with fresh output paths.
 
@@ -196,9 +196,15 @@ gxputils compile examples/vita/prism/prism_f.cg --stage fragment -o ggx.gxp --sd
 gxputils compile examples/vita/prism/glass_f.cg --stage fragment -o glass.gxp --sdk-header
 ```
 
-This option requires embedded GXP 1.5 support. Both files match `psp2cgc` 3.5.0 at `-profile sce_fp_psp2 -O3` when the source bytes and input path spelling match. Ordinary builds remain path-independent.
+This option requires embedded GXP 1.5 support. Both files match `psp2cgc` 3.5.0 at `-profile sce_fp_psp2 -O3` when the source bytes and input path spelling match. Ordinary builds remain path-independent. For a folder of Cg sources, `gxputils batch compile DIR --sdk-header -o NEW_DIR` uses each path relative to `DIR`, as if `psp2cgc` ran inside it.
 
 With both executables on PATH, run `python tools/compare_prism.py gxputils psp2cgc` to compare [200 complete GXP files](docs/COMPILER.md#ggx-variant-comparisons). The suite includes all 42 combinations of one to six lights and Fresnel powers two to eight, with original and modified material settings.
+
+Run `python tools/compare_independent.py gxputils psp2cgc` for [77 standalone shaders](docs/COMPILER.md#standalone-sdk-comparisons) covering arithmetic, branches, matrices, texture sampling and register pressure. Without the SDK, `ctest --preset desktop -R independent_sdk_parity` checks the complete files against recorded digests.
+
+Run `python tools/compare_pairs.py gxputils psp2cgc` for 2,253 [generated single-expression shaders](docs/COMPILER.md#generated-schedule-cases). Currently 2,193 produce the same file as the SDK. Add `--list` to print the others. `ctest --preset desktop -R pairs` checks the matching files against digests and the meaning of every case without the SDK. A source outside these forms still compiles, but its schedule can differ from the SDK.
+
+`--sdk-header` first tries [`gxp_compile_cg_sdk`](docs/COMPILER.md#sdk-compatible-cg-compiler), a general C99 compiler that follows the instruction selection and schedule of the SDK. It covers functions, structs, constant loops, selections, half precision and most library functions. Longer `if` bodies, loops on uniforms, projected lookups and depth outputs are still rejected or left to the embedded compiler. `ctest --preset desktop -R expressions` checks 3,925 expressions against digests of SDK files, and `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK.
 
 ## Embed libgxp
 

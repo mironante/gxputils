@@ -84,10 +84,7 @@ std::string extended_module_source(const Module& words, bool fragment) {
     return cross.compile();
 }
 
-Module glsl_module(std::string_view source, bool fragment) {
-    static const bool initialized = glslang::InitializeProcess();
-    if (!initialized) throw std::runtime_error("glslang initialization failed");
-    const auto stage = fragment ? EShLangFragment : EShLangVertex;
+static Module build_module(std::string_view source, EShLanguage stage, int version) {
     glslang::TShader shader(stage);
     const char* data = source.data();
     int length = static_cast<int>(source.size());
@@ -95,6 +92,7 @@ Module glsl_module(std::string_view source, bool fragment) {
     shader.setEnvInput(glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 100);
     shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_0);
     shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_0);
+    if (version) shader.setOverrideVersion(version);
     auto flags = EShMessages(EShMsgSpvRules | EShMsgVulkanRules);
     if (!shader.parse(GetDefaultResources(), 450, false, flags))
         throw std::runtime_error(shader.getInfoLog());
@@ -103,8 +101,22 @@ Module glsl_module(std::string_view source, bool fragment) {
     if (!program.link(flags)) throw std::runtime_error(program.getInfoLog());
     Module words;
     glslang::GlslangToSpv(*program.getIntermediate(stage), words);
-    validate(words, fragment);
+    validate(words, stage == EShLangFragment);
     return words;
+}
+
+Module glsl_module(std::string_view source, bool fragment, bool exact) {
+    static const bool initialized = glslang::InitializeProcess();
+    if (!initialized) throw std::runtime_error("glslang initialization failed");
+    const auto stage = fragment ? EShLangFragment : EShLangVertex;
+    // Version 4.50 makes glslang build tables for 14 stages, including ray
+    // tracing and meshes. 4.40 needs six and has all that the backend lowers.
+    // Retry any rejected source with 4.50, which also words the diagnostics.
+    if (!exact && source.starts_with("#version 450") && source.find("__VERSION__") == source.npos) {
+        try { return build_module(source, stage, 440); }
+        catch (const std::runtime_error&) {}
+    }
+    return build_module(source, stage, 0);
 }
 
 std::string export_glsl(const std::string& cg, bool fragment) {

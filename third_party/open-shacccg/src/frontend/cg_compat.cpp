@@ -439,12 +439,56 @@ std::string rewrite_global_cg_interfaces(const std::string &input, const std::st
     return rewritten;
 }
 
+// A global declared const without a value is a uniform in Cg, but zero in HLSL.
+std::string normalize_constant_uniforms(const std::string &input) {
+    std::string output;
+    output.reserve(input.size());
+    size_t begin = 0; // of the current global declaration
+    int depth = 0;
+    for (size_t i = 0; i < input.size();) {
+        if (input.compare(i, 2, "//") == 0 || input.compare(i, 2, "/*") == 0) {
+            const bool line = input[i + 1] == '/';
+            const size_t end = input.find(line ? "\n" : "*/", i + 2);
+            const size_t next = end == std::string::npos ? input.size() : end + (line ? 1 : 2);
+            output.append(input, i, next - i);
+            i = next;
+            continue;
+        }
+        if (!is_identifier_start(input[i])) {
+            const char c = input[i++];
+            if (c == '{' || c == '(') ++depth;
+            if (c == '}' || c == ')') --depth;
+            if (c == ';' || c == '}') begin = i;
+            output.push_back(c);
+            continue;
+        }
+        size_t end = i + 1;
+        while (end < input.size() && is_identifier_char(input[end])) ++end;
+        std::string token = input.substr(i, end - i);
+        const size_t stop = input.find_first_of("=({;", end);
+        if (!depth && token == "const" && stop != std::string::npos && input[stop] == ';') {
+            const std::string declaration = input.substr(begin, stop - begin);
+            bool qualified = false;
+            for (size_t k = 0; k < declaration.size();) {
+                std::string word;
+                if (read_identifier(declaration, k, word)) qualified |= word == "static" || word == "uniform";
+                else ++k;
+            }
+            token = qualified ? token : "uniform";
+        }
+        output += token;
+        i = end;
+    }
+    return output;
+}
+
 std::string normalize_cg_for_hlsl(const char *source, size_t size, const char *entrypoint) {
     std::string input(source, size);
     if (input.size() >= 3 && static_cast<unsigned char>(input[0]) == 0xef &&
         static_cast<unsigned char>(input[1]) == 0xbb && static_cast<unsigned char>(input[2]) == 0xbf)
         input.erase(0, 3);
 
+    input = normalize_constant_uniforms(input);
     input = normalize_cg_integer_spellings(input);
     input = normalize_cg_scalar_bit_casts(input);
     input = rewrite_global_cg_interfaces(input, entrypoint ? entrypoint : "main");

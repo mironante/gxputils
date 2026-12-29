@@ -22,7 +22,9 @@ if(GXP_BUILD_CLI OR GXP_BUILD_TESTS OR vita_apps)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
-add_library(gxp STATIC src/compile.c src/program.c src/usse.c src/flow.c src/regions.c src/dependencies.c src/ir.c src/ssa.c src/values.c)
+add_library(gxp STATIC src/compile.c src/program.c src/usse.c src/flow.c src/regions.c src/dependencies.c src/ir.c src/ssa.c src/values.c
+    src/cg/compile.c src/cg/lexer.c src/cg/parser.c src/cg/lower.c src/cg/intrinsics.c src/cg/terms.c src/cg/rewrite.c
+    src/cg/select.c src/cg/layout.c src/cg/assign.c src/cg/form.c src/cg/encode.c src/cg/container.c)
 add_library(gxp::core ALIAS gxp)
 include(GNUInstallDirs)
 target_include_directories(gxp PUBLIC
@@ -33,6 +35,13 @@ install(TARGETS gxp EXPORT gxpTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDI
 install(FILES include/gxp.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(EXPORT gxpTargets NAMESPACE gxp:: FILE gxpConfig.cmake
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/gxp")
+include(CMakePackageConfigHelpers)
+write_basic_package_version_file(gxpConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/gxpConfigVersion.cmake"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/gxp")
+if(NOT MSVC)
+    target_link_libraries(gxp PRIVATE m) # sin, log2 and others of the C library
+endif()
 target_compile_features(gxp PUBLIC c_std_99)
 set_target_properties(gxp PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
 
@@ -54,6 +63,8 @@ endif()
 if(GXP_BUILD_VITA_SAMPLE)
     add_executable(gxp_inspect examples/vita/inspect/main.cpp)
     target_link_libraries(gxp_inspect PRIVATE gxp::core)
+    # vita-elf-create appends metadata to the code segment. Reserve a page for it.
+    target_link_options(gxp_inspect PRIVATE "LINKER:--defsym=__sce_headroom=0x1000")
     vita_create_self(eboot.bin gxp_inspect)
     vita_create_vpk(gxp-inspect.vpk GXPI00001 eboot.bin NAME "GXP Inspector" VERSION "01.00")
 endif()
@@ -64,6 +75,10 @@ if(GXP_BUILD_CLI)
     install(TARGETS gxputils RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     target_link_libraries(gxputils PRIVATE gxp::core)
     target_compile_definitions(gxputils PRIVATE GXP_VERSION="${PROJECT_VERSION}")
+    if(WIN32)
+        # File names outside the ANSI code page need the UTF-8 one.
+        target_sources(gxputils PRIVATE src/utf8.manifest)
+    endif()
     include(cmake/OpenShaccCg.cmake)
 endif()
 
@@ -101,19 +116,33 @@ if(GXP_BUILD_TESTS)
     add_test(NAME parser COMMAND gxp_tests)
     set_tests_properties(parser PROPERTIES FIXTURES_SETUP synthetic_gxp)
     if(GXP_BUILD_CLI)
-        add_test(NAME info COMMAND gxputils info synthetic.gxp)
-        add_test(NAME bindings COMMAND gxputils bindings bindings.gxp)
-        add_test(NAME values COMMAND gxputils values values.gxp)
-        add_test(NAME pseudocode COMMAND gxputils pseudocode values.gxp)
-        set_tests_properties(pseudocode PROPERTIES FIXTURES_REQUIRED synthetic_gxp
-                             PASS_REGULAR_EXPRESSION "out.COLOR0 = half4[(]testTint[)]"
-                             FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
-        add_test(NAME pseudocode_gap COMMAND gxputils pseudocode flow.gxp)
-        add_test(NAME cg_vertex COMMAND gxputils decompile passthrough.gxp --target cg)
-        add_test(NAME cg_fragment COMMAND gxputils decompile values.gxp --target cg)
+        # Check the exit code together with the output, which PASS_REGULAR_EXPRESSION alone would ignore.
+        function(cli_test name pattern)
+            cmake_parse_arguments(PARSE_ARGV 2 test "" "STATUS;ABSENT" "")
+            string(REPLACE ";" "|" args "${test_UNPARSED_ARGUMENTS}")
+            add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils> "-DARGS=${args}"
+                     "-DPATTERN=${pattern}" "-DABSENT=${test_ABSENT}" "-DSTATUS=${test_STATUS}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_output.cmake")
+            set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
+        endfunction()
+        cli_test(info "uniform float4 testTint" info synthetic.gxp)
+        cli_test(bindings "uniform testTint buffer=0 offset=0 -> sa8[.][.]sa11" bindings bindings.gxp)
+        cli_test(values "half[(]testTint.w[)].*out.COLOR0.w = %8" values values.gxp ABSENT "Partial|Unresolved")
+        cli_test(pseudocode "out.COLOR0 = half4[(]testTint[)]" pseudocode values.gxp ABSENT "Partial|Unresolved")
+        cli_test(pseudocode_gap "Unresolved primary" pseudocode flow.gxp)
+        cli_test(cg_vertex "Output main[(]float4 testTint : POSITION[)].*OUT.POSITION = testTint.*return OUT"
+                 decompile passthrough.gxp --target cg)
+        cli_test(cg_fragment "uniform float4 testTint.*half4 main[(][)] : COLOR.*return half4[(]testTint[)]"
+                 decompile values.gxp --target cg)
+        cli_test(validate "GXP structure OK" validate synthetic.gxp)
+        cli_test(disasm "000000a0  0000000000000000  VMAD2" disasm synthetic.gxp)
+        cli_test(expand_repeats "dst=r0[.]y src1=r4 src2=i0" disasm repeated.gxp --expand-repeats)
+        cli_test(cfg "loop-header.*BR -> B0.*0 -> 1 op0.src0" cfg flow.gxp --deps)
+        cli_test(dependencies "0 -> 3 op0.src0 [(]B0 -> B2[)] lanes=x" cfg dependencies.gxp --deps ABSENT "2 -> 3")
+        cli_test(reject_source "program.cpp: [^\n]*GXP" validate "${CMAKE_CURRENT_SOURCE_DIR}/tests/program.cpp" STATUS 1)
         add_test(NAME cg_errors COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cg_errors.cmake")
-        set_tests_properties(cg_vertex cg_fragment cg_errors PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
+        set_tests_properties(cg_errors PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         set(GXP_PSP2SHADERPERF "" CACHE FILEPATH "Optional SDK disassembler for synthetic USSE probes")
         if(GXP_PSP2SHADERPERF)
@@ -148,6 +177,15 @@ if(GXP_BUILD_TESTS)
         target_link_libraries(gxp_module_tests PRIVATE openshacccg_core)
         add_test(NAME module_ops COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/module.py" $<TARGET_FILE:gxp_module_tests> $<TARGET_FILE:gxputils>)
+        add_test(NAME independent_sdk_parity COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/independent.py" $<TARGET_FILE:gxputils>)
+        add_test(NAME semantics COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/semantics.py" $<TARGET_FILE:gxputils>)
+        add_test(NAME pairs COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/pairs.py" $<TARGET_FILE:gxputils>)
+        add_test(NAME expressions COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/expressions.py" $<TARGET_FILE:gxputils>)
+        set_tests_properties(semantics pairs expressions PROPERTIES PROCESSORS 8)
         add_test(NAME embedded_compare COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME cli_workflows COMMAND Python3::Interpreter
@@ -168,31 +206,6 @@ if(GXP_BUILD_TESTS)
         add_test(NAME compile_cg COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:gxputils>
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_cg.cmake")
         set_tests_properties(compile_cg PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
-        set_tests_properties(cg_vertex PROPERTIES PASS_REGULAR_EXPRESSION
-            "Output main[(]float4 testTint : POSITION[)].*OUT.POSITION = testTint.*return OUT")
-        set_tests_properties(cg_fragment PROPERTIES PASS_REGULAR_EXPRESSION
-            "uniform float4 testTint.*half4 main[(][)] : COLOR.*return half4[(]testTint[)]")
-        set_tests_properties(pseudocode_gap PROPERTIES FIXTURES_REQUIRED synthetic_gxp
-                             PASS_REGULAR_EXPRESSION "Unresolved primary")
-        set_tests_properties(values PROPERTIES FIXTURES_REQUIRED synthetic_gxp
-                             PASS_REGULAR_EXPRESSION "half[(]testTint.w[)].*out.COLOR0.w = %8"
-                             FAIL_REGULAR_EXPRESSION "Partial|Unresolved")
-        set_tests_properties(bindings PROPERTIES FIXTURES_REQUIRED synthetic_gxp
-                             PASS_REGULAR_EXPRESSION "uniform testTint buffer=0 offset=0 -> sa8[.][.]sa11")
-        set_tests_properties(info PROPERTIES PASS_REGULAR_EXPRESSION "uniform float4 testTint")
-        add_test(NAME validate COMMAND gxputils validate synthetic.gxp)
-        add_test(NAME disasm COMMAND gxputils disasm synthetic.gxp)
-        set_tests_properties(disasm PROPERTIES PASS_REGULAR_EXPRESSION "000000a0  0000000000000000  VMAD2")
-        add_test(NAME expand_repeats COMMAND gxputils disasm repeated.gxp --expand-repeats)
-        set_tests_properties(expand_repeats PROPERTIES PASS_REGULAR_EXPRESSION "dst=r0[.]y src1=r4 src2=i0")
-        add_test(NAME cfg COMMAND gxputils cfg flow.gxp --deps)
-        set_tests_properties(cfg PROPERTIES PASS_REGULAR_EXPRESSION "loop-header.*BR -> B0.*0 -> 1 op0.src0")
-        add_test(NAME dependencies COMMAND gxputils cfg dependencies.gxp --deps)
-        set_tests_properties(dependencies PROPERTIES PASS_REGULAR_EXPRESSION "0 -> 3 op0.src0 [(]B0 -> B2[)] lanes=x"
-                             FAIL_REGULAR_EXPRESSION "2 -> 3")
-        set_tests_properties(info validate disasm expand_repeats cfg dependencies PROPERTIES FIXTURES_REQUIRED synthetic_gxp)
-        add_test(NAME reject_source COMMAND gxputils validate "${CMAKE_CURRENT_SOURCE_DIR}/tests/program.cpp")
-        set_tests_properties(reject_source PROPERTIES WILL_FAIL TRUE)
     endif()
 endif()
 

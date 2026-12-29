@@ -112,7 +112,7 @@ static unsigned select_chain(const Image *im, const ScalarOp *ops, unsigned i) {
     if (n > 6 || base+n > 120) return 0;
     const ScalarOp *q = ops+i, *ret = q+3+7*n;
     if (ret[3].kind != 'm' || ret[3].dst != 3 || ret[3].a.bank != SA ||
-        im->code[im->count-1] != UINT64_C(0x40c40d7e00198002)) return 0;
+        im->code[im->count-1] != PACK_RESULT) return 0;
     for (unsigned j = 0; j < i; ++j)
         if (ops[j].target >= i && ops[j].target < im->count-1) return 0;
     for (unsigned j = 0; j < 3; ++j) {
@@ -174,7 +174,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
     uint64_t *sec = im->predicates;
     /* Secondary PA reads address the loaded SA block. Reuse the same
      * left operand and issue comparisons in source order after WDF. */
-    if (!im->projection_pack) *sec++ = UINT64_C(0xf800094000000000);
+    if (!im->projection_pack) *sec++ = NOP_NOSCHED;
     *sec++ = broadcast(0,PA,q[3].a.word,7);
     if (mask_ready != 2) out += load_rgb(im->code+out,q,0);
     for (unsigned k = 0; k < n; ++k) {
@@ -199,7 +199,7 @@ static unsigned emit_selects(Image *im, unsigned out, const ScalarOp *q, unsigne
             if (k || !mask_ready) im->code[out++] = pack_xyz((Reg){SA,mask},swap ? 2 : 1);
         } else {
             *sec++ = test;
-            *sec++ = UINT64_C(0x38800d0000000f40) | (1u<<(24+(mask&1))) | (mask/2<<18);
+            *sec++ = UINT64_C(0x38800d0200000f40) | (1u<<(24+(mask&1))) | (mask/2<<18);
             if (k || !mask_ready) im->code[out++] = broadcast(1,SA,mask,7);
         }
         if (!swap) out += load_rgb(im->code+out,m,2);
@@ -1036,7 +1036,7 @@ static void layout_returns(Image *im, const ScalarOp *ops, const unsigned *pc, u
     const uint64_t pos = UINT64_C(0xf900004000000000);
     const uint64_t jump = UINT64_C(0xf800004000000000);
     unsigned pack = im->count-1, first = br[0]+1, big = br[3]+1;
-    if (w[pack] != UINT64_C(0x40c40d7e00198002) ||
+    if (w[pack] != PACK_RESULT ||
         first >= br[1] || br[1]+1 >= br[2] || br[2]+1 >= br[3] || big >= pack ||
         big-first > 32 || pack-big <= big-first ||
         w[br[0]] != (neg | (big-br[0])) || w[br[1]] != (neg | (br[2]+1-br[1])) ||
@@ -1286,7 +1286,8 @@ static uint64_t clamp_x(unsigned dst, unsigned x) {
  * batch. Gather them in secondary code for a single paired multiply. */
 static int split_projection(Image *im, const ScalarOp *ops, const unsigned char *label,
                             const TempSet *live, unsigned from, unsigned i, unsigned at,
-                            unsigned out, unsigned pair, unsigned masks, unsigned tail) {
+                            unsigned out, unsigned pair, unsigned masks, unsigned tail,
+                            const ColorSum *folded) {
     unsigned x = ops[i+1].b.word, y = ops[i+4].b.word, normal = ops[i+1].a.word;
     unsigned z = im->uniform_base+im->loaded_words+4*masks;
     if (from >= i || at < 2 || at > out || out+2 > i || pair < 8 || pair+1 >= 120 ||
@@ -1309,6 +1310,8 @@ static int split_projection(Image *im, const ScalarOp *ops, const unsigned char 
         if (s->kind == 'x') continue;
         if (s->width != 1 || s->dst/2 == pair/2 ||
             (s->dst >= normal && s->dst < normal+3)) return 0;
+        if ((j < folded->at || j >= folded->at+folded->consume) &&
+            (reads_temp(s,pair) || reads_temp(s,pair+1))) return 0;
     }
     uint64_t *w = im->code;
     if (!protect_internal(w+at-2) || !protect_internal(w+at-1)) return 0;
@@ -1377,7 +1380,7 @@ static void stage_return_inputs(Image *im) {
         w[6] != (UINT64_C(0x08a4418430440000) | ((sample/2+1)<<6) | (full/2+1)) ||
         w[7] != (jump|3) || w[8] != (UINT64_C(0x38800520c3000000) | (full/2<<6)) ||
         w[9] != (UINT64_C(0x38800520c3040000) | ((full/2+1)<<6)) ||
-        w[10] != UINT64_C(0x40c40d7e00198002) ||
+        w[10] != PACK_RESULT ||
         im->predicates[0] != broadcast(0,PA,selector,7)) return;
 
     unsigned first = end, second = end;
@@ -1425,7 +1428,7 @@ static void stage_return_inputs(Image *im) {
         w[9] = jump|4;
         w[10] = load;
         w[11] = UINT64_C(0xf920000000000000);
-        w[12] = UINT64_C(0x40c40d7e00198002);
+        w[12] = PACK_RESULT;
         im->count += 2;
     }
     /* Stage XY in the high end of the uniform range. After the wait
@@ -1861,7 +1864,7 @@ static void schedule_vectors(Image *im, ScalarOp *ops, unsigned *pc, unsigned ch
                 uint64_t samples[5];
                 int projected = span >= 20 && project_samples(im,i,q,live+i,samples);
                 if (projected && axis == normal.word && at >= block &&
-                    split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail)) {
+                    split_projection(im,ops,label,live,from,i,at,out,pair,selections,tail,&colors)) {
                     out += 4;
                     if (im->temps < pair+2) im->temps = pair+2;
                     if (normal_pc && normal_pc >= block && normal_pc+2 <= at && normal_word == normal.word) {

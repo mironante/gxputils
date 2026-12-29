@@ -1,6 +1,6 @@
 # Runtime Cg compiler
 
-**GXP Cg Compiler** (`GXPC00001`) is a headless VitaSDK application. It loads an existing `ur0:/data/libshacccg.suprx`, compiles a vertex and a fragment shader, checks each GXP with the C library, writes the results and exits. It has no GXM imports and does not render. The VPK includes the public [triangle Cg sources](../triangle/). The matching GLSL files are references for a future frontend.
+**GXP Cg Compiler** (`GXPC00001`) is a headless VitaSDK application. It loads an existing `ur0:/data/libshacccg.suprx`, compiles a vertex and a fragment shader, checks each GXP with the C library, writes the results and exits. It has no GXM imports and does not render. The VPK includes the public [triangle Cg sources](../triangle/). This application compiles only Cg. For GLSL, `gxp_compile_glsl` in the same library is used by the [cube](../cube/) and [Prism](../prism/) examples.
 
 ## Build and run
 
