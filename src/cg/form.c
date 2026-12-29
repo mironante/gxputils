@@ -25,6 +25,16 @@ int cg_swizzle(const char *table, const uint8_t *lane, unsigned count) {
 static int is_inside(const Read *r) { return r->web && r->web->bank == BANK_INTERNAL; }
 static int is_function(unsigned op) { return op >= MOP_RCP && op <= MOP_EXP; }
 
+/* Whether one move reads all lanes of a register with halves in this order. The lanes in `open` are not read. */
+int cg_find_order(uint8_t *lane, unsigned open) {
+    static const uint8_t known[] = {0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3, 0,1,2,3, 1,2,3,3, 0,1,2,2, 0,0,1,2, 0,1,0,1, 0,1,3,2, 2,0,1,3, 2,3,2,3, 1,2,0,2, 0,0,1,1, 0,2,3,3};
+    for (unsigned k = 0; k < sizeof known; k += 4) {
+        int all = 1;
+        for (unsigned l = 0; l < 4; ++l) all = all && (open>>l & 1 || known[k+l] == lane[l]);
+        if (all) { memcpy(lane,known+k,4); return 1; }
+    }
+    return 0;
+}
 /* Completes the n lanes of a second operand with the first row that has them. */
 static void complete_row(uint8_t *lane, unsigned n) {
     static const char names[] = "xyzw01";
@@ -99,7 +109,7 @@ static void set_constant(Read *r, uint32_t bits) {
 static void choose_half(Step *s) {
     uint8_t lane[4];
     if (s->op == MOP_MAD && s->in[0].negative) { s->in[0].negative = 0; s->in[1].negative ^= 1; }
-    if (s->op < MOP_MUL || s->op > MOP_DOT || !s->in[1].used) return;
+    if (s->op < MOP_MUL || s->op > MOP_DOT || !s->in[1].used || (s->single && s->arranged)) return;
     unsigned n = s->op == MOP_DOT ? 4 : pattern(s,1,lane);
     if (s->op == MOP_DOT) {
         if (s->in[0].lane[3] == LANE_0) s->in[1].lane[3] = LANE_1;
@@ -346,7 +356,8 @@ Instruction cg_form(const Step *step, int paired) {
         if (rows && (s->op == MOP_MIN || s->op == MOP_MAX)) rows = r->swapped;
         for (int l = 0; l <= top; ++l) rows = rows && x->lane[l] <= LANE_W;
         if (x->bank == BANK_INTERNAL) {
-            if ((s->op == MOP_MUL || s->op == MOP_ADD) && !paired && !k && !r->negative && (out.dst.bank == BANK_INTERNAL || s->to == FORMAT_F16) && out.dst.mask == 8) memset(x->lane,x->lane[3],3);
+            if ((s->op == MOP_MUL || s->op == MOP_ADD) && !paired && !k && (s->to == FORMAT_F16 || (!r->negative && out.dst.bank == BANK_INTERNAL)) && out.dst.mask == 8) memset(x->lane,x->lane[3],3);
+            if ((s->op == MOP_MUL || s->op == MOP_ADD) && !paired && !k && s->to == FORMAT_F16 && out.dst.mask == 12 && (r->negative || !cg_find_order(x->lane,3))) x->lane[0] = x->lane[1] = x->lane[2];
             if (rows) complete_row(x->lane,(unsigned)top+1);
             else if (open) for (int l = top+1; l < 4; ++l) x->lane[l] = dot && s->padded ? s->padded > 1 ? LANE_W : LANE_0 : r->behind[l-top-1];
             continue;
@@ -363,7 +374,7 @@ Instruction cg_form(const Step *step, int paired) {
         if (s->op == MOP_TEST && s->web && !k && s->mask != 1 && !(s->term && s->term->mask_lane == 1)) base = (unsigned)origin & ~1u; /* it reads a whole register */
         if (s->op == MOP_MAD && s->to == FORMAT_F32 && top == 1 && base >= 2 && x->lane[0] == LANE_W && x->lane[1] == LANE_Z && s->in[k ? 0 : 1].web && s->in[k ? 0 : 1].web->bank == BANK_INTERNAL) base -= 2; /* there is a swizzle wzwz, but none for yx */
         for (unsigned l = 0; l < 4; ++l) if (x->lane[l] <= LANE_W) x->lane[l] = (uint8_t)(x->lane[l]+origin-(int)base);
-        for (int l = 0; l < top && open; ++l) if (!(out.dst.mask>>l & 1) && r->gap[l]) x->lane[l] = (uint8_t)(r->gap[l] > LANE_W ? LANE_0 : r->gap[l]+origin-(int)base);
+        for (int l = 0; l < top && open; ++l) if (!(out.dst.mask>>l & 1) && r->gap[l]) x->lane[l] = (uint8_t)(r->gap[l] <= LANE_W ? r->gap[l]+origin-(int)base : s->term && s->term->sparse ? r->gap[l] : LANE_0);
         if (rows) complete_row(x->lane,(unsigned)top+1);
         else if (open) for (int l = top+1; l < 4; ++l) {
             unsigned lane = dot && s->padded ? s->padded > 1 ? LANE_W : LANE_0 : r->behind[l-top-1];
@@ -374,7 +385,13 @@ Instruction cg_form(const Step *step, int paired) {
         if (s->joined && !paired && !k && open && s->op != MOP_MAD && out.dst.mask == 2) complete_joined(s,x->lane);
         if (s->term && (s->term->sampled || (s->term->kind == TERM_ONE && s->web && !s->web->half && s->web->coordinate)) && !paired && !k && s->op >= MOP_MUL && s->op <= MOP_MAX && (out.dst.mask == 1 || out.dst.mask == 2)) complete_sampled(s,x->lane,(unsigned)top);
         if (r->before && !paired && x->lane[0] == LANE_NONE) x->lane[0] = LANE_Z;
-        if ((s->op == MOP_MUL || s->op == MOP_ADD) && !paired && !k && !r->negative && out.dst.bank == BANK_INTERNAL && out.dst.mask == 8) memset(x->lane,x->lane[3],3); /* the last lane of a color */
+        if ((s->op == MOP_MUL || s->op == MOP_ADD) && !paired && !k && out.dst.bank == BANK_INTERNAL && out.dst.mask == 8) { /* the last lane of a color */
+            memset(x->lane,x->lane[3],3);
+            if (r->negative && r->web->bank == BANK_PA) for (unsigned l = 1; l < 3; ++l) { /* the lanes behind the first one of a variable */
+                unsigned to = x->lane[3]+l;
+                x->lane[l] = (uint8_t)(low == LANE_X && to <= LANE_W ? to : (unsigned)LANE_0);
+            }
+        }
     }
     if (s->op == MOP_PACK && !s->kept && !s->twin && s->in[1].used) for (unsigned l = 0; l < 4; ++l) if (out.src[1].lane[l] != LANE_NONE) out.src[0].lane[l] = (uint8_t)(out.src[1].lane[l]+2);
     if (s->twin) {

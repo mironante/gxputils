@@ -100,6 +100,10 @@ def divide(a, b):
     return math.nan if not a else math.copysign(math.inf, a)
 
 
+def logarithm(x, function):
+    return function(x) if x > 0 else math.nan if x else -math.inf  # exp2(y * log2(0)) is pow(0, y)
+
+
 def power(a, b):
     if a > 0:
         return math.pow(a, b)
@@ -142,8 +146,8 @@ FUNCTIONS.update({name: lift(f) for name, f in {
     "saturate": lambda x: clamp(x, 0.0, 1.0), "sqrt": lambda x: math.sqrt(x) if x >= 0 else math.nan,
     "rsqrt": lambda x: power(x, -0.5), "inversesqrt": lambda x: power(x, -0.5), "sign": lambda x: (x > 0) - (x < 0),
     "frac": lambda x: x - math.floor(x), "fract": lambda x: x - math.floor(x), "exp": math.exp,
-    "exp2": lambda x: 2.0 ** x, "log2": lambda x: math.log2(x) if x > 0 else math.nan,
-    "log": lambda x: math.log(x) if x > 0 else math.nan, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+    "exp2": lambda x: 2.0 ** x, "log2": lambda x: logarithm(x, math.log2),
+    "log": lambda x: logarithm(x, math.log), "sin": math.sin, "cos": math.cos, "tan": math.tan,
     "lerp": lambda a, b, t: a + (b - a) * t, "mix": lambda a, b, t: a + (b - a) * t,
     "step": lambda a, x: float(x >= a), "smoothstep": smoothstep, "mad": lambda a, b, c: a * b + c,
     "fma": lambda a, b, c: a * b + c,

@@ -29,7 +29,7 @@ cli = shutil.which(sys.argv[1]) or Path(sys.argv[1]).resolve()
 count = int(sys.argv[2]) if len(sys.argv) > 2 else 320
 WORKERS = min(8, os.cpu_count() or 1)  # PROCESSORS in CMakeLists.txt
 # Sources that --sdk-header does not support. All others must compile in both modes.
-UNSUPPORTED = {"header": {"color_half_lane"}, "default": set()}
+UNSUPPORTED = {"header": set(), "default": set()}
 
 
 def color_sum(pick):
