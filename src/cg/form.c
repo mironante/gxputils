@@ -109,7 +109,7 @@ static void set_constant(Read *r, uint32_t bits) {
 static void choose_half(Step *s) {
     uint8_t lane[4];
     if (s->op == MOP_MAD && s->in[0].negative) { s->in[0].negative = 0; s->in[1].negative ^= 1; }
-    if (s->op < MOP_MUL || s->op > MOP_DOT || !s->in[1].used) return;
+    if (s->op < MOP_MUL || s->op > MOP_DOT || !s->in[1].used || (s->single && s->arranged)) return;
     unsigned n = s->op == MOP_DOT ? 4 : pattern(s,1,lane);
     if (s->op == MOP_DOT) {
         if (s->in[0].lane[3] == LANE_0) s->in[1].lane[3] = LANE_1;

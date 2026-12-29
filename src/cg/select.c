@@ -1230,8 +1230,117 @@ static unsigned moves_ahead(const Select *s, const Ref *lanes) {
     for (unsigned l = n; l < 4; ++l) if (lanes[l].of != t) return 0;
     return n;
 }
+/* Copies lanes of a half texel into the register of the same or of another one, which may be the color. */
+static Term *gather_part(Select *s, Term *base, const Use *u, unsigned mask, int word, Term *after) {
+    Term *t = copy_of(s,u,4);
+    t->live = (uint8_t)mask;
+    t->sparse = 2;
+    t->moves = word ? 2 : 0;
+    t->in[0].unified = 1;
+    t->half = t->formed = t->direct = t->whole = 1;
+    if (leaf_web(s,base) == s->color) t->color = 1;
+    else t->web = base->web;
+    t->after = after;
+    add_root(s,t,0,0);
+    return t;
+}
+/* Lanes of two half texels are put together in the register of one of them, so that one instruction reads all of them.
+ * Changes the lanes and returns the last copy, or NULL. The register is the color when that needs nothing else. */
+static Term *gather_texels(Select *s, Ref *lanes) {
+    Use of[2] = {{0},{0}};
+    unsigned mask[2] = {0,0}, words[2] = {0,0}, there[2] = {1,1}, count = 0;
+    for (unsigned l = 0; l < 4; ++l) {
+        const Ref *r = lanes+l;
+        if (r->negative || r->absolute) return NULL;
+        if (r->of->kind == TERM_LITERAL) {
+            int c = cg_constant_lane(r->of->bits[r->lane]);
+            if (c < 0) return NULL;
+            for (unsigned k = l+1; k < 4 && c != LANE_0; ++k) if (lanes[k].of->kind != TERM_LITERAL) return NULL; /* the SDK loses these constants */
+            continue;
+        }
+        if (r->of->kind != TERM_QUERY || r->of->base != BASE_HALF || r->of->tested) return NULL;
+        unsigned k = !of[0].of || of[0].of == r->of ? 0 : 1;
+        if (of[k].of && of[k].of != r->of) return NULL;
+        of[k].of = r->of;
+        of[k].lane[l] = r->lane;
+        mask[k] |= 1u<<l;
+        words[k] |= 1u<<(r->lane>>1);
+        there[k] = there[k] && r->lane == l;
+        ++count;
+    }
+    if (!of[1].of || !(mask[0] & 1)) return NULL;
+    Term *t = NULL;
+    if (words[0] != 3 && words[1] != 3) { /* one word of each */
+        unsigned a = words[0]>>1, b = words[1]>>1, base = a && b && !(count == 4 && there[0]);
+        int natural = count == 4;
+        for (unsigned l = 0; l < 4; ++l) if (lanes[l].of->kind != TERM_LITERAL) {
+            lanes[l].lane = (uint8_t)((lanes[l].lane & 1)+(lanes[l].of == of[1].of ? 2 : 0));
+            natural = natural && lanes[l].lane == l;
+        }
+        s->tail = of[1].of;
+        if (natural) {
+            s->p->color = s->color = leaf_web(s,of[base].of);
+            s->color->result = s->color->used = 1;
+        }
+        for (unsigned l = 0; l < 4; ++l) {
+            of[0].lane[l] = (uint8_t)(2*a+(l & 1));
+            of[1].lane[l] = (uint8_t)(2*b+(l & 1));
+            if (lanes[l].of->kind != TERM_LITERAL) lanes[l].of = of[base].of;
+        }
+        if (a) t = gather_part(s,of[base].of,of,3,1,NULL);
+        return base ? t : gather_part(s,of[0].of,of+1,12,1,t);
+    }
+    if ((count == 3 && lanes[3].of->kind != TERM_LITERAL) || count < 3 || (count == 4 && ((there[0] && !there[1]) || mask[0] == 13))) return NULL;
+    unsigned base = !there[0], filled;
+    for (unsigned l = 0; l < 4 && !there[1]; ++l) if (mask[1]>>l & 1 && mask[0]>>of[1].lane[l] & 1) base = 0; /* a lane that is needed later */
+    s->tail = of[1].of;
+    if (count == 4) {
+        s->p->color = s->color = leaf_web(s,of[base].of);
+        s->color->result = s->color->used = 1;
+        if (there[base]) s->color->held |= (uint8_t)mask[base];
+    }
+    if (!there[0]) {
+        filled = mask[0];
+        if (base) filled |= there[1] && count == 3 && filled == 5 ? 8 : 0;
+        else if (filled == 1) { filled = 3; of[0].lane[1] = of[0].lane[0]; }
+        else if (filled != 3) filled = cg_find_order(of[0].lane,15u & ~filled) || filled != 5 ? 15 : 13;
+        t = gather_part(s,of[base].of,of,filled,0,NULL);
+    }
+    if (!base || !there[1]) {
+        filled = mask[1];
+        if (count == 3 && filled & 4) filled |= 8;
+        if (filled == 12 && count == 3) of[1].lane[3] = of[1].lane[2];
+        t = gather_part(s,of[base].of,of+1,filled,0,t);
+    }
+    for (unsigned l = 0; l < count; ++l) lanes[l] = (Ref){of[base].of,(uint8_t)l,0,0,0};
+    return t;
+}
 static void add_color(Select *s, const Ref *lanes, unsigned width) {
     unsigned n = 1, whole = 0;
+    Ref together[4];
+    if (width == 4) {
+        memcpy(together,lanes,sizeof together);
+        Term *last = gather_texels(s,together);
+        if (last) {
+            if (s->color) return;
+            Use u = {0};
+            int constants = 0;
+            for (unsigned l = 0; l < 4; ++l) {
+                int literal = together[l].of->kind == TERM_LITERAL;
+                if (!literal) u.of = together[l].of;
+                u.lane[l] = literal ? (uint8_t)cg_constant_lane(together[l].of->bits[together[l].lane]) : together[l].lane;
+                constants |= literal;
+            }
+            Term *t = copy_of(s,&u,4);
+            t->in[0].unified = 1;
+            t->after = last;
+            t->kept = constants && last->moves != 2; /* ones come first only when whole words were put together */
+            make_color(t);
+            t->direct = t->whole = 1;
+            add_root(s,t,0,0);
+            return;
+        }
+    }
     if (width == 4 && lanes->of->kind == TERM_GUARD && lanes->of->base == BASE_HALF && equal_run(s,lanes,4) == 4 && !lanes->lane && lanes[3].lane == LANE_W && !lanes->negative && !lanes->absolute) {
         Term *t = lanes->of; /* both parts write the color */
         if (t->web) {
@@ -4288,6 +4397,7 @@ static void emit_piece(Select *s, const Term *t, const Piece *q, unsigned shift,
         x->in[k].value[1] = x->in[k].value[0];
     }
     if (x->single) set_constant(x->in+1,mask,0x3f800000u);
+    if (t->kind == TERM_ONE && t->kept) x->arranged = 1;
     if (t->kind == TERM_ONE && t->in[0].of->shares && t->in[0].of->in[2].copy) {
         read_operand(s,t->in[0].of,2,&(Piece){{0,0,0,0},4},0,x->in+1);
         memset(x->in[1].lane,x->in[1].lane[0],4);
