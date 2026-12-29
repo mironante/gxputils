@@ -18,7 +18,7 @@ function(check_shader fixture stage)
     execute_process(COMMAND "${CLI}" compile "${source}" --stage "${stage}" -o "${binary}"
                     RESULT_VARIABLE rc ERROR_VARIABLE diagnostic)
     file(SHA256 "${binary}" after)
-    if(NOT rc EQUAL 1 OR NOT before STREQUAL after OR NOT diagnostic MATCHES "cannot create")
+    if(NOT rc EQUAL 1 OR NOT before STREQUAL after OR NOT diagnostic MATCHES "output file exists")
         message(FATAL_ERROR "Existing binary was not protected")
     endif()
     file(REMOVE "${source}" "${binary}")

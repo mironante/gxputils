@@ -1,9 +1,14 @@
 #include "compile.hpp"
 #include "compiler/translate.hpp"
 #include <openshacccg/compiler.h>
+#include <algorithm>
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include <iostream>
+#include <memory>
 
 namespace {
 struct Compilation {
@@ -21,7 +26,8 @@ bool check_binary(const VscCompileResult& result, GxpStage stage) {
 bool write_new(const char* output, const void* bytes, size_t size) {
     auto* file = std::fopen(output, "wbx");
     if (!file) {
-        std::cerr << output << ": cannot create new output file (existing files are preserved)\n";
+        if (errno == EEXIST) std::cerr << output << ": output file exists and is preserved\n";
+        else std::cerr << output << ": cannot create output file: " << std::strerror(errno) << '\n';
         return false;
     }
     auto written = std::fwrite(bytes, 1, size, file);

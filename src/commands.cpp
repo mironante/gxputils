@@ -1,12 +1,14 @@
 #include "commands.hpp"
 #include "compile.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -14,10 +16,20 @@ namespace fs = std::filesystem;
 using std::string_view;
 
 bool ShaderFile::read(const char* path) {
+    std::error_code error;
+    if (fs::is_directory(path, error)) {
+        std::cerr << path << ": is a directory\n";
+        return false;
+    }
+    errno = 0;
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     const std::streamoff length = file.tellg();
-    if (length < 0 || length > 64 * 1024 * 1024) {
-        std::cerr << path << ": cannot open file or size exceeds 64 MiB\n";
+    if (length < 0) {
+        std::cerr << path << ": cannot open file" << (errno ? std::string(": ") + std::strerror(errno) : "") << '\n';
+        return false;
+    }
+    if (length > 64 * 1024 * 1024) {
+        std::cerr << path << ": larger than 64 MiB\n";
         return false;
     }
     data.resize(static_cast<size_t>(length));
@@ -105,9 +117,18 @@ bool format(string_view name) {
 struct Batch {
     bool compile;
     fs::path input, output;
-    bool recursive = false;
+    bool recursive = false, sdk_header = false;
     string_view target, from;
     std::optional<GxpStage> fallback;
+
+    // Consecutive files share a folder, because the paths are sorted.
+    mutable fs::path made;
+    void create_parent(const fs::path& file) const {
+        auto parent = file.parent_path();
+        if (parent == made) return;
+        fs::create_directories(parent);
+        made = std::move(parent);
+    }
 
     bool convert(const fs::path& relative) const {
         auto src = (input / relative).string();
@@ -127,14 +148,16 @@ struct Batch {
                 return false;
             }
             dst += ".gxp";
-            fs::create_directories(dst.parent_path());
-            return compile_shader(file.data,src.c_str(),*stage,dst.string().c_str());
+            create_parent(dst);
+            // SDK headers hash the source name, so keep it independent of the input folder.
+            auto name = sdk_header ? relative.string() : src;
+            return compile_shader(file.data,name.c_str(),*stage,dst.string().c_str(),sdk_header);
         }
         if (!file.parse(src.c_str())) return false;
         dst += file.program.stage == GXP_STAGE_VERTEX ? ".vert" : ".frag";
         if (target == "cg") dst += ".cg";
         if (target == "spirv") dst += ".spv";
-        fs::create_directories(dst.parent_path());
+        create_parent(dst);
         return decompile_file(file.program,target,dst.string().c_str());
     }
 
@@ -226,6 +249,7 @@ int batch_command(int argc, char** argv) {
     for (int i = 4; i < argc; ++i) {
         string_view arg = argv[i];
         if (arg == "--recursive" && !job.recursive) job.recursive = true;
+        else if (arg == "--sdk-header" && job.compile && !job.sdk_header) job.sdk_header = true;
         else if (i+1 == argc) return usage_error();
         else if (arg == "-o" && job.output.empty()) job.output = argv[++i];
         else if (arg == "--target" && !job.compile && job.target.empty()) {

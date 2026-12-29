@@ -1,0 +1,10 @@
+# Run the CLI once and check its exit code and complete output.
+string(REPLACE "|" ";" args "${ARGS}")
+execute_process(COMMAND "${CLI}" ${args} RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE diagnostic)
+if(NOT STATUS)
+    set(STATUS 0)
+endif()
+string(APPEND output "${diagnostic}")
+if(NOT status EQUAL STATUS OR NOT output MATCHES "${PATTERN}" OR (ABSENT AND output MATCHES "${ABSENT}"))
+    message(FATAL_ERROR "Unexpected result ${status}:\n${output}")
+endif()
