@@ -14,6 +14,22 @@ The [Prism SDK comparisons](docs/COMPILER.md#ggx-variant-comparisons) cover spec
 
 These priorities describe the order of work. Each milestone below retains its own completion criteria.
 
+## Next steps for SDK parity
+
+The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` for shaders in general. These forms still differ or are refused, in the planned order. The [compiler notes](docs/COMPILER.md#sdk-compatible-cg-compiler) describe what works now.
+
+- [ ] Selections of texel colors that keep an alpha, such as `float4(x>0.5 ? t.rgb : c.rgb, t.a)`, then selections of two lanes in `zw`.
+- [ ] Selections whose condition and values are all uniforms. The general compiler refuses them.
+- [ ] Complete shaders: blur, sharpening, edge detection, tone mapping, YUV conversion, normal mapping, point lights and Fresnel terms.
+- [ ] Half texels beside a function, a sign or an upper texel lane, such as `float4(t.xy, sqrt(x), 1)`.
+- [ ] Colors made of uniform rows, varyings and constants with several computed lanes.
+- [ ] Functions in the last lane of a color, saturated sums and swizzled products.
+- [ ] Branches, loops and nested conditions, which are listed with the Vita integration items below.
+- [ ] Selections, branches and trigonometric functions in vertex programs. They have not been compared systematically.
+- [ ] Decompile cube lookups, gradients, 1D lookups and the remaining dual-issue forms of SDK files.
+
+Look for new gaps with random expressions, check their meaning first and compare files second. Record matching forms with `tools/compare_expressions.py --add` and add a case to `tests/semantics.py` for each wrong result.
+
 ## 0.1 — Foundation and inspection
 
 - [x] Initialize Git, C99 static library, CMake presets and C++20 desktop CLI.
