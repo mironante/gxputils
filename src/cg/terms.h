@@ -173,6 +173,7 @@ struct Term {
     uint8_t late;       /* as in Node */
     uint8_t rehosted;   /* a join that would lie over a varying which is loaded */
     uint8_t kept;       /* the operands stay in this order */
+    uint8_t within;     /* a float in place of a half, which only an internal register holds */
     uint8_t sides;      /* a color with one computed lane: 1 its register pairs are packed from where they lie, 2 it is put together as a whole,
                          * 3 its second pair, 4 a row of the secondary program for it, with constants of the hardware,
                          * 5 a single lane for it, 6 a row without such constants. The lanes of a row are copied one by one */

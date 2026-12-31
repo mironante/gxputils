@@ -642,6 +642,15 @@ static void choose_format(Select *s, Term *t) {
         for (unsigned k = 0; k < 2; ++k) floats += y->kind == TERM_JOIN && y->base == BASE_FLOAT && y->width == 4 && !is_leaf(s,t->in[k].of) && t->in[k].of->base == BASE_FLOAT && !holds_half(s,t->in[k].of);
     }
     t->half = halves && !floats && (has_half_form(t) || t->kind == TERM_ONE);
+    for (unsigned k = 0; k < s->cg->hints.floated && main && t->half; ++k) if (s->cg->hints.floats[k] == term_key(t) && !(s->cg->hints.refused>>k & 1)) {
+        t->half = 0;
+        t->kept = t->kind == TERM_MUL; /* as those of halves */
+        for (unsigned j = 0; j < 2 && t->kept; ++j) if (t->in[j].of->kind == TERM_RSQ && t->in[j].of->users.count < 2) {
+            t->in[j].of->base = BASE_FLOAT;
+            t->in[j].of->within = 1;
+        }
+        for (unsigned j = 0; j < 2; ++j) if (t->in[j].of->half && t->in[j].of->kind == TERM_MAD && !is_leaf(s,t->in[j].of)) t->in[j].of->within = 1;
+    }
     if (!t->half && has_half_form(t)) t->formed = FORMED_FLOAT;
     if (!t->half) for (unsigned k = 0; k < t->count; ++k) { /* the literals are floats then */
         Use *u = t->in+k;
@@ -8119,6 +8128,7 @@ static void emit_piece(Select *s, const Term *t, const Piece *q, unsigned shift,
         x->arranged = 1;
     }
     if (x->single && t->secondary && t->in[0].of->kind == TERM_LITERAL && !x->in[0].web && n == 2 && x->in[0].value[q->lane[0]] == x->in[0].value[q->lane[1]] && x->in[0].value[q->lane[0]] != 0x3f800000u && !t->taken) x->turned = 1;
+    if (!is_half(t) && t->kind == TERM_DOT && t->lanes == 3 && n == 4 && s->p->cg->fragment && !s->early && !t->in[0].unified && !t->in[1].unified && !is_leaf(s,t->in[0].of) && !is_leaf(s,t->in[1].of)) { Read r = x->in[0]; x->in[0] = x->in[1]; x->in[1] = r; } /* of two computed vectors the later one stands first */
     if (is_half(t) && t->kind == TERM_DOT && t->lanes == 3 && (n == 4 || (n == 1 && t->color && t->base != BASE_HALF && !holds_half(s,t->in[0].of) && !holds_half(s,t->in[1].of))) && !t->extended) { Read r = x->in[0]; x->in[0] = x->in[1]; x->in[1] = r; } /* for the whole color */
     if (t->kind == TERM_DOT) x->matrix = (uint8_t)(is_matrix_row(s,t->in[0].of) || is_matrix_row(s,t->in[1].of));
 }
@@ -9343,8 +9353,9 @@ static void emit_value(Select *s, Term *t) {
         owner->web = new_web(s,whole ? BANK_NONE : BANK_ANY,(owner->width+1u)/2,owner);
         owner->web->half = 1;
     } else if (!owner->web) {
-        owner->web = new_web(s,owner->direct && !s->early ? BANK_OUTPUT : parts && !inside ? BANK_NONE : mask_bank(s,owner,is_free(s,owner) ? BANK_ANY : BANK_INTERNAL),term_is_mask(owner) && owner->width == 1 ? 2 : block_words(owner),owner);
+        owner->web = new_web(s,owner->direct && !s->early ? BANK_OUTPUT : parts && !inside ? BANK_NONE : mask_bank(s,owner,is_free(s,owner) || owner->within ? BANK_ANY : BANK_INTERNAL),term_is_mask(owner) && owner->width == 1 ? 2 : block_words(owner),owner);
         if (owner->direct && !s->early) owner->web->index = owner->first;
+        if (owner->within && owner->web->bank == BANK_ANY) owner->web->half = 1;
         if (owner->web->bank == BANK_INTERNAL) owner->web->host = host_of(s,owner,t);
         if (s->early && t == owner && t->kind == TERM_COPY && t->taken && t->width == 1) owner->web->even = 1; /* see move_odd */
         owner->web->either = (uint8_t)(owner->web->bank == BANK_NONE && s->p->cg->fragment && !s->early && t == owner && ((t->halved && t->kind == TERM_MAD && t->width == 4) || (t->paired && !is_half(t)) || meets_fraction(t)));
@@ -10828,6 +10839,22 @@ static void number_behind_tests(Select *s, unsigned *n) {
         number_query(s,next,n);
     }
 }
+/* Whether the texels below t are halves, of which there is one. */
+enum { TEXELS_MIXED, TEXELS_HALF, TEXELS_NONE };
+static unsigned kind_of_texels(const Term *t, Search q) {
+    unsigned kind = TEXELS_NONE;
+    if (t->texel) t = t->texel;
+    if (t->kind == TERM_QUERY) return t->base == BASE_HALF ? TEXELS_HALF : TEXELS_MIXED;
+    if (term_is_leaf(t) || only_uniforms(t)) return TEXELS_NONE;
+    if (is_visited(visit_of(t),q)) return visit_of(t)->depth;
+    for (unsigned k = 0; k < t->count && kind != TEXELS_MIXED; ++k) {
+        unsigned x = kind_of_texels(t->in[k].of,q);
+        if (x != TEXELS_NONE) kind = x;
+    }
+    note_visit(visit_of(t),q,NULL,kind);
+    return kind;
+}
+static int reads_half_texels(const Term *t) { return kind_of_texels(t,new_search(t)) == TEXELS_HALF; }
 static void number_queries(Select *s) {
     unsigned n = 0;
     Program *p = s->p;
@@ -10841,15 +10868,25 @@ static void number_queries(Select *s) {
     if (s->bounded || s->blocks || s->near) number_beside_blocks(s,&n);
     for (uint32_t i = s->tops.count; i-- > 0;) visit_pairs(s,s->tops.items[i],&n);
     for (uint32_t i = 0; i < s->tops.count && !p->discards; ++i) number_color(s,s->tops.items[i],&n);
+    TermList found = {0};
+    for (uint32_t i = s->tops.count; i-- > 0;) find_shared(s,s->tops.items[i],&found);
+    for (uint32_t i = 1; i < found.count; ++i) for (uint32_t k = i; k > 0 && found.items[k]->place < found.items[k-1]->place; --k) { Term *x = found.items[k]; found.items[k] = found.items[k-1]; found.items[k-1] = x; }
+    count_users(s);
+    walk(s,note_branches);
+    int floats = 0; /* those that several operations read come first otherwise */
+    for (uint32_t i = 0; i < p->queries.count; ++i) floats += !p->queries.items[i].number && p->queries.items[i].term->base == BASE_FLOAT && has_several_users(s,p->queries.items[i].term);
+    for (uint32_t i = 0; i < found.count && floats; ++i) {
+        const Term *x = found.items[i];
+        int alone = 0; /* an operation reads it without a texel of floats, such as the length of a normal */
+        for (uint32_t k = 0; k < x->users.count; ++k) alone |= reads_half_texels(x->users.items[k]);
+        if (alone) visit_halves(s,found.items[i],&n);
+    }
+    count_users(s);
+    walk(s,note_branches);
     number_where(s,NULL,1,BASE_FLOAT,&n);
     int chosen = 0;
     for (uint32_t i = 0; i < s->tops.count; ++i) chosen = chosen || holds_choice(s,s->tops.items[i],16);
     if (!s->tail && !chosen) number_shared(s,NULL,&n);
-    TermList found = {0};
-    count_users(s);
-    walk(s,note_branches);
-    for (uint32_t i = s->tops.count; i-- > 0;) find_shared(s,s->tops.items[i],&found);
-    for (uint32_t i = 1; i < found.count; ++i) for (uint32_t k = i; k > 0 && found.items[k]->place < found.items[k-1]->place; --k) { Term *x = found.items[k]; found.items[k] = found.items[k-1]; found.items[k-1] = x; }
     for (unsigned turn = 0; turn < 2; ++turn) {
         count_users(s);
         walk(s,note_branches);

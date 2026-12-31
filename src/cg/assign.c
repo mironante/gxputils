@@ -364,6 +364,14 @@ static void complete_pair(Assign *a, const Step *const *step, Instruction *pair)
         x->src[0].lane[lanes-1] = (uint8_t)(!last || from == x->src[0].lane[last-1] || from == LANE_W ? from : from+1);
         x->dst.mask = (uint8_t)((1u<<lanes)-1);
     }
+    /* A dot product names what it reads outside of the internal registers first. */
+    for (unsigned n = 0; n < 2 && a->p->cg->fragment && !a->secondary; ++n) {
+        Source *s = pair[n].src;
+        if (pair[n].op != MOP_DOT || s[0].bank != BANK_INTERNAL || s[1].bank == BANK_INTERNAL || s[1].bank == BANK_CONSTANT) continue;
+        Source x = s[0];
+        s[0] = s[1];
+        s[1] = x;
+    }
     /* The factor with the sign of a product is the first one when it is read where it lies. */
     for (unsigned n = 0; n < 2; ++n) {
         Source *s = pair[n].src;
@@ -384,7 +392,7 @@ static void complete_pair(Assign *a, const Step *const *step, Instruction *pair)
     /* One of two internal results has all lanes of the word. */
     for (unsigned n = 0; n < 2 && !cg_encodes(a->cg,pair,a->secondary); ++n) {
         Destination *d = &pair[1-n].dst;
-        if (pair[1-n].op != MOP_MUL && pair[1-n].op != MOP_ADD && pair[1-n].op != MOP_MAD && pair[1-n].op != MOP_FRACTION) continue;
+        if (pair[1-n].op != MOP_MUL && pair[1-n].op != MOP_ADD && pair[1-n].op != MOP_MAD && pair[1-n].op != MOP_FRACTION && !(is_function(pair[1-n].op) && pair[n].op == MOP_DOT && pair[n].dst.mask == 7)) continue;
         if (pair[0].dst.bank != BANK_INTERNAL || pair[1].dst.bank != BANK_INTERNAL || d->mask != 1 || step[1-n]->web->lanes != 1) continue;
         d->mask = 7;
         if (!cg_encodes(a->cg,pair,a->secondary)) d->mask = 1;
@@ -674,6 +682,67 @@ static int reads_replaced(const Assign *a) {
 }
 /* Joins every step with one of the next steps, which moves up, or else moves down to it. */
 static int ends_block(const Step *s) { return s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_BRANCH || s->op == MOP_LABEL; }
+/* An operation on halves that one of the next steps could be issued with if it read internal registers is a float in the next attempt. */
+static void learn_floats(Assign *a, uint32_t n) {
+    const Steps *s = a->steps;
+    const Step *of = s->items+n;
+    Hints *h = &a->cg->hints;
+    if (!a->p->cg->fragment || a->secondary || h->settled || h->floated == COUNT(h->floats) || !of->term || of->dual || of->when || of->from != FORMAT_F16 || !of->web) return;
+    int product = of->op == MOP_MUL && of->mask == 7 && of->in[0].web && of->in[1].web && (is_soft(of->in[0].web) || is_soft(of->in[1].web) || of->in[0].web->half || of->in[1].web->half); /* the last step of a normalization */
+    if (of->web->result || (!product && (of->op != MOP_DOT || of->mask & (of->mask-1) || of->in[0].web != of->in[1].web || !of->in[0].web || !of->in[0].web->half))) return;
+    for (unsigned k = 0; k < h->floated; ++k) if (h->floats[k] == term_key(of->term)) return;
+    Web fake;
+    Step x = *of;
+    memset(&fake,0,sizeof fake);
+    fake.bank = BANK_INTERNAL;
+    fake.words = 4;
+    fake.lanes = 7;
+    x.from = x.to = FORMAT_F32;
+    if (!product) x.detail = 3;
+    x.padded = 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        if (product && !is_soft(x.in[k].web) && !x.in[k].web->half) continue;
+        x.in[k].web = &fake;
+        for (unsigned l = 0; l < 4 && !product; ++l) x.in[k].lane[l] = l < 3 ? (uint8_t)l : (uint8_t)LANE_NONE;
+    }
+    for (uint32_t m = n+1, seen = 0; m < s->count && seen < WINDOW; ++m) {
+        const Step *y = s->items+m;
+        Pair pair;
+        if (ends_block(y)) break;
+        if (y->dual) { ++m; ++seen; continue; }
+        if (y->kept && !is_inside(y->in[0].web)) continue;
+        ++seen;
+        if (y->op != MOP_MOVE || blocks_pair(of,y) || is_matrix(s,m) || !joined(a,&x,y,&pair)) continue;
+        int blocked = 0;
+        for (uint32_t z = n+1; z < m && !blocked; ++z) blocked = depends(s->items+z,y);
+        if (blocked) continue;
+        h->floats[h->floated++] = term_key(of->term);
+        cg_retry(a->cg);
+    }
+}
+/* It stays one of halves when that did not come true. */
+static void check_floats(Assign *a) {
+    Hints *h = &a->cg->hints;
+    for (uint32_t i = 0; i < a->steps->count && !a->secondary; ++i) { /* an internal register takes three lanes as they are */
+        Step *x = a->steps->items+i;
+        if (x->op != MOP_MAD || x->from != FORMAT_F16 || x->mask != 15 || !x->term || !x->term->within || x->term->width != 3 || !is_inside(x->web)) continue;
+        x->mask = 7;
+        x->web->lanes = 7;
+        for (unsigned k = 0; k < 3; ++k) x->in[k].lane[3] = LANE_NONE;
+    }
+    for (uint32_t i = 0; i < a->steps->count && !a->secondary && !h->settled; ++i) {
+        const Step *x = a->steps->items+i;
+        if (x->op == MOP_DOT && x->from == FORMAT_F16 && x->term && x->in[0].web == x->in[1].web && is_inside(x->in[0].web) && is_inside(x->web) && h->floated < COUNT(h->floats)) { /* its operands and its result have become floats */
+            h->sure |= (uint8_t)(1u<<h->floated);
+            h->floats[h->floated++] = term_key(x->term);
+            cg_retry(a->cg);
+        }
+        for (unsigned k = 0; k < h->floated; ++k) if (x->term && !((h->refused | h->sure)>>k & 1) && (x->op == MOP_DOT || x->op == MOP_MUL) && h->floats[k] == term_key(x->term) && !x->dual && !(i && x[-1].dual)) {
+            h->refused |= (uint8_t)(1u<<k);
+            cg_retry(a->cg);
+        }
+    }
+}
 static void find_pairs(Assign *a) {
     Steps *s = a->steps;
     for (uint32_t i = 0; i < a->p->webs.count; ++i) if (!is_inside(a->p->webs.items[i]) || !a->p->webs.items[i]->lanes) a->p->webs.items[i]->lanes = 0;
@@ -684,6 +753,7 @@ static void find_pairs(Assign *a) {
         Web pool;
         Step load;
         int loads = from_pool(a,s->items+n,&pool,&load);
+        learn_floats(a,n);
         if (!can_pair(loads ? &load : s->items+n) || is_matrix(s,n)) continue;
         for (int down = 0; down < 2 && !found; ++down) {
             for (uint32_t m = n+1, seen = 0; m < s->count && seen < WINDOW && !found; ++m) {
@@ -740,6 +810,7 @@ static void find_pairs(Assign *a) {
         else if (found == 2) --n;
     }
     find_lives(a);
+    check_floats(a);
 }
 
 /* Single lanes ------------------------------------------------------------- */
@@ -1555,11 +1626,17 @@ static void fill_exponents(Steps *s) {
     for (uint32_t i = 0; i+1 < s->count; ++i) {
         const Step *x = s->items+i;
         Step *y = s->items+i+1;
-        int three = x->mask == 7 && y->op == MOP_MOVE && x->op != MOP_MOVE && y->mask == 1;
-        if (!x->dual || (x->mask != 15 && !three) || !(x->op == MOP_MOVE ? y->op == MOP_EXP || y->op == MOP_FRACTION : ((x->op == MOP_MUL || x->op == MOP_MAD) && (is_function(y->op) || y->op == MOP_FRACTION)) || ((x->op == MOP_MUL || x->op == MOP_ADD || x->op == MOP_MAD) && y->op == MOP_MOVE)) || (y->mask != 1 && y->op != MOP_MOVE) || y->mask & (y->mask-1) || !is_inside(y->web)) continue;
+        int three = x->mask == 7 && y->op == MOP_MOVE && x->op != MOP_MOVE && y->mask == 1, dual = x->dual;
+        if (dual && y->op == MOP_DOT && y->mask == 7 && is_function(x->op)) { /* the function stands first */
+            x = y;
+            y = s->items+i;
+        }
+        int dot = x->op == MOP_DOT && x->mask == 7 && is_inside(x->web) && is_function(y->op) && y->mask == 1 && is_inside(y->web);
+        if (!dot) dual = x->dual;
+        if (!dual || (!dot && ( (x->mask != 15 && !three) || !(x->op == MOP_MOVE ? y->op == MOP_EXP || y->op == MOP_FRACTION : ((x->op == MOP_MUL || x->op == MOP_MAD) && (is_function(y->op) || y->op == MOP_FRACTION)) || ((x->op == MOP_MUL || x->op == MOP_ADD || x->op == MOP_MAD) && y->op == MOP_MOVE)) || (y->mask != 1 && y->op != MOP_MOVE) || y->mask & (y->mask-1) || !is_inside(y->web)))) continue;
         unsigned lane = lowest_lane(y->mask);
         int vector = !lane || y->web->lanes == y->mask;
-        for (uint32_t k = 0; k <= i && vector; ++k) vector = s->items[k].web != y->web; /* lanes that are there already stay */
+        for (uint32_t k = 0; k <= i && vector; ++k) vector = s->items[k].web != y->web || s->items+k == y; /* lanes that are there already stay */
         for (uint32_t k = i+2; k < s->count && vector; ++k) {
             const Step *z = s->items+k;
             if (y->web->half) { /* read as a float */

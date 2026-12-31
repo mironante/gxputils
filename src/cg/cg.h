@@ -170,6 +170,10 @@ typedef struct {
     uint8_t unguarded;      /* two conditions would need the same predicate */
     uint8_t outside;        /* vectors that lie in unified registers, because the internal ones are not enough */
     uint32_t outs[8];
+    uint8_t floated;        /* operations on halves that are computed as floats, because they are issued together with another one then */
+    uint8_t refused;        /* those that were not, by their bit */
+    uint8_t sure;           /* those that need no other one */
+    uint32_t floats[8];
     uint8_t hosted;  /* the color is put together in the internal copy of a varying, 2 if there is no room for that */
 } Hints;
 
