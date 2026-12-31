@@ -597,6 +597,24 @@ static void choose_format(Select *s, Term *t) {
     int main = t->base == BASE_HALF && s->p->cg->fragment && !s->early && !t->secondary;
     if (t->formed || is_register(s,t)) return;
     t->formed = 1;
+    if (s->early && s->p->cg->fragment && t->base == BASE_HALF && term_is_pair(t)) { /* a product of halves loads its uniforms first */
+        int floats = 0, numbers = 0;
+        for (unsigned k = 0; k < 2; ++k) {
+            floats += t->in[k].of->kind == TERM_UNIFORM && t->in[k].of->base == BASE_FLOAT && !t->in[k].negative && !t->in[k].absolute;
+            numbers += t->in[k].of->kind == TERM_LITERAL && t->in[k].of->base == BASE_HALF;
+        }
+        if (floats == 1 && numbers == 1) {
+            for (unsigned k = 0; k < 2; ++k) if (t->in[k].of->kind == TERM_UNIFORM) {
+                Term *y = copy_of(s,t->in+k,t->width);
+                y->moves = 1;
+                y->base = BASE_FLOAT;
+                y->formed = FORMED_FLOAT;
+                t->in[k] = plain_use(y);
+            }
+            t->half = 1;
+            return;
+        }
+    }
     for (unsigned k = 0; k < t->count; ++k) choose_format(s,t->in[k].of);
     if (t->color) return;
     if (joins_move(s,t)) { t->lifted = 1; return; }
@@ -619,6 +637,10 @@ static void choose_format(Select *s, Term *t) {
     }
     if (main && t->kind == TERM_MAD && t->width == 1 && t->in[2].of->kind == TERM_INPUT && t->in[2].of->base == BASE_FLOAT && !t->in[2].of->common) ++floats;
     if (main && !floats && values && (term_is_pair(t) || t->kind == TERM_FRACTION)) halves = 1;
+    for (uint32_t i = 0; i < t->users.count && s->p->cg->fragment && !s->early && !t->secondary && t->base == BASE_FLOAT && halves && !floats && t->width == 3 && term_is_pair(t); ++i) { /* a vector of floats takes the product of a float, which is computed as one */
+        const Term *y = t->users.items[i];
+        for (unsigned k = 0; k < 2; ++k) floats += y->kind == TERM_JOIN && y->base == BASE_FLOAT && y->width == 4 && !is_leaf(s,t->in[k].of) && t->in[k].of->base == BASE_FLOAT && !holds_half(s,t->in[k].of);
+    }
     t->half = halves && !floats && (has_half_form(t) || t->kind == TERM_ONE);
     if (!t->half && has_half_form(t)) t->formed = FORMED_FLOAT;
     if (!t->half) for (unsigned k = 0; k < t->count; ++k) { /* the literals are floats then */
@@ -668,6 +690,7 @@ static void extend_dot(Select *s, Term *t) {
         y->web->chained = 1; /* it takes what the other values leave */
         t->in[1] = plain_use(y);
         t->in[1].unified = 1;
+        t->extended = 1; /* the factors keep their order */
         return;
     }
     if (s->p->cg->fragment && !is_register(s,t) && t->kind == TERM_DOT && !t->half && t->lanes == 3 && !only_uniforms(t) && !is_dot_factor(t->in) && !is_dot_factor(t->in+1) &&
@@ -6366,7 +6389,7 @@ static int dot_fits(const Select *s, const Term *t, unsigned in) {
         return natural ? 0 : !is_leaf(s,t->in[1].of) || in>>1 & 1; /* the second operand is copied */
     }
     for (unsigned b = 0; b < 2; ++b)
-        if (in>>b & 1 && !t->in[b].negative && ((is_leaf(s,t->in[b].of) && !has_constant(t->in+b,t->lanes)) || fits(cg_second_swizzles,t->in+b,(1u<<t->lanes)-1))) return 1;
+        if (in>>b & 1 && !t->in[b].negative && ((is_leaf(s,t->in[b].of) && !has_constant(t->in+b,t->lanes) && !(s->p->cg->fragment && t->lanes == 3 && !is_half(t) && t->in[b].of->users.count > 1 && !is_dot_factor(t->in+b))) || fits(cg_second_swizzles,t->in+b,(1u<<t->lanes)-1))) return 1;
     return 0;
 }
 
@@ -6907,6 +6930,69 @@ static unsigned home_lane(const Term *t) {
 /* Internal registers lose their values here. */
 static int is_barrier(const Term *t) { return t->kind == TERM_SAMPLE || t->kind == TERM_JUMP || t->kind == TERM_LABEL || (t->kind == TERM_TEST && t->kills); }
 
+/* A single value that nothing gives way to is copied to registers in front of the operation at p, and what reads it later takes it from there. */
+static int put_aside(Select *s, Slot *slot, Term *x, uint32_t p, int loaded) {
+    Term *t = s->order.items[p];
+    if (!s->p->cg->fragment || s->early) return 0;
+    for (unsigned r = 0; r < 3; ++r) {
+        Term *y = slot[r].term;
+        int good = !is_leaf(s,y) && y->width == 1 && !y->target && !y->rooted && y->base == BASE_FLOAT && y->at < p && !(loaded && reads_inside(t,y)), later = 0;
+        for (uint32_t i = 0; i < y->users.count && good; ++i) {
+            const Term *user = y->users.items[i];
+            if (user->at <= p) continue;
+            later = 1;
+            good = legal(s,user,y);
+            for (unsigned k = 0; k < user->count; ++k) good = good && !(user->in[k].of == y && user->in[k].copy);
+        }
+        for (uint32_t i = y->at; i < p && good; ++i) good = !is_barrier(s->order.items[i]);
+        if (!good || !later) continue;
+        Use u = plain_use(y);
+        memset(u.lane,LANE_X,4);
+        Term *z = copy_of(s,&u,2);
+        z->in[0].unified = 0;
+        z->moves = 1;
+        z->formed = FORMED_FLOAT;
+        z->stored = z->split = 1;
+        z->web = new_web(s,BANK_NONE,2,z);
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < y->users.count; ++i) {
+            Term *user = y->users.items[i];
+            if (user->at <= p) { y->users.items[kept++] = user; continue; }
+            for (unsigned k = 0; k < user->count; ++k) if (user->in[k].of == y) { user->in[k].of = z; user->in[k].unified = 1; }
+            add_user(s,z,user);
+        }
+        y->users.count = kept;
+        add_user(s,y,z);
+        (void)PUSH(s->cg,s->order);
+        memmove(s->order.items+p+1,s->order.items+p,(s->order.count-1-p)*sizeof *s->order.items);
+        s->order.items[p] = z;
+        for (uint32_t i = p; i < s->order.count; ++i) s->order.items[i]->at = i;
+        for (uint32_t i = 0; i < s->holds.count; ++i) s->holds.items[i].at += s->holds.items[i].at >= p;
+        slot[r] = (Slot){x,p+1,loaded};
+        return 1;
+    }
+    return 0;
+}
+static int is_left_outside(const Select *s, const Term *t);
+static int can_lie_outside(const Select *s, const Term *t);
+/* When that does not help either, the vector that is needed longest lies outside in the next attempt. */
+static void leave_vector(Select *s, const Slot *slot, const Term *x, uint32_t p) {
+    Hints *h = &s->cg->hints;
+    const Term *best = NULL;
+    uint32_t last = 0;
+    s->failed = 1;
+    if (!s->p->cg->fragment || s->early || h->settled || h->outside >= 8) return;
+    for (unsigned r = 0; r < 4; ++r) {
+        const Term *y = r < 3 ? slot[r].term : x;
+        uint32_t end = p;
+        if (!y || is_leaf(s,y) || !can_lie_outside(s,y) || is_left_outside(s,y)) continue;
+        for (uint32_t i = 0; i < y->users.count; ++i) if (y->users.items[i]->at > end) end = y->users.items[i]->at;
+        if (!best || end > last) { best = y; last = end; }
+    }
+    if (!best) return;
+    h->outs[h->outside++] = term_key(best);
+    cg_retry(s->cg);
+}
 static void scan(Select *s) {
     Slot slot[3] = {{NULL,0,0},{NULL,0,0},{NULL,0,0}};
     for (uint32_t p = 0; p < s->order.count; ++p) {
@@ -6922,7 +7008,10 @@ static void scan(Select *s) {
                 shape_mads(s);
                 released = 1;
             }
-            if (!released && !occupy(s,slot,x,p,1)) { s->failed = 1; return; }
+            if (!released && !occupy(s,slot,x,p,1)) {
+                if (!put_aside(s,slot,x,p,1)) { leave_vector(s,slot,x,p); return; }
+                ++p;
+            }
         }
         for (unsigned r = 0; r < 3; ++r) if (slot[r].term && !still_read(s,slot[r].term,p)) slot[r].term = NULL;
         if (is_barrier(t)) for (unsigned r = 0; r < 3; ++r) if (slot[r].term) { /* no internal register keeps its value, variables are loaded again */
@@ -6936,7 +7025,10 @@ static void scan(Select *s) {
         }
         t = home(t);
         if (t->stored || t->direct || is_free(s,t) || !is_inside(t) || slot[0].term == t || slot[1].term == t || slot[2].term == t) continue;
-        if (!occupy(s,slot,t,p,0)) { s->failed = 1; return; }
+        if (!occupy(s,slot,t,p,0)) {
+            if (!put_aside(s,slot,t,p,0)) { leave_vector(s,slot,t,p); return; }
+            ++p;
+        }
     }
 }
 
@@ -9394,9 +9486,10 @@ static void lead_copies(Select *s) {
     }
 }
 /* Values whose lanes end up in a join are computed there. */
+static int feeds_halves(const Select *s, const Term *t);
 /* Whether everything else that reads the first lanes of a vector belongs to its last lane, which is put beside them. */
 static int leads_vector(const Select *s, const Term *join, const Term *x) {
-    if (!s->p->cg->fragment || s->early || join->web || (join->width == 4 && !join->inside) || join->width < 3 || x->width+1u != join->width || (is_half(x) && is_half(join)) || x->stored || x->web) return 0;
+    if (!s->p->cg->fragment || s->early || join->web || (join->width == 4 && !join->inside && !feeds_halves(s,join)) || join->width < 3 || x->width+1u != join->width || (is_half(x) && is_half(join)) || x->stored || x->web) return 0;
     for (unsigned l = 0; l < x->width; ++l) if (join->in[l].of != x || join->in[l].lane[0] != l) return 0;
     const Term *last = join->in[x->width].of;
     if (is_leaf(s,last) || last == x) return 0;
@@ -9457,7 +9550,22 @@ static void end_copies(const Select *s, uint32_t at, uint32_t begin) {
     }
 }
 /* Values that are read behind a texture access or a discard lie in unified registers. */
+/* A vector for which an earlier attempt had no internal register. */
+static int is_left_outside(const Select *s, const Term *t) {
+    for (unsigned k = 0; k < s->cg->hints.outside; ++k) if (s->cg->hints.outs[k] == term_key(t)) return 1;
+    return 0;
+}
+static int can_lie_outside(const Select *s, const Term *t) {
+    return !is_leaf(s,t) && !t->target && !t->rooted && t->width > 1 && t->base == BASE_FLOAT && (term_is_pair(t) || t->kind == TERM_MAD || t->kind == TERM_JOIN) && !t->web;
+}
 static void store_values(Select *s) {
+    for (uint32_t i = 0; i < s->order.count && s->cg->hints.outside && s->p->cg->fragment && !s->early; ++i) { /* it lies in registers like a variable, and what reads it loads it */
+        Term *t = s->order.items[i];
+        if (!is_left_outside(s,t) || !can_lie_outside(s,t)) continue;
+        t->stored = t->split = 1;
+        t->inside = 0;
+        t->half = 0;
+    }
     for (uint32_t p = 0; p < s->order.count; ++p) {
         if (!is_barrier(s->order.items[p])) continue;
         for (uint32_t i = 0; i < p; ++i) {

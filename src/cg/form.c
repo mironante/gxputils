@@ -144,7 +144,7 @@ static void choose(Step *s) {
             exchange(s);
             s->in[0].negative = s->in[1].negative;
             s->in[1].negative = 0;
-        } else if (s->turned && (!a || n == 4) && (n != 2 || is_second(s,0))) exchange(s);
+        } else if (s->turned && (!a || n == 4) && (n != 2 || is_second(s,0)) && !(n == 4 && s->in[0].web && !cg_swizzle(cg_second_swizzles,lane,4))) exchange(s);
     } else if (s->op == MOP_MAD) {
         int negative = s->in[0].negative ^ s->in[1].negative;
         if (c && (a || b)) {

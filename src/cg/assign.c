@@ -149,6 +149,121 @@ static void take_back(Web *w, uint8_t bank) {
     w->index = w->over ? (uint16_t)(w->over->index+w->apart) : 0;
     w->placed = 0;
 }
+/* Whether a step can be encoded, where the value that it reads lies in a unified register. */
+static int encodes_with(const Assign *a, const Step *s, Web *of) {
+    uint8_t bank = of->bank;
+    uint16_t index = of->index;
+    if (bank == BANK_NONE) { of->bank = BANK_TEMP; of->index = 0; }
+    Instruction form = cg_form(s,0);
+    int good = cg_encodes(a->cg,&form,a->secondary);
+    of->bank = bank;
+    of->index = index;
+    return good;
+}
+/* A single value that is needed behind step i moves to a register pair in front of it when all internal registers are taken. */
+static int put_aside(Assign *a, uint32_t i, Web *w) {
+    if (!a->p->cg->fragment || a->secondary || !i || a->steps->items[i-1].dual) return 0;
+    for (uint32_t m = 0; m < i; ++m) {
+        Step *s = a->steps->items;
+        Web *x = s[m].web;
+        int good = x && x != w && is_inside(x) && x->placed && s[m].mask == 1 && overlap(x,w), later = 0;
+        for (uint32_t n = 0; n < a->steps->count && good; ++n) good = (n == m || s[n].web != x) && !(n > m && (s[n].op == MOP_BRANCH || s[n].op == MOP_LABEL));
+        for (uint32_t n = i+1; n < a->steps->count && good; ++n) for (unsigned k = 0; k < 3; ++k) later |= s[n].in[k].used && s[n].in[k].web == x;
+        if (!good || !later) continue;
+        Web *y = NEW(a->cg,Web);
+        y->bank = BANK_NONE;
+        y->words = 2;
+        y->used = 1;
+        *PUSH(a->cg,a->p->webs) = y;
+        Step *saved = cg_alloc(a->cg,(a->steps->count+1)*sizeof *saved);
+        memcpy(saved,s,a->steps->count*sizeof *saved);
+        for (uint32_t n = i+1; n < a->steps->count && good; ++n) {
+            int changed = 0;
+            for (unsigned k = 0; k < 3; ++k) if (s[n].in[k].used && s[n].in[k].web == x) { s[n].in[k].web = y; changed = 1; }
+            if (changed) good = !s[n].ends[0] && !s[n].ends[1] && encodes_with(a,s+n,y);
+        }
+        if (good) {
+            Step move = {0};
+            move.op = MOP_MOVE;
+            move.to = move.from = FORMAT_F32;
+            move.mask = 3;
+            move.web = y;
+            for (unsigned k = 0; k < 3; ++k) memset(move.in[k].lane,LANE_NONE,4);
+            move.in[0].used = 1;
+            move.in[0].web = x;
+            move.in[0].lane[0] = move.in[0].lane[1] = LANE_X;
+            (void)PUSH(a->cg,*a->steps);
+            s = a->steps->items;
+            memmove(s+i+1,s+i,(a->steps->count-1-i)*sizeof *s);
+            s[i] = move;
+            find_lives(a);
+            if (place_inside(a,w)) return 1;
+            memmove(s+i,s+i+1,(a->steps->count-1-i)*sizeof *s);
+            --a->steps->count;
+        }
+        memcpy(s,saved,a->steps->count*sizeof *saved);
+        find_lives(a);
+    }
+    return 0;
+}
+/* When all internal registers are taken behind step i, a copy of a variable gives its own back, and what still needs it reads the variable. */
+static int give_back(Assign *a, uint32_t i, Web *w) {
+    Step *s = a->steps->items;
+    if (!a->p->cg->fragment || a->secondary) return 0;
+    for (uint32_t m = 0; m < i; ++m) {
+        const Step *copy = s+m;
+        const Read *from = copy->in;
+        Web *of = from->used ? from->web : NULL;
+        int good = copy->op == MOP_MOVE && !copy->when && copy->web && is_inside(copy->web) && copy->web->placed && overlap(copy->web,w) && of && (of->bank == BANK_PA || of->bank == BANK_SA || of->bank == BANK_NONE) && !of->half && !of->parted && !from->negative && !from->absolute;
+        for (uint32_t n = 0; n < a->steps->count && good; ++n) { /* nothing else writes the copy, or the variable behind it */
+            const Web *x = s[n].web;
+            good = n == m || x != copy->web;
+            for (; x && n > m && good; x = x->over) good = x != of;
+            good = good && !(n > m && (s[n].op == MOP_BRANCH || s[n].op == MOP_LABEL));
+        }
+        if (!good) continue;
+        Step *saved = cg_alloc(a->cg,(a->steps->count+1)*sizeof *saved);
+        memcpy(saved,s,a->steps->count*sizeof *saved);
+        for (uint32_t n = i+1; n < a->steps->count && good; ++n) {
+            int changed = 0;
+            for (unsigned k = 0; k < 3; ++k) {
+                Read *r = s[n].in+k;
+                if (!r->used || r->web != copy->web) continue;
+                r->web = from->web;
+                r->uniform = of->bank == BANK_SA;
+                for (unsigned l = 0; l < 4; ++l) if (r->lane[l] <= LANE_W) r->lane[l] = from->lane[r->lane[l]];
+                for (unsigned l = 0; l < 3; ++l) if (r->behind[l] <= LANE_W && from->lane[r->behind[l]] <= LANE_W) r->behind[l] = from->lane[r->behind[l]];
+                changed = 1;
+            }
+            if (!changed) continue;
+            good = !s[n].ends[0] && !s[n].ends[1] && encodes_with(a,s+n,of);
+        }
+        if (good) {
+            find_lives(a);
+            if (place_inside(a,w)) return 1;
+        }
+        memcpy(s,saved,a->steps->count*sizeof *saved);
+        find_lives(a);
+    }
+    return 0;
+}
+/* When nothing gives a register back, the vector that is needed longest is computed in unified registers by the next attempt. */
+static void leave_vector(Assign *a, const Web *w) {
+    Hints *h = &a->cg->hints;
+    const Web *best = NULL;
+    if (a->p->cg->fragment && !a->secondary && !h->settled && h->outside < 8) for (uint32_t i = 0; i < a->p->webs.count; ++i) {
+        const Web *x = a->p->webs.items[i];
+        int known = 0;
+        if (!x->used || !is_inside(x) || (x != w && !(x->placed && overlap(w,x))) || !x->term || term_is_leaf(x->term) || x->term->width < 2) continue;
+        for (unsigned k = 0; k < h->outside; ++k) known |= h->outs[k] == term_key(x->term);
+        if (!known && (!best || x->dies > best->dies)) best = x;
+    }
+    if (best) {
+        h->outs[h->outside++] = term_key(best->term);
+        cg_retry(a->cg);
+    }
+    cg_fail(a->cg,NULL,"the expression needs too many registers");
+}
 static void place_vectors(Assign *a) {
     LIST(Web *) shadows = {0};
     LIST(uint8_t) banks = {0};
@@ -192,7 +307,7 @@ again:
                 take_back(shadows.items[k],banks.items[k]);
                 good = place_inside(a,w);
             }
-            if (!good) cg_fail(a->cg,NULL,"the expression needs too many registers");
+            if (!good && !give_back(a,i,w) && !put_aside(a,i,w)) leave_vector(a,w);
         }
     }
     for (uint32_t i = 0; i < shadows.count; ++i) take_back(shadows.items[i],banks.items[i]);
@@ -541,6 +656,22 @@ static int place_beside(const Assign *a, const Step *s, uint32_t time) {
     for (unsigned k = 0; k < 3; ++k) if (longer>>k & 1) --s->in[k].web->dies;
     return good;
 }
+/* Whether a step reads lanes of an internal register that another value has taken since they were written. */
+static int reads_replaced(const Assign *a) {
+    const Web *owner[3][4] = {{NULL}};
+    for (uint32_t i = 0; i < a->steps->count; ++i) {
+        const Step *s = a->steps->items+i;
+        unsigned n = s->dual && i+1 < a->steps->count ? 2 : 1;
+        for (unsigned d = 0; d < n; ++d) for (unsigned k = 0; k < 3; ++k) {
+            const Web *w = s[d].in[k].used ? s[d].in[k].web : NULL;
+            unsigned lanes = w && is_inside(w) && w->placed && w->index < 3 ? read_mask(s[d].in+k) : 0;
+            for (unsigned l = 0; l < 4; ++l) if (lanes>>l & 1 && owner[w->index][l] && owner[w->index][l] != w) return 1;
+        }
+        for (unsigned d = 0; d < n; ++d) if (s[d].web && is_inside(s[d].web) && s[d].web->placed && s[d].web->index < 3) for (unsigned l = 0; l < 4; ++l) if (s[d].mask>>l & 1) owner[s[d].web->index][l] = s[d].web;
+        i += n-1;
+    }
+    return 0;
+}
 /* Joins every step with one of the next steps, which moves up, or else moves down to it. */
 static int ends_block(const Step *s) { return s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_BRANCH || s->op == MOP_LABEL; }
 static void find_pairs(Assign *a) {
@@ -583,6 +714,10 @@ static void find_pairs(Assign *a) {
                 s->items[first+1] = pair.second;
                 s->items[first].dual = 1;
                 find_lives(a);
+                if (reads_replaced(a)) { /* a step that has moved needs a value for longer */
+                    memcpy(s->items,saved,s->count*sizeof *saved);
+                    continue;
+                }
                 unsigned done = 0;
                 while (done < pair.count && ((!down && pair.inside[done] == moved.web && place_beside(a,&moved,s->items[first].time)) || place_inside(a,pair.inside[done]))) ++done;
                 if (done == pair.count && (loads || y == &other)) { /* the constant is better loaded from the pool */
@@ -1476,6 +1611,18 @@ static void follow_branches(Instructions *out) {
         }
     }
 }
+/* Whether the second instruction can follow the first one instead of being issued with it. It may not read what the first one writes. */
+static int can_follow(const Instruction *x, const Instruction *y) {
+    int inside = x->dst.bank == BANK_INTERNAL;
+    if (x->dst.bank == y->dst.bank && (inside ? x->dst.index == y->dst.index && x->dst.mask & y->dst.mask : x->dst.index < y->dst.index+4u && y->dst.index < x->dst.index+4u)) return 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        const Source *u = y->src+k;
+        if (u->bank != x->dst.bank) continue;
+        if (!inside && u->index < x->dst.index+4u && x->dst.index < u->index+4u) return 0;
+        for (unsigned l = 0; l < 4 && inside && u->index == x->dst.index; ++l) if (u->lane[l] <= LANE_W && x->dst.mask>>u->lane[l] & 1) return 0;
+    }
+    return 1;
+}
 static void write_stream(Assign *a, Instructions *out) {
     LIST(struct Leap) jumps = {0};
     for (uint32_t i = 0; i < a->steps->count; ++i) {
@@ -1507,6 +1654,14 @@ static void write_stream(Assign *a, Instructions *out) {
         if (a->secondary && a->p->cg->fragment && i && !paired && !a->steps->items[i-1].dual && !(i > 1 && a->steps->items[i-2].dual) && merge_lanes(out->items+out->count-1,&form,a->steps->items[i].term && a->steps->items[i].term->aligned)) continue;
         *PUSH(a->cg,*out) = form;
         if (i && a->steps->items[i-1].dual) complete_pair(a,(const Step *const[]){a->steps->items+i-1,a->steps->items+i},out->items+out->count-2);
+        if (a->p->cg->fragment && !a->secondary && i && a->steps->items[i-1].dual && !cg_encodes(a->cg,out->items+out->count-2,0)) { /* the registers do not allow it */
+            const Instruction x[2] = {cg_form(a->steps->items+i-1,0),cg_form(a->steps->items+i,0)};
+            int first = can_follow(x,x+1) ? 0 : can_follow(x+1,x) ? 1 : 2; /* the one that is issued first */
+            for (int k = 0; k < 2 && first < 2; ++k) {
+                out->items[out->count-2+(uint32_t)k] = x[first^k];
+                out->items[out->count-2+(uint32_t)k].dual = 0;
+            }
+        }
     }
     follow_branches(out);
 }
@@ -1855,6 +2010,7 @@ void cg_assign(Program *p) {
         drop_copies(a->steps);
         check_lookups(a);
         if (n && p->cg->fragment) note_last_lanes(a);
+        if (reads_replaced(a)) cg_fail(a->cg,NULL,"internal error: an internal register is replaced before it is read");
         write_stream(a,n ? &p->main_code : &p->early_code);
     }
 }
