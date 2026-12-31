@@ -94,6 +94,8 @@ static int is_map(const Term *t) {
     for (uint32_t i = 0; good && i < t->users.count; ++i) read = read || !is_function_term(t->users.items[i]);
     return read;
 }
+/* Two dot products side by side, of which the first one is there before the vector of the second. */
+static int is_dot_pair(const Term *t) { return t->kind == TERM_JOIN && t->width == 2 && t->base == BASE_FLOAT && !t->secondary && t->in[0].of->kind == TERM_DOT && t->in[1].of->kind == TERM_DOT; }
 /* A half value in unified registers keeps an internal one from the vectors. */
 static int is_shadow(const Web *w) {
     if (w && w->phantom) return !w->placed;
@@ -103,7 +105,7 @@ static int is_shadow(const Web *w) {
     if (w && w->term && w->term->kind == TERM_FRACTION && w->words == 1 && !w->half && !w->result && !w->placed && w->bank != BANK_INTERNAL && w->bank != BANK_PA) return 1;
     if (w && w->term && (w->term->doubled || w->term->shadow) && w->bank != BANK_INTERNAL && !w->half && !w->result && !w->placed) return 1;
     if (w && w->bank == BANK_ANY && !w->half && w->words == 2 && w->term && term_is_mask(w->term) && !w->result && !w->placed) return 1;
-    return w && !w->result && !w->placed && !(w->term && w->term->stored) && ((w->half && (w->bank == BANK_NONE || w->bank == BANK_ANY)) || (!w->half && w->bank == BANK_NONE && w->words >= 2 && w->term && !term_is_leaf(w->term) && (w->term->kind != TERM_JOIN || is_map(w->term))));
+    return w && !w->result && !w->placed && !(w->term && w->term->stored) && ((w->half && (w->bank == BANK_NONE || w->bank == BANK_ANY)) || (!w->half && w->bank == BANK_NONE && w->words >= 2 && w->term && !term_is_leaf(w->term) && (w->term->kind != TERM_JOIN || is_map(w->term) || is_dot_pair(w->term))));
 }
 /* The step that brings the value of step i to the lane of a selection. Other lanes of the color may be computed in between. */
 static Step *lane_copy(const Assign *a, uint32_t i) {

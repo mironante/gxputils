@@ -5588,7 +5588,10 @@ static int issue_lanes(Select *s, Term *t) {
     for (unsigned l = 0; l < 2; ++l) if (is_leaf(s,t->in[l].of) || is_tree_root(s,t->in[l].of) || has_sample(s,t->in[l].of)) return 0;
     for (unsigned l = 0; l < 2; ++l) for (unsigned k = 0; k < t->in[l].of->count; ++k) {
         Term *x = t->in[l].of->in[k].of;
-        if (!is_register(s,x) && !is_tree_root(s,x) && !x->issued) issue_tree(s,x);
+        if (!is_register(s,x) && !is_tree_root(s,x) && !x->issued) {
+            if (l && !t->in[0].of->issued && t->in[0].of->kind == TERM_DOT && t->in[1].of->kind == TERM_DOT) issue_tree(s,t->in[0].of); /* the first lane does not wait for what the second one reads */
+            if (!x->issued) issue_tree(s,x);
+        }
     }
     if (!t->in[0].of->issued && !t->in[1].of->issued) t->in[0].of->beside = t->in[1].of;
     for (unsigned l = 0; l < 2; ++l) if (!t->in[l].of->issued) issue_tree(s,t->in[l].of);
