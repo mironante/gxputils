@@ -166,6 +166,7 @@ typedef struct {
     uint32_t joins[8];
     uint32_t pool[8];
     uint32_t apart;         /* pairs of lanes that are copied into registers of their own, by their number */
+    uint32_t behind;        /* tests that come behind the value which their statement replaces, by their number */
     uint8_t unguarded;      /* two conditions would need the same predicate */
     uint8_t hosted;  /* the color is put together in the internal copy of a varying, 2 if there is no room for that */
 } Hints;

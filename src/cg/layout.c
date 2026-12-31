@@ -263,10 +263,13 @@ static void place_literals(Program *p) {
         uint32_t met = n<<30 | met_at(streams[n],i)<<2 | k;
         if (!n && samples && s->web) met = 1u<<30 | needed_at(p,s->web)<<3 | k; /* before the work was moved to the secondary program */
         if (!n && s->op == MOP_TEST && p->cg->fragment) met |= 2u<<30; /* the condition is in front of the values */
-        if (met < c->first) c->first = met;
+        if (s->op == MOP_TEST && (s->from == FORMAT_S32 || s->from == FORMAT_U8)) r->web->parts = 1; /* so do numbers that switches are compared with */
+        if (r->web->parts) met = (n+1u)<<30 | (0x3fffffffu-(met & 0x3fffffffu)); /* the parts of a vector keep their order */
+        if (r->web->parts ? c->first == 0xffffffffu || met > c->first : met < c->first) c->first = met;
+        if (r->web->parts) c->weight = 0;
         c->weight += c->size;
         for (unsigned h = 0; h < p->cg->hints.pooled && s->op == MOP_MOVE && r->web->term && r->web->term->width == 1; ++h) c->late |= p->cg->hints.pool[h] == r->web->term->bits[0];
-        if (r->web->even || (s->op == MOP_TEST && k == 1 && !twice) || s->op == MOP_CHOOSE || (s->term && s->term->spread)) c->alignment = 2;
+        if (r->web->even || (s->op == MOP_TEST && k == 1 && !twice && s->from != FORMAT_S32 && s->from != FORMAT_U8) || s->op == MOP_CHOOSE || (s->term && s->term->spread)) c->alignment = 2;
         /* Two different lanes of one operand need a register pair. */
         unsigned low = 4, high = 0;
         for (unsigned l = 0; l < 4; ++l) if (r->lane[l] <= LANE_W) {
@@ -729,7 +732,7 @@ static void copy_tested(Program *p) {
         Read *r = p->main.items[i/3].in+i%3;
         int filled = i%3 < 2 && s->term && s->term->sparse == 4; /* a scalar operation that gives a constant as well */
         if (filled && !(i%3) && s->term->replicated) continue; /* the first source selects any lane */
-        if (!filled && !(i%3 && s->op == MOP_CHOOSE) && !(i%3 == 1 && s->op == MOP_TEST)) continue;
+        if (!filled && !(i%3 && s->op == MOP_CHOOSE) && !(i%3 == 1 && s->op == MOP_TEST && s->from != FORMAT_S32 && s->from != FORMAT_U8)) continue;
         if (s->op == MOP_CHOOSE) { /* one lane may be odd when the other value has no register or is odd as well */
             const Read *other = s->in+3-i%3;
             if (!other->web) continue;

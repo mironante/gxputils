@@ -603,7 +603,14 @@ static int encode_bit(const Encoder *e, const Instruction *i, uint64_t *w) {
     unsigned code = codes[i->op-MOP_AND];
     Code c[2];
     *w = AT(code>>1,59) | AT(i->when,56) | AT(code & 1,35) | AT(i->to == FORMAT_U16,34);
-    if (!destination(e,&i->dst,7,0,21,w) || !register_code(e,i->src,7,0,c)) return 0;
+    if (!destination(e,&i->dst,7,0,21,w)) return 0;
+    if (i->src[0].bank == BANK_CONSTANT) { /* the register that has it in its first lane */
+        uint32_t bits;
+        unsigned slot = 0;
+        while (constant_lane(slot,0,0,&bits) && bits != i->src[0].value[0]) ++slot;
+        if (!constant_lane(slot,0,0,&bits)) return 0;
+        c[0] = (Code){1,1,slot};
+    } else if (!register_code(e,i->src,7,0,c)) return 0;
     if (b->bank == BANK_IMMEDIATE) {
         /* 16 bits, rotated and perhaps inverted. */
         for (unsigned n = 0;; ++n) {
@@ -1261,6 +1268,7 @@ static unsigned gather(const Encoder *e, Word *w, uint32_t count) {
     if (w->layout != WORD_MOVE && w->layout != WORD_DOT && w->layout != WORD_MAD && !(w->layout == WORD_PACK && n > 1 && e->cg->fragment)) return 0;
     for (uint32_t u = n+1; u < count && n < 4; ++u) {
         int blocked = w[u].layout != w->layout || w[u].issues != 1;
+        for (uint32_t v = n; v < u && !blocked; ++v) blocked = w[v].first >= 0 && e->in[w[v].first].when; /* no word passes one with a predicate */
         for (uint32_t v = n; v < u && !blocked; ++v) blocked = words_conflict(e,w+v,w+u) || keeps_order(e,w+v,w+u);
         if (blocked) continue;
         Word x = w[u];
@@ -1395,12 +1403,17 @@ static void start_program(Encoder *e, uint32_t begin) {
             for (uint32_t k = begin; k < i && !blocked; ++k) blocked = words_conflict(e,ws->items+k,w);
             if (blocked) continue;
             Word x = *w;
+            x.label = ws->items[begin].label;
+            ws->items[begin].label = 0;
             memmove(ws->items+begin+1,ws->items+begin,(i-begin)*sizeof x);
             ws->items[begin] = x;
             return;
         }
     }
+    uint8_t label = ws->items[begin].label;
+    ws->items[begin].label = 0;
     insert_word(e,ws,begin,NOP);
+    ws->items[begin].label = label;
 }
 
 /* Waits, phases and flags ------------------------------------------------- */
@@ -1569,7 +1582,7 @@ static uint32_t branch_target(const Encoder *e, uint32_t index) {
     const WordList *ws = &e->words;
     uint32_t target = e->in[ws->items[index].first].target;
     uint32_t count = ws->count;
-    for (uint32_t i = 0; i < count; ++i) if (ws->items[i].first >= 0 && (uint32_t)ws->items[i].first >= target) return i;
+    for (uint32_t i = 0; i < count; ++i) if (ws->items[i].first >= 0 && (uint32_t)ws->items[i].first >= target) return i && ws->items[i-1].first < 0 && ws->items[i-1].label ? i-1 : i;
     return count && ws->items[count-1].bits == EMIT ? count-1 : count;
 }
 
@@ -1718,8 +1731,7 @@ void cg_encode(Cg *cg, const Instructions *stream, int secondary, Words *out) {
     }
     if (!secondary && !cg->fragment) insert_word(&e,&e.words,e.words.count,EMIT);
     merge(&e);
-    start_program(&e,0);
-    if (!secondary && second_phase(&e)) start_program(&e,second_phase(&e));
+    for (uint32_t i = 0; i < e.words.count; ++i) if (!i || (!secondary && (i == second_phase(&e) || e.words.items[i].label || word_op(&e,e.words.items+i-1) == MOP_BRANCH))) start_program(&e,i);
     add_waits(&e);
     if (!secondary) add_phases(&e);
     add_skips(&e);

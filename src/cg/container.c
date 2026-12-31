@@ -64,7 +64,13 @@ static size_t write_file(Program *p, const Words *early, const Words *main, cons
     for (unsigned i = 0; i < 0x9c/4; ++i) add(w,0);
     put(w,0x00,0x505847);
     put(w,0x04,0x03500501);
-    put(w,0x14,p->flags | 0x180000 | open<<2);
+    unsigned branches = 0;
+    for (uint32_t i = 0, equal = 0; i < main->count; ++i) { /* those that differ between the pixels of a draw */
+        uint64_t word = main->items[i];
+        if (word>>59 == 9 || word>>59 == 15) equal = (uint32_t)(word>>53) & 1;
+        if (word>>59 == 31 && (word>>38 & 0x3ffff) == 1 && word>>56 & 7 && !equal) branches = 1;
+    }
+    put(w,0x14,p->flags | 0x180000 | open<<2 | branches<<1);
     put(w,0x18,p->uniform_words ? 1u<<28 : 0);
     put(w,0x1c,p->texture_flags[0]);
     put(w,0x20,p->texture_flags[1]);

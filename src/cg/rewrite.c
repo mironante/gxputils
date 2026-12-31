@@ -38,7 +38,7 @@ struct Item {
     uint8_t flips;          /* as in Term */
     uint8_t twin;           /* one of the two products that a distributed factor gave */
     uint8_t alike;          /* one lane of an operation of vectors whose lanes are equal */
-    uint8_t both, returned, difference; /* as in Term */
+    uint8_t both, returned, difference, when; /* as in Term */
     uint8_t kept;           /* lanes that are not merged */
     uint8_t taken;          /* as in Term */
     uint8_t alone;          /* a sum of two rows that does not join the products in them */
@@ -405,7 +405,7 @@ static Item *load_term(Rewrite *r, Term *t) {
         for (unsigned k = 0; k < t->count; ++k) {
             int flip = t->kind == TERM_ADD && k == 1 && t->in[1].negative;
             if (flip) op = ITEM_SUBTRACT;
-            in[k] = load_use(r,t->in+k,t->kind == TERM_SAMPLE && k ? 1 : term_reads(t),flip,t->kind == TERM_SAMPLE ? BASE_FLOAT : t->kind == TERM_JOIN && t->in[k].of->kind != TERM_LITERAL ? t->in[k].of->base : t->base);
+            in[k] = load_use(r,t->in+k,t->kind == TERM_SAMPLE && k ? 1 : term_reads(t),flip,t->kind == TERM_SAMPLE ? BASE_FLOAT : (t->kind == TERM_JOIN && t->in[k].of->kind != TERM_LITERAL) || term_is_mask(t->in[k].of) ? t->in[k].of->base : t->base);
         }
         r->late = t->late*LATE;
         x = new_item(r,op,t->width,in,t->count);
@@ -415,6 +415,7 @@ static Item *load_term(Rewrite *r, Term *t) {
         x->body = t->body;
         x->both = t->both;
         x->returned = t->returned;
+        x->when = t->when;
         x->difference = t->difference;
         r->late = 0;
     }
@@ -1842,6 +1843,7 @@ static Use made(Rewrite *r, const Item *x, TermKind kind, const Use *in, unsigne
     t->body = x->body;
     t->both = x->both;
     t->returned = x->returned;
+    t->when = x->when;
     return whole(t);
 }
 static int has_constant_lane(const Item *x) {

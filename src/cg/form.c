@@ -153,7 +153,8 @@ static void choose(Step *s) {
             s->in[1].negative = 0;
             return;
         }
-        if (s->arranged) ;
+        if (!s->in[0].web && s->in[1].web && !c && n > 1) exchange(s); /* a constant is never the first source */
+        else if (s->arranged) ;
         else if (s->in[0].uniform && !s->in[1].uniform && !(a && s->term && s->term->width == 1)) exchange(s);
         pattern(s,1,second);
         if (s->arranged) ;
@@ -310,7 +311,7 @@ Instruction cg_form(const Step *step, int paired) {
     out.edge = s->term && s->term->edge;
     out.vector = s->vector;
     out.row = s->row;
-    if (s->op == MOP_NOP || s->op == MOP_KILL) return out;
+    if (s->op == MOP_NOP || s->op == MOP_KILL || s->op == MOP_BRANCH) return out;
     if (s->op == MOP_TEST && !s->web) {
         out.dst.bank = BANK_PREDICATE;
         out.dst.index = s->predicate;
@@ -357,6 +358,14 @@ Instruction cg_form(const Step *step, int paired) {
         unsigned l = lowest(s->mask);
         out.to = out.from = FORMAT_U32;
         if (s->web->half) { out.dst.index = (uint16_t)(s->web->index+l/2); out.dst.mask = 1; }
+        if (!s->in[0].web) { /* a constant of the hardware */
+            out.src[0].bank = BANK_CONSTANT;
+            out.src[0].value[0] = s->in[0].value[0];
+            memset(out.src[0].lane,LANE_NONE,4);
+            out.src[0].lane[0] = LANE_X;
+            out.src[1].bank = BANK_IMMEDIATE;
+            return out;
+        }
         out.src[0].bank = (uint8_t)web_bank(s->in[0].web,s->in[0].lane[l]);
         out.src[0].index = (uint16_t)(s->in[0].web->half ? s->in[0].web->index+s->in[0].lane[l]/2 : web_origin(s->in[0].web,s->in[0].lane[l])+s->in[0].lane[l]);
         memset(out.src[0].lane,LANE_NONE,4);
@@ -445,7 +454,7 @@ Instruction cg_form(const Step *step, int paired) {
         if (low == 4) low = 0;
         int origin = web_origin(r->web,low);
         x->bank = (uint8_t)web_bank(r->web,low);
-        unsigned word = (unsigned)(origin+(int)low), base = paired && scalar && low == high ? word : word & ~1u;
+        unsigned word = (unsigned)(origin+(int)low), base = (paired && scalar && low == high) || (s->op == MOP_TEST && (s->from == FORMAT_S32 || s->from == FORMAT_U8)) ? word : word & ~1u;
         if (s->op == MOP_TEST && s->web && !k && s->mask != 1 && !(s->term && s->term->mask_lane == 1)) base = (unsigned)origin & ~1u; /* it reads a whole register */
         if (s->op == MOP_MAD && s->to == FORMAT_F32 && top == 1 && base >= 2 && x->lane[0] == LANE_W && x->lane[1] == LANE_Z && s->in[k ? 0 : 1].web && s->in[k ? 0 : 1].web->bank == BANK_INTERNAL) base -= 2; /* there is a swizzle wzwz, but none for yx */
         for (unsigned l = 0; l < 4; ++l) if (x->lane[l] <= LANE_W) x->lane[l] = (uint8_t)(x->lane[l]+origin-(int)base);

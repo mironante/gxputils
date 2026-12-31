@@ -188,7 +188,7 @@ again:
                 shadows.count = banks.count = own.count = before.count = 0;
                 goto again;
             }
-            for (uint32_t k = 0; k < shadows.count && !good; ++k) if (overlap(w,shadows.items[k])) { /* the half gives way */
+            for (unsigned turn = 0; turn < 2; ++turn) for (uint32_t k = 0; k < shadows.count && !good; ++k) if (shadows.items[k]->half != turn && overlap(w,shadows.items[k])) { /* a half gives way first */
                 take_back(shadows.items[k],banks.items[k]);
                 good = place_inside(a,w);
             }
@@ -520,6 +520,14 @@ static int widens(const Assign *a, const Step *x, const Step *y, uint32_t m, Ste
     }
     return 1;
 }
+/* The copy of one lane to the last one of a register is a copy to all lanes beside a product or a sum of three lanes. */
+static int spreads(const Assign *a, const Step *x, const Step *y, Step *out) {
+    if (!a->p->cg->fragment || a->secondary || y->op != MOP_MOVE || y->mask != 8 || !is_inside(y->web) || y->web->lanes != 8 || !y->in[0].web) return 0;
+    if ((x->op != MOP_MUL && x->op != MOP_ADD) || x->mask != 7 || !is_inside(x->web) || y->in[0].lane[3] > LANE_W) return 0;
+    out->mask = 15;
+    memset(out->in[0].lane,y->in[0].lane[3],4);
+    return 1;
+}
 /* The result of a step that moves up to another one leaves the registers of its operands alone. */
 static int place_beside(const Assign *a, const Step *s, uint32_t time) {
     unsigned longer = 0;
@@ -529,6 +537,7 @@ static int place_beside(const Assign *a, const Step *s, uint32_t time) {
     return good;
 }
 /* Joins every step with one of the next steps, which moves up, or else moves down to it. */
+static int ends_block(const Step *s) { return s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_BRANCH || s->op == MOP_LABEL; }
 static void find_pairs(Assign *a) {
     Steps *s = a->steps;
     for (uint32_t i = 0; i < a->p->webs.count; ++i) if (!is_inside(a->p->webs.items[i]) || !a->p->webs.items[i]->lanes) a->p->webs.items[i]->lanes = 0;
@@ -542,7 +551,7 @@ static void find_pairs(Assign *a) {
         if (!can_pair(loads ? &load : s->items+n) || is_matrix(s,n)) continue;
         for (int down = 0; down < 2 && !found; ++down) {
             for (uint32_t m = n+1, seen = 0; m < s->count && seen < WINDOW && !found; ++m) {
-                if (s->items[m].op == MOP_SAMPLE || s->items[m].op == MOP_KILL) break; /* internal registers do not outlast it */
+                if (ends_block(s->items+m)) break; /* internal registers do not outlast it */
                 if (s->items[m].dual) { ++m; ++seen; continue; }
                 if (s->items[m].kept && !is_inside(s->items[m].in[0].web)) continue;
                 ++seen;
@@ -556,7 +565,7 @@ static void find_pairs(Assign *a) {
                 if (blocks_pair(x,y) || is_matrix(s,m)) continue;
                 if (!joined(a,x,y,&pair)) {
                     Step whole = *y;
-                    if (!widens(a,x,y,m,&whole) || !joined(a,x,&whole,&pair)) continue;
+                    if (!((widens(a,x,y,m,&whole) || spreads(a,x,y,&whole)) && joined(a,x,&whole,&pair))) continue;
                 }
                 int blocked = down && is_part(x) && !(a->p->cg->fragment && !a->secondary && is_function(y->op));
                 for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : depends(s->items+z,y);
@@ -640,7 +649,10 @@ static void place_scalars(Assign *a) {
         }
         *PUSH(a->cg,list) = x;
     }
-    if (a->steps->count && a->steps->items[0].web && a->steps->items[0].web->bank == BANK_ANY && !a->steps->items[0].dual) a->steps->items[0].web->bank = BANK_NONE;
+    for (uint32_t i = 0; i < a->steps->count; ++i) { /* the first instruction of a block does not write an internal register when it need not */
+        const Step *s = a->steps->items+i;
+        if ((!i || s[-1].op == MOP_BRANCH || s[-1].op == MOP_LABEL) && s->web && s->web->bank == BANK_ANY && !s->dual) s->web->bank = BANK_NONE;
+    }
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         Web *w = a->steps->items[i].web;
         if (w && w->bank == BANK_ANY && !w->half && w->words == 2 && w->term && w->term->mask_lane == 2 && term_is_mask(w->term)) w->bank = BANK_NONE;
@@ -665,7 +677,7 @@ static void place_scalars(Assign *a) {
 
 /* Unified registers -------------------------------------------------------- */
 
-typedef struct { uint32_t born[4], dies[4]; unsigned read; } Span;
+typedef struct { uint32_t born[4], dies[4], from[4], to[4]; unsigned read; } Span; /* a lane has no value between from and to when to is not zero */
 /* The parts of a copy with modifiers read and write at once. */
 static uint32_t copy_edge(const Assign *a, uint32_t i, int last) {
     const Step *s = a->steps->items;
@@ -696,10 +708,39 @@ static unsigned lanes_read(const Read *r, const Web *w) {
     for (unsigned h = 0; h < 2; ++h) if (r->web->twin[h] == w) lanes |= (read_mask(r)>>(2*h) & 3)<<r->web->twin_at[h];
     return lanes;
 }
+/* A value that only the second one of two blocks reads is not there in the first one, nor is the result of the first one in the second. */
+static void leave_blocks(const Assign *a, const Web *w, Span *s) {
+    const Steps *x = a->steps;
+    for (uint32_t i = 1; i < x->count; ++i) {
+        const Step *leave = x->items+i-1;
+        uint32_t begin = i, end = i;
+        if (x->items[i].op != MOP_LABEL || leave->op != MOP_BRANCH || leave->when) continue;
+        while (begin && !(x->items[begin].op == MOP_BRANCH && x->items[begin].exit == x->items[i].term)) --begin;
+        while (end < x->count && !(x->items[end].op == MOP_LABEL && x->items[end].term == leave->exit)) ++end;
+        if (end == x->count || x->items[begin].op != MOP_BRANCH) continue;
+        for (unsigned l = 0; l < 4; ++l) {
+            uint32_t first = NEVER, last = 0; /* the first write of the second block, unless that reads it before, and the last read of the first one */
+            unsigned read[2] = {0,0}, written = 0, later = 0;
+            for (uint32_t n = begin; n < x->count; ++n) {
+                const Step *y = x->items+n;
+                for (unsigned k = 0; k < 3; ++k) if (y->in[k].used && ((y->in[k].web == w && read_mask(y->in+k)>>l & 1) || y->in[k].beside == w)) {
+                    if (n > end) later = 1;
+                    else read[n > i] |= n < i || first == NEVER;
+                    if (n < i) last = y->time;
+                }
+                if (y->web != w || !(y->mask>>l & 1)) continue;
+                if (n < i) written = 1;
+                else if (n < end && first == NEVER) first = y->time;
+            }
+            if (!written && read[1] && !later) { s->from[l] = read[0] ? last : x->items[begin].time; s->to[l] = x->items[i].time; }
+            else if (written && first != NEVER && !read[1]) { s->from[l] = x->items[i].time; s->to[l] = first; }
+        }
+    }
+}
 static Span lane_span(const Assign *a, const Web *w) {
     Span s;
     s.read = 0;
-    for (unsigned l = 0; l < 4; ++l) { s.born[l] = NEVER; s.dies[l] = 0; }
+    for (unsigned l = 0; l < 4; ++l) { s.born[l] = NEVER; s.dies[l] = s.from[l] = s.to[l] = 0; }
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         const Step *x = a->steps->items+i;
         unsigned written = x->mask;
@@ -760,6 +801,7 @@ static Span lane_span(const Assign *a, const Web *w) {
         const Read *r = a->p->main.items[i].in+k;
         for (unsigned l = 0; l < 4; ++l) if (lanes_read(r,w)>>l & 1) s.dies[l] = NEVER;
     }
+    if (!a->secondary && !w->half) leave_blocks(a,w,&s);
     return s;
 }
 /* The lane in half c of word k. */
@@ -791,7 +833,7 @@ static int is_separable(const Assign *a, Web *w) {
     return 1;
 }
 
-typedef struct { uint32_t born, dies; } Life;
+typedef struct { uint32_t born, dies, from, to; } Life; /* see Span */
 typedef struct { Life life[2][24]; unsigned count[2]; int taken; } Word; /* of its two halves. A row takes it for the whole program */
 typedef struct {
     Assign *a;
@@ -799,13 +841,21 @@ typedef struct {
     unsigned bank, words, outputs;
 } Registers;
 
+static int lives_meet(const Life *a, const Life *b) {
+    for (unsigned i = 0; i < 1u+(a->to != 0); ++i) for (unsigned k = 0; k < 1u+(b->to != 0); ++k) {
+        uint32_t x = i ? a->to : a->born, end = i || !a->to ? a->dies : a->from, y = k ? b->to : b->born, last = k || !b->to ? b->dies : b->from;
+        if (end > y && last > x) return 1;
+    }
+    return 0;
+}
 static int is_word_free(const Word *x, const Web *w, const Span *s, unsigned k, int there) {
     if (x->taken) return 0;
     for (unsigned c = 0; c < 2; ++c) {
         unsigned l = cell(w,k,c);
         if (s->born[l] == NEVER) continue;
         if (x->count[c] == COUNT(x->life[c])) return 0;
-        for (unsigned i = 0; i < x->count[c]; ++i) if (x->life[c][i].dies > s->born[l] && s->dies[l] > x->life[c][i].born && !(there && !x->life[c][i].born)) return 0;
+        const Life life = {s->born[l],s->dies[l],s->from[l],s->to[l]};
+        for (unsigned i = 0; i < x->count[c]; ++i) if (lives_meet(x->life[c]+i,&life) && !(there && !x->life[c][i].born)) return 0;
     }
     return 1;
 }
@@ -820,7 +870,8 @@ static int is_there(const Assign *a, const Web *w, unsigned k, unsigned at) {
     const Read *r = copy->in;
     return r->web && r->web->bank == BANK_SA && !r->web->half && !r->web->placed && !r->negative && !r->absolute && r->lane[k] <= LANE_W && (unsigned)r->web->index+r->lane[k] == at;
 }
-static void occupy_half(Word *x, unsigned c, uint32_t born, uint32_t dies) { if (x->count[c] < COUNT(x->life[c])) x->life[c][x->count[c]++] = (Life){born,dies}; }
+static void occupy_half(Word *x, unsigned c, uint32_t born, uint32_t dies) { if (x->count[c] < COUNT(x->life[c])) x->life[c][x->count[c]++] = (Life){born,dies,0,0}; }
+static void occupy_span(Word *x, unsigned c, uint32_t born, const Span *s, unsigned l) { if (x->count[c] < COUNT(x->life[c])) x->life[c][x->count[c]++] = (Life){born,s->dies[l],s->from[l],s->to[l]}; }
 
 /* Nothing but the copy reads other lanes of a pair of the uniform than those that keep their place. */
 static int keeps_pair(const Assign *a, const Step *copy, unsigned first, unsigned pair) {
@@ -933,7 +984,7 @@ static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
             if (!good) continue;
             for (unsigned k = 0; k < count; ++k) for (unsigned c = 0; c < 2; ++c) {
                 unsigned l = cell(w,first+k,c);
-                if (s.born[l] != NEVER) occupy_half(r->file[f]+at+k,c,s.born[l],s.dies[l]);
+                if (s.born[l] != NEVER) occupy_span(r->file[f]+at+k,c,s.born[l],&s,l);
             }
             unsigned bank = f == 2 ? BANK_TEMP : f ? BANK_OUTPUT : r->bank;
             if (first) { w->upper = (uint16_t)at; w->upper_bank = (uint8_t)bank; }
@@ -990,7 +1041,7 @@ static void place_row(Registers *r, Web **list, uint32_t count) {
             while (k < n && is_word_free(r->file[f]+at+k,row[k],span+k,0,0)) ++k;
             if (k < n) continue;
             for (k = 0; k < n; ++k) {
-                for (unsigned c = 0; c < 2; ++c) occupy_half(r->file[f]+at+k,c,span[k].born[0],span[k].dies[0]);
+                for (unsigned c = 0; c < 2; ++c) occupy_span(r->file[f]+at+k,c,span[k].born[0],span+k,0);
                 row[k]->index = (uint16_t)(at+k);
                 row[k]->bank = f == 2 ? BANK_TEMP : f ? BANK_OUTPUT : (uint8_t)r->bank;
                 row[k]->placed = 1;
@@ -1091,7 +1142,7 @@ static void place_webs(Registers *r) {
                 unsigned k = cell(w,l,c);
                 uint32_t born = w->half && !a->secondary ? s.born[k] : NEVER, end = 0;
                 if (!s.dies[k]) continue;
-                if (born == NEVER) { occupy_half(x,c,0,s.dies[k]); continue; }
+                if (born == NEVER) { occupy_span(x,c,0,&s,k); continue; }
                 for (uint32_t n = 0; n < a->steps->count; ++n) for (unsigned m = 0; m < 3; ++m) { /* a lane that is read before it is written is free in between */
                     const Read *q = a->steps->items[n].in+m;
                     if (q->used && q->web == w && read_mask(q)>>k & 1 && a->steps->items[n].time <= born && a->steps->items[n].time > end) end = a->steps->items[n].time;
@@ -1190,7 +1241,7 @@ static void fill_copies(Registers *r) {
         s.born[l] = NEVER;
         Word *word = r->file[w->bank == BANK_TEMP ? 2 : 0]+w->index+l/2;
         if (!is_word_free(word,w,&s,l/2,0)) continue;
-        occupy_half(word,m & 1,s.born[m],s.dies[m]);
+        occupy_span(word,m & 1,s.born[m],&s,m);
         x->mask = (uint8_t)(3u<<(l & 2));
         x->in[0].lane[m] = x->in[0].lane[l];
     }
@@ -1293,7 +1344,7 @@ static void fill_exponents(Steps *s) {
 
 /* Registers of floats and of halves are not exchanged. */
 static int is_mixed(const Step *s) {
-    if (s->op == MOP_OR || s->op == MOP_NOP || s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_TEST) return 0;
+    if (s->op == MOP_OR || s->op == MOP_NOP || s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_TEST || s->op == MOP_BRANCH || s->op == MOP_LABEL) return 0;
     if (s->web && !is_inside(s->web) && (s->to == FORMAT_F16) != s->web->half) return 1;
     for (unsigned k = 0; k < 3; ++k) {
         const Web *w = s->in[k].used ? s->in[k].web : NULL;
@@ -1331,7 +1382,9 @@ static int merge_lanes(Instruction *x, const Instruction *y, int aligned) {
     x->dst.mask = 3;
     return 1;
 }
+struct Leap { uint32_t from; const Term *to; }; /* a branch and its label */
 static void write_stream(Assign *a, Instructions *out) {
+    LIST(struct Leap) jumps = {0};
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         Step *x = a->steps->items+i;
         if (!is_function(x->op)) continue;
@@ -1343,9 +1396,14 @@ static void write_stream(Assign *a, Instructions *out) {
     if (a->p->cg->fragment) fill_exponents(a->steps);
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         int paired = a->steps->items[i].dual || (i && a->steps->items[i-1].dual);
-        if (a->steps->items[i].op == MOP_OR && !a->steps->items[i].in[0].web) cg_fail(a->cg,NULL,"a copy of a constant is not supported here");
+        if (a->steps->items[i].op == MOP_OR && !a->steps->items[i].in[0].web && !a->steps->items[i].in[0].immediate) cg_fail(a->cg,NULL,"a copy of a constant is not supported here");
         const Step *move = a->steps->items+i;
-        if (move->op == MOP_OR && move->web && move->web->half != move->in[0].web->half) cg_fail(a->cg,NULL,"a half is not converted");
+        if (move->op == MOP_LABEL) {
+            for (uint32_t k = 0; k < jumps.count; ++k) if (jumps.items[k].to == move->term) out->items[jumps.items[k].from].target = out->count;
+            continue;
+        }
+        if (move->op == MOP_BRANCH) *PUSH(a->cg,jumps) = (struct Leap){out->count,move->exit};
+        if (move->op == MOP_OR && move->web && move->in[0].web && move->web->half != move->in[0].web->half) cg_fail(a->cg,NULL,"a half is not converted");
         for (uint32_t k = 0; k < i && a->steps->items[i].op == MOP_SAMPLE; ++k)
             if (a->steps->items[k].web == a->steps->items[i].web) cg_fail(a->cg,NULL,"a texel replaces other lanes");
         Instruction form = cg_form(a->steps->items+i,paired);
@@ -1497,14 +1555,14 @@ static void join_input_pairs(Assign *a) {
 static void check_lookups(const Assign *a) {
     const Steps *s = a->steps;
     uint32_t samples = 0;
-    for (uint32_t i = 0; i < s->count; ++i) samples += s->items[i].op == MOP_SAMPLE || s->items[i].op == MOP_KILL;
+    for (uint32_t i = 0; i < s->count; ++i) samples += (uint32_t)ends_block(s->items+i);
     if (!samples) return;
     for (uint32_t i = 0; i < s->count; ++i) for (unsigned k = 0; k < 3; ++k) {
         const Read *r = s->items[i].in+k;
         if (!r->used || !is_inside(r->web)) continue;
         unsigned open = read_mask(r);
         for (uint32_t n = i; open && n-- > 0;) {
-            if (s->items[n].op == MOP_SAMPLE || s->items[n].op == MOP_KILL) cg_fail(a->cg,NULL,"internal error: an internal register is read behind a lookup or a discard");
+            if (ends_block(s->items+n)) cg_fail(a->cg,NULL,"internal error: an internal register is read behind a lookup or a discard");
             const Web *w = s->items[n].web;
             if (w && is_inside(w) && w->index == r->web->index) open &= ~(unsigned)s->items[n].mask;
         }
