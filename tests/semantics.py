@@ -430,6 +430,18 @@ def sources():
         ("condition_behind", "float4 g=tex2D(T,uv*2); if (s>0) g=tex2D(T,uv); if (c.w>0.5) g=1; o=float4(g.xyz,1);"),
         ("order", "float4 g=tex2D(T,uv*2); if (x>s) g=lerp(g,d,x); if (s>0) g.xy=d.xy; else g=tex2D(T,a.xy); o=g;"),
         ("repeats_behind", "float4 g=u; if (s<0.25) g.xyz+=s; if (uv.x>s) g=lerp(g,d,x); else g+=tex2D(T,a.xy); o=g*tex2D(T,uv);"),
+        ("vector_blocks", "float4 g=float4(tex2D(T,uv).xyz,c.w); if (s>0) g=lerp(g,d,x); if (r>0) g*=d; o=g;"),
+        ("any_behind", "float4 g=c; if (x>s) g*=tex2D(T,uv); if (d.x>s || s>0.5) g.w=x; else g=d*u; o=g;"),
+        ("both_then_more", "float4 g=float4(tex2D(T,uv).xyz,c.w); if (s>0.5) g.xyz=tex2D(T,a.xy).xyz; if (c.w>0.5) g=d*u; o=g;"),
+        ("around_block", "float4 g=c; if (s>0) g*=d; if (x>s) g=lerp(g,d,x); if (r>0) g*=d; o=g;"),
+        ("blocks", "float4 g=c; if (s>0) g=lerp(g,d,x); if (x>s) g*=tex2D(T,uv); o=g*c;"),
+        ("single_lane", "float4 g=c; if (s>0) g.w*=x; if (x>s) g*=d; o=g;"),
+        ("selected_base", "float4 g=x>s?c:d; if (r>0) g*=tex2D(T,uv); o=g;"),
+        ("negated_base", "float4 g=-c.wzyx; if (r>0) g*=tex2D(T,uv); o=g;"),
+        ("constructed_base", "float4 g=float4(c.xyz,x*s); if (r>0) g*=tex2D(T,uv); o=g;"),
+        ("turned_tests", "float4 g=c; if (s>0) g*=d; if (x>s) g*=u; if (s>0.5) g+=d; o=g;"),
+        ("lit", "o=float4(u.xyz*saturate(dot(normalize(c.xyz),a.xyz))+d.xyz*r,u.w);"),
+        ("lit_uniform", "o=float4(u.xyz*x+s,u.w);"),
         ("one_side", "float4 g=c; if (x>s) g=lerp(g,tex2D(T,uv),d.w); o=g;"),
         ("both_sides", "if (x>s) o=tex2D(T,uv*2)*c; else o=tex2D(T,a.xy)*d;"),
         ("uniform_sides", "if (s>0) o=tex2D(T,uv*2)*c; else o=tex2D(T,uv*2+u.xy);"),
@@ -439,6 +451,16 @@ def sources():
             "void main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXCOORD0, float x : TEXCOORD1, float2 uv : TEXCOORD2, "
             "uniform float4 u, uniform float s, uniform float r, uniform sampler2D T, "
             f"out float4 o : COLOR) {{ {text} }}")
+    # Vertex programs select in an internal register, or change an attribute in its registers.
+    for name, text in (
+        ("values", "x>0?c:d"), ("uniforms", "x>s?u:v"), ("lane", "p.y>0?u:v"), ("product", "s>0?c*u:c"),
+        ("other", "x>0?c*u:d"), ("less", "x<=s?d+u:d"), ("lanes", "c<d?c:d"), ("constant", "x>0?c:0"),
+        ("scaled", "(x>s?c*u:c)*v"), ("read_again", "(x>s?c*u:c)+c"), ("light", "dot(n,l)>0?u*dot(n,l):v"),
+    ):
+        yield f"selected_{name}", "vertex", (
+            "void main(float3 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, float4 d : TEXCOORD0, float x : TEXCOORD1, "
+            "uniform float4x4 m, uniform float4 u, uniform float4 v, uniform float3 l, uniform float s, "
+            f"out float4 o : POSITION, out float4 k : COLOR0) {{ o=mul(m,float4(p,1)); k={text}; }}")
     for name, text in (
         ("texel", "if (b.x>0) return tex2D(s,uv)*a; return b;"),
         ("texels", "if (b.x>0) return tex2D(s,uv*2)*a; return tex2D(s,uv*2)*b;"),
