@@ -452,11 +452,11 @@ struct Shader {
         }
     }
 
-    // A temporary register that nothing has written. The SDK copies such a lane together with others
+    // A register that nothing has written and that holds no input. The SDK copies such a lane together with others
     // and replaces it under the condition in which it is read, so its value does not matter.
     bool is_replaced(uint32_t id) const {
         const auto& n = node(id);
-        if (n.bank != GXP_BANK_TEMP || n.format != GXP_FMT_F32) return false;
+        if ((n.bank != GXP_BANK_TEMP && n.bank != GXP_BANK_PRIMARY) || n.format != GXP_FMT_F32) return false;
         for (const auto& r : roots) if (r.value == id) return false;
         for (const auto& user : nodes) {
             if (!user.live) continue;
@@ -679,6 +679,8 @@ struct Shader {
             const auto& r = op.sources[j];
             if (op.opcode == GXP_OP_SMP) return j == 0 ? unsigned(op.details.sample.dimension) + 1 : j == 2 ? 1u : 4u;
             if (op.opcode == GXP_OP_OR) return 1u;
+            if (op.opcode == GXP_OP_VTST && !op.details.test.write_back) // one lane or one word
+                return r.format == GXP_FMT_F32 ? op.details.test.channel + 1u : r.format == GXP_FMT_F16 ? 2u : 1u;
             if (r.format == GXP_FMT_F16 || (op.opcode == GXP_OP_VPCK && op.source_count == 2)) return 2u;
             if (r.format != GXP_FMT_F32 || op.destination.format != GXP_FMT_F32 || !r.swizzle[0]) return 4u;
             const bool all = op.opcode == GXP_OP_VDP3 || op.opcode == GXP_OP_VDP4 || op.opcode == GXP_OP_VSSQ || op.opcode == GXP_OP_VDP;
