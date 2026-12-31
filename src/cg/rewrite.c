@@ -1026,9 +1026,25 @@ static Item *gather_lanes(Rewrite *r, Item *x) {
     }
     return with(r,x,lane);
 }
+/* The operands of a chain in the order that they have. */
+static Item *keep_chain(Rewrite *r, Item *x, unsigned op) {
+    Item *in[4], *y = known(r,x);
+    if (y) return y;
+    for (unsigned k = 0; k < x->count; ++k) in[k] = is_open(r,x->in[k],x,op) ? keep_chain(r,x->in[k],op) : gather_uniforms(r,x->in[k]);
+    return finish(r,x,unchanged(x,in) ? x : with(r,x,in));
+}
+/* The operation of which a color has the three lanes when its alpha is one of the same kind: they are one operation before the uniforms
+ * are put together. */
+static Item *color_chain(const Rewrite *r, const Item *x) {
+    if (!r->cg->fragment || r->cg->hints.settled || x->op != TERM_JOIN || x->width != 4 || x->in[0]->op != ITEM_SWIZZLE) return NULL;
+    Item *p = x->in[0]->in[0];
+    for (unsigned l = 0; l < 3; ++l) if (x->in[l]->op != ITEM_SWIZZLE || x->in[l]->in[0] != p || x->in[l]->lane[0] != l) return NULL;
+    return p->width == 3 && is_chain(p->op) && p->op == x->in[3]->op && !p->selected && p->base == x->in[3]->base ? p : NULL;
+}
 static Item *gather_uniforms(Rewrite *r, Item *x) {
     Item *in[4], *y = known(r,x);
     if (y) return y;
+    if ((y = color_chain(r,x)) != NULL) keep_chain(r,y,y->op);
     if (is_chain(x->op)) {
         Items list = {0}, sorted = {0};
         int uniforms = 0, varying = 0, mixed = 0, masked = 0, wide;
@@ -2504,7 +2520,7 @@ static PairKind pair_kind(const Use *a, const Use *b) {
     if (term_is_leaf(x) || term_is_leaf(y) || x->kind == TERM_SAMPLE || y->kind == TERM_SAMPLE) return PAIR_NONE;
     return x->width == 1 && y->width == 1 && x->users.count == 1 && y->users.count == 1 ? PAIR_COMPUTED : PAIR_NONE;
 }
-static int is_clamp(const Term *t) { return (t->kind == TERM_MIN || t->kind == TERM_MAX) && t->base == BASE_FLOAT; }
+static int is_clamp(const Term *t) { return (t->kind == TERM_MIN || t->kind == TERM_MAX || t->kind == TERM_MUL) && t->base == BASE_FLOAT; }
 /* A varying beside a computed number: it is copied when both are clamped. */
 static int joins_input(const Use *a, const Use *b) {
     const Term *y = b->of;

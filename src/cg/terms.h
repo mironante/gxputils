@@ -243,6 +243,7 @@ struct Term {
     uint8_t tall;           /* its height is known */
     int height;             /* the longest way to the end of the program in operations, while terms are ordered */
     int32_t label;
+    int32_t solo;           /* the same when each of two operations that are one by now is computed on its own */
     LIST(Term *) users;
 
     uint8_t rooted;     /* written to output registers from first on */

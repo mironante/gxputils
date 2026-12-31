@@ -72,6 +72,7 @@ typedef struct {
     int failed;
     Term *beside;     /* the half of the last lane of a color that is converted right behind the condition of the other lanes */
     unsigned jumps;   /* selections whose values are computed in blocks */
+    int apartly;      /* the registers for pairs are counted as if they were single operations */
     int diverged;     /* a condition that is not uniform has decided about a block */
     const Term *factored; /* the last mad of which one factor is copied for both halves */
     Web *factor;
@@ -642,7 +643,7 @@ static void choose_format(Select *s, Term *t) {
         for (unsigned k = 0; k < 2; ++k) floats += y->kind == TERM_JOIN && y->base == BASE_FLOAT && y->width == 4 && !is_leaf(s,t->in[k].of) && t->in[k].of->base == BASE_FLOAT && !holds_half(s,t->in[k].of);
     }
     t->half = halves && !floats && (has_half_form(t) || t->kind == TERM_ONE);
-    for (unsigned k = 0; k < s->cg->hints.floated && main && t->half; ++k) if (s->cg->hints.floats[k] == term_key(t) && !(s->cg->hints.refused>>k & 1)) {
+    for (unsigned k = 0; k < s->cg->hints.floated && (main || (t->kind == TERM_DOT && s->p->cg->fragment && !s->early && !t->secondary)) && t->half; ++k) if (s->cg->hints.floats[k] == term_key(t) && !(s->cg->hints.refused>>k & 1)) {
         t->half = 0;
         t->kept = t->kind == TERM_MUL; /* as those of halves */
         for (unsigned j = 0; j < 2 && t->kept; ++j) if (t->in[j].of->kind == TERM_RSQ && t->in[j].of->users.count < 2) {
@@ -3294,12 +3295,23 @@ static int scales_colors(const Term *t) {
     return t->users.count != 0;
 }
 /* One lane that arithmetic takes for all lanes of a row and that something else reads as well. */
+/* Whether t is one number that is computed for three lanes at once. */
+static int is_spread_number(const Term *t) {
+    if (t->width != 3 || is_half(t) || (!term_is_pair(t) && t->kind != TERM_MAD)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) for (unsigned l = 1; l < 3; ++l) if (t->in[k].lane[l] != t->in[k].lane[0]) return 0;
+    return 1;
+}
+/* A number that several others are computed from, of which one is spread like that. */
+static int feeds_spread_number(const Term *t) {
+    for (uint32_t i = 0; i < t->users.count && t->users.count > 1; ++i) if (is_spread_number(t->users.items[i])) return 1;
+    return 0;
+}
 static int is_shared_factor(const Term *t) {
     int scales = 0;
     for (uint32_t i = 0; i < t->users.count; ++i) {
         const Term *y = t->users.items[i];
         if (term_is_choice(y) || y->kind == TERM_GUARD) return 0;
-        scales |= y->width > 2 && (term_is_pair(y) || y->kind == TERM_MAD);
+        scales |= y->width > 2 && (term_is_pair(y) || y->kind == TERM_MAD) && !is_spread_number(y);
     }
     return scales && t->users.count > 1;
 }
@@ -5199,7 +5211,17 @@ static const Term *find_block(const Term *t, Search q, unsigned depth) {
     return found;
 }
 static const Term *block_of(const Term *t, unsigned depth) { return find_block(t,new_search(t),depth); }
-static int is_tree_root(const Select *s, const Term *t) { return ((!is_guarded(t) && t->rooted && (!t->packed || t->alone)) || (!is_register(s,t) && t->users.count != 1 && !(t->paired && t->paired < 3 && t->users.count))) && !(s->jumps && block_of(t,32)); }
+/* A computed color of which only the alpha remains as it is: the operation that gives its other lanes evaluates it. */
+static int keeps_alpha(const Select *s, const Term *t) {
+    if (!s->p->cg->fragment || s->early || t->users.count != 2 || t->width != 4 || t->base != BASE_FLOAT || !term_is_pair(t)) return 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        const Term *join = t->users.items[k], *y = t->users.items[1-k];
+        if (join->kind != TERM_JOIN || join->width != 4 || join->in[3].of != t || join->in[3].lane[0] != LANE_W || join->in[0].of == t || join->in[1].of == t || join->in[2].of == t) continue;
+        if (y->users.count == 1 && y->users.items[0] == join) return 1;
+    }
+    return 0;
+}
+static int is_tree_root(const Select *s, const Term *t) { return ((!is_guarded(t) && t->rooted && (!t->packed || t->alone)) || (!is_register(s,t) && t->users.count != 1 && !keeps_alpha(s,t) && !(t->paired && t->paired < 3 && t->users.count))) && !(s->jumps && block_of(t,32)); }
 
 /* The value that has to be evaluated for an operand. */
 static const Term *related(const Term *t, unsigned v);
@@ -5321,7 +5343,8 @@ static int label(Select *s, Term *t) {
     if (is_sum_row(s,t)) return t->label = label_row(s,t);
     int low, high;
     unsigned n = need_of_operands(s,t,&low,&high);
-    if (s->p->cg->fragment && t->kind == TERM_JOIN && is_mapped(t)) t->label = 1; /* written lane by lane into one register */
+    if (s->apartly && t->width == 2 && ((t->paired && t->paired < 3) || (t->kind == TERM_JOIN && t->users.count == 1 && t->users.items[0]->paired && t->users.items[0]->paired < 3))) t->label = high ? high : 1;
+    else if (s->p->cg->fragment && t->kind == TERM_JOIN && is_mapped(t)) t->label = 1; /* written lane by lane into one register */
     else if (is_twofold(s,t)) t->label = (high ? high : 1)+1;
     else if (t->under) t->label = high > label(s,t->under) ? high : label(s,t->under);
     else if (completes_texel(t)) t->label = high > 1 ? high : 1;
@@ -5921,6 +5944,12 @@ static void issue_tree(Select *s, Term *t) {
     for (unsigned i = 1; i < n && !lanes; ++i) for (unsigned j = i; j > 0 && (!samples || sample_rank(s,kids[j]) == sample_rank(s,kids[j-1])) && (is_twofold(s,kids[j]) == is_twofold(s,kids[j-1]) ? kid_label(s,kids[j],parts) > kid_label(s,kids[j-1],parts) : is_twofold(s,kids[j])); --j) {
         Term *x = kids[j]; kids[j] = kids[j-1]; kids[j-1] = x;
     }
+    int colors = 0; /* a color is evaluated before the pairs are made */
+    for (unsigned i = 0; i < n && t->kind == TERM_MAD && s->p->cg->fragment && !s->early; ++i) colors = colors || keeps_alpha(s,kids[i]);
+    if (colors) {
+        n = ordered_kids(s,t,kids);
+        for (unsigned i = 1; i < n; ++i) for (unsigned j = i; j > 0 && kids[j]->solo > kids[j-1]->solo; --j) { Term *x = kids[j]; kids[j] = kids[j-1]; kids[j-1] = x; }
+    }
     if (n == 2 && t->kind == TERM_JOIN && t->width == 4 && is_color(t) && selects_leaves(s,kids[0]) && kids[1]->width == 3 && (term_is_pair(kids[1]) || kids[1]->kind == TERM_MAD)) { Term *x = kids[0]; kids[0] = kids[1]; kids[1] = x; } /* the other lanes come before an alpha that is only selected */
     if (n == 2 && term_is_pair(t) && label(s,kids[0]) == label(s,kids[1]) && is_first_row(s,kids[1],kids[0])) { Term *x = kids[0]; kids[0] = kids[1]; kids[1] = x; }
     for (unsigned i = 1; i < n && s->p->cg->fragment && !term_is_choice(t) && t->kind != TERM_PACK && t->kind != TERM_JOIN; ++i) /* selections by one lane are blocks of their own */
@@ -6195,6 +6224,16 @@ static void note_needs(Select *s, Term *t, uint32_t *count) {
     ++*count;
     for (unsigned k = 0; k < t->count; ++k) if (!seen(t->in[k].of)->need) seen(t->in[k].of)->need = *count;
 }
+/* The longest way from an operation to the end of the program. */
+static int note_height(Term *t) {
+    if (t->tall) return t->height;
+    t->tall = 1;
+    t->height = 0;
+    for (uint32_t i = 0; i < t->users.count; ++i) if (note_height(t->users.items[i]) >= t->height) t->height = t->users.items[i]->height+1;
+    return t->height;
+}
+static void forget_height(Select *s, Term *t) { (void)s; t->tall = 0; }
+static void find_height(Select *s, Term *t) { (void)s; note_height(t); }
 static int comes_before(Select *s, const Term *a, const Term *b) {
     if (a->turn != b->turn) return a->turn-1u < b->turn-1u;
     int shared_a = is_read_early(a), shared_b = is_read_early(b);
@@ -6202,6 +6241,10 @@ static int comes_before(Select *s, const Term *a, const Term *b) {
     if (a->color && b->color && fills_color(a) != fills_color(b)) return fills_color(a);
     if (!shared_a && s->early && s->p->cg->fragment && a->base == BASE_HALF && b->base == BASE_HALF && (a->reader != b->reader || label(s,(Term *)a) == label(s,(Term *)b))) return 0; /* they are found in the order of their readers */
     if (label(s,(Term *)a) != label(s,(Term *)b)) return label(s,(Term *)a) > label(s,(Term *)b);
+    if (shared_a && !s->early && s->p->cg->fragment && a->kind != TERM_SAMPLE && b->kind != TERM_SAMPLE && !shares_uniform(s,a) && !shares_uniform(s,b)) {
+        if ((a->kind == TERM_MAD) != (b->kind == TERM_MAD) && a->need && b->need && a->need != b->need) return a->need < b->need;
+        if (a->height != b->height) return a->height > b->height;
+    }
     if (shared_a && (a->kind == TERM_MAD) != (b->kind == TERM_MAD)) return b->kind == TERM_MAD;
     if (shared_a && !s->early && s->p->cg->fragment && (a->kind == TERM_SAMPLE) != (b->kind == TERM_SAMPLE)) { /* a lookup against a computed value */
         const Term *x = a->kind == TERM_SAMPLE ? b : a;
@@ -6260,6 +6303,8 @@ static void issue_singles(Select *s, const Term *block) {
     }
     s->found.count = first;
 }
+static void forget_label(Select *s, Term *t) { (void)s; t->label = -1; }
+static void note_solo(Select *s, Term *t) { t->solo = is_register(s,t) ? 0 : label(s,t); }
 static void collect_tree(Select *s, Term *t) { if (!is_register(s,t) && is_tree_root(s,t) && !is_gathered(t)) *PUSH(s->cg,s->trees) = t; }
 
 static void copies_at(Select *s, int place) {
@@ -6368,6 +6413,15 @@ static void sequence(Select *s) {
     if (s->p->cg->fragment && !s->early) walk(s,collect_apart);
     if (s->apart.count) walk(s,collect_single);
     for (uint32_t i = 0; i < s->apart.count; ++i) take_turn(s,s->apart.items[i],0x40000000u+s->apart.items[i]->place);
+    if (s->p->cg->fragment && !s->early) {
+        walk(s,forget_height);
+        walk(s,find_height);
+        walk(s,forget_label);
+        s->apartly = 1;
+        walk(s,note_solo);
+        s->apartly = 0;
+        walk(s,forget_label);
+    }
     copies_at(s,-1);
     s->beside = NULL;
     for (uint32_t i = 0; i < s->tops.count && s->p->cg->fragment && !s->early; ++i) if (s->tops.items[i]->kind == TERM_PACK) find_beside(s,s->tops.items[i]);
@@ -6377,6 +6431,12 @@ static void sequence(Select *s) {
             Term *t = s->trees.items[i];
             if (t->issued || copy_place(s,t) || !tree_ready(s,t)) continue;
             if (!best || comes_before(s,t,best)) best = t;
+        }
+        for (uint32_t i = 0; best && !best->turn && !s->early && s->p->discards && i < s->tops.count; ++i) { /* the alpha is packed right behind the discard */
+            Term *pack = s->tops.items[i], *x = pack->count ? pack->in[pack->count-1].of : NULL;
+            if (pack->kind != TERM_PACK || !x || !x->color || x->kind != TERM_COPY || x->first != 3) continue;
+            x = x->in[0].of;
+            if (x->kind == TERM_COPY && x->base == BASE_HALF && x->width == 1 && !x->issued && x->in[0].of->kind != TERM_JOIN && (is_leaf(s,x->in[0].of) || x->in[0].of->kind == TERM_SAMPLE) && !is_tree_root(s,x) && tree_ready(s,x)) issue_tree(s,x);
         }
         while (next < s->apart.count && s->apart.items[next]->issued) ++next;
         if (next < s->apart.count && (!best || best->turn-1u >= s->apart.items[next]->turn)) {
@@ -9864,6 +9924,7 @@ static int holds_half_dot(const Term *t) {
     for (unsigned k = 0; k < 2; ++k) if (t->in[k].of->kind == TERM_DOT && is_half(t->in[k].of)) return 1;
     return 0;
 }
+static void learn_texels(Select *s);
 static void select_stream(Select *s) {
     if (s->p->cg->fragment && !s->early) {
         count_users(s);
@@ -9903,6 +9964,7 @@ static void select_stream(Select *s) {
         count_users(s);
     }
     sequence(s);
+    learn_texels(s);
     check_guards(s);
     check_gathered(s);
     store_values(s);
@@ -10014,7 +10076,7 @@ static void select_stream(Select *s) {
     for (uint32_t i = 0; i < s->order.count && s->p->cg->fragment; ++i) note_sign(s->order.items[i]);
     if (s->p->cg->fragment) for (uint32_t i = 0; i < s->order.count; ++i) {
         Term *t = s->order.items[i];
-        t->shadow = t->shadow || (!is_leaf(s,t) && t->width == 1 && t->base == BASE_FLOAT && !t->bytes && !t->secondary && (ends_vector(s,t) || is_shared_factor(t) || spread_width(t) == 3 || (spread_width(t) == 4 && scales_colors(t))));
+        t->shadow = t->shadow || (!is_leaf(s,t) && t->width == 1 && t->base == BASE_FLOAT && !t->bytes && !t->secondary && (ends_vector(s,t) || is_shared_factor(t) || (spread_width(t) == 3 && !feeds_spread_number(t)) || (spread_width(t) == 4 && scales_colors(t))));
     }
     for (uint32_t i = 0; i < s->order.count; ++i) follow_first(s,s->order.items[i]);
     if (!s->early) move_parts(s);
@@ -10943,7 +11005,61 @@ static void number_queries(Select *s) {
         p->queries.items[k] = p->queries.items[k-1];
         p->queries.items[k-1] = q;
     }
+    for (unsigned n = 0; n < s->cg->hints.turned; ++n) { /* what an earlier attempt has evaluated first */
+        uint32_t a = 0, b = 0;
+        while (a < p->queries.count && p->queries.items[a].term->leaf != s->cg->hints.turns[n].first) ++a;
+        while (b < p->queries.count && p->queries.items[b].term->leaf != s->cg->hints.turns[n].second) ++b;
+        if (a == p->queries.count || b >= a) continue;
+        Query q = p->queries.items[a];
+        for (; a > b; --a) p->queries.items[a] = p->queries.items[a-1];
+        p->queries.items[b] = q;
+    }
     walk(s,forget_users);
+}
+/* Whether x is a texel or a view of some of its lanes. */
+static int is_view_of(const Term *x, const Term *texel) { return x == texel || x->texel == texel; }
+static int leads_to_texel(const Term *t, const Term *texel, Search q) {
+    if (is_view_of(t,texel)) return 1;
+    if (term_is_leaf(t) || !enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (leads_to_texel(t->in[k].of,texel,q)) return 1;
+    return 0;
+}
+/* The first operation in the order of evaluation that reads a texel, or the number of all of them. */
+static uint32_t first_reader(const Select *s, const Term *texel) {
+    uint32_t i = 0;
+    for (; i < s->order.count; ++i) for (unsigned k = 0; k < s->order.items[i]->count; ++k) if (is_view_of(s->order.items[i]->in[k].of,texel)) return i;
+    return i;
+}
+/* Whether several operations read t, none of them beside that texel: it is computed on its own. */
+static int stands_alone(const Term *t, const Term *texel) {
+    for (uint32_t i = 0; i < t->users.count; ++i) for (unsigned k = 0; k < t->users.items[i]->count; ++k) {
+        const Term *x = t->users.items[i]->in[k].of;
+        if (is_view_of(x->kind == TERM_COPY ? x->in[0].of : x,texel)) return 0;
+    }
+    return t->users.count > 1;
+}
+/* A texel of halves whose first reader is evaluated before that of the float in front of it comes first in the next attempt, unless
+ * the float goes as it is into an operation that needs the other one. */
+static void learn_texels(Select *s) {
+    const Program *p = s->p;
+    Hints *h = &s->cg->hints;
+    if (!p->cg->fragment || s->early || h->settled || p->discards || s->blocks) return;
+    for (uint32_t i = 0; i+1 < p->queries.count && h->turned < COUNT(h->turns); ++i) {
+        const Term *x = p->queries.items[i].term, *y = p->queries.items[i+1].term;
+        if (x->base != BASE_FLOAT || y->base != BASE_HALF) continue;
+        uint32_t a = first_reader(s,x), b = first_reader(s,y);
+        if (a == s->order.count || b >= a) continue;
+        const Term *reader = s->order.items[a];
+        if (reader->kind == TERM_COPY && reader->users.count) reader = reader->users.items[0];
+        if (s->order.items[b]->kind == TERM_COPY || s->order.items[b]->kind == TERM_JOIN) continue;
+        if (leads_to_texel(reader,y,new_search(reader)) && !stands_alone(s->order.items[b],x)) continue;
+        int known = 0;
+        for (unsigned k = 0; k < h->turned; ++k) known = known || (h->turns[k].first == y->leaf && h->turns[k].second == x->leaf) || (h->turns[k].first == x->leaf && h->turns[k].second == y->leaf);
+        if (known) continue;
+        h->turns[h->turned].first = y->leaf;
+        h->turns[h->turned++].second = x->leaf;
+        cg_retry(s->cg);
+    }
 }
 
 /* The fragment survives when the first operand has this relation to the second one. */

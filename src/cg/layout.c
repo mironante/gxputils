@@ -267,7 +267,7 @@ static void place_literals(Program *p) {
         if (r->web->parts) met = (n+1u)<<30 | (0x3fffffffu-(met & 0x3fffffffu)); /* the parts of a vector keep their order */
         if (r->web->parts ? c->first == 0xffffffffu || met > c->first : met < c->first) c->first = met;
         if (r->web->parts) c->weight = 0;
-        c->weight += c->size;
+        c->weight += c->size*(p->cg->fragment && s->term && (s->term->paired == 1 || s->term->paired == 2) && s->term->base == BASE_FLOAT ? 2 : 1); /* two operations that are one by now */
         for (unsigned h = 0; h < p->cg->hints.pooled && s->op == MOP_MOVE && r->web->term && r->web->term->width == 1; ++h) c->late |= p->cg->hints.pool[h] == r->web->term->bits[0];
         if (r->web->even || (s->op == MOP_TEST && k == 1 && !twice && s->from != FORMAT_S32 && s->from != FORMAT_U8) || s->op == MOP_CHOOSE || (s->term && s->term->spread)) c->alignment = 2;
         /* Two different lanes of one operand need a register pair. */
