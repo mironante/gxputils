@@ -72,7 +72,7 @@ void operand(const GxpOperand& reg, unsigned mask = 0) {
 constexpr const char* kinds[] = {
     "opaque", "move", "convert", "add", "mul", "mad", "dot", "min", "max", "fract",
     "rcp", "rsq", "log", "exp", "select", "and", "or", "xor", "shl", "shr", "asr",
-    "rol", "branch", "call", "return", "kill", "phase", "emit", "repeat_control", "nop",
+    "rol", "ddx", "ddy", "branch", "call", "return", "kill", "phase", "emit", "repeat_control", "nop",
     "test", "test_mask", "sample", "load", "store", "sample_spec"
 };
 static_assert(std::size(kinds) == GXP_IR_SAMPLE_SPEC + 1);

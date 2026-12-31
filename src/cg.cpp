@@ -122,7 +122,7 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
         "asm", "class", "enum", "interface", "namespace", "template", "typedef", "union",
         "unsigned", "signed", "long", "short", "char", "volatile", "varying", "packed",
         "row_major", "column_major", "technique", "pass", "compile", "shared", "string",
-        "reflect", "tex2D", "tex2Dbias", "tex2Dlod", "abs", "min", "max", "frac", "rsqrt", "exp2", "log2", "floor"
+        "reflect", "tex2D", "tex2Dbias", "tex2Dlod", "abs", "min", "max", "frac", "rsqrt", "exp2", "log2", "floor", "ddx", "ddy", "tex2Dgrad"
     };
     std::map<std::string, unsigned> suffixes;
     std::map<unsigned, unsigned> samplers;

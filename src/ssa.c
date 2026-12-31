@@ -126,7 +126,7 @@ static uint32_t guard(Builder *b, uint32_t block, GxpPredicate pred) {
 static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned lane) {
     if (!id) return;
     uint32_t block = node(b, id)->block;
-    /* All four texel lanes depend on both coordinate components and a level or bias. The
+    /* All four texel lanes depend on both coordinate components and a level, a bias or four derivatives. The
      * reflected sampler is a resource, not another coordinate. */
     if (op->kind == GXP_IR_SAMPLE) {
         for (unsigned k = 0; k < 2; ++k) {
@@ -134,8 +134,10 @@ static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned 
             edge(b,id,read_reg(b,block,&key),UINT32_MAX,0,k);
         }
         if (op->details.sample.lod && op->sources[2].bank != GXP_BANK_IMMEDIATE) {
-            GxpSsaNode key = location(block,op->sources[2],0);
-            edge(b,id,read_reg(b,block,&key),UINT32_MAX,2,0);
+            for (unsigned k = 0; k < (op->details.sample.lod == 3 ? 4u : 1u); ++k) {
+                GxpSsaNode key = location(block,op->sources[2],k);
+                edge(b,id,read_reg(b,block,&key),UINT32_MAX,2,k);
+            }
         }
         return;
     }

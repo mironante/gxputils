@@ -124,15 +124,29 @@ def texture_level(sampler, uv, level):
     return texture(sampler, [uv[0] + 0.37 * level, uv[1] - 0.21 * level])
 
 
+def slope(axis):
+    """Derivatives only have to differ from each other and between coordinates."""
+    return lift(lambda x: 0.25 * x + axis)
+
+
+def texture_gradient(sampler, uv, x=None, y=None):
+    """Derivatives of the coordinate itself give the texel of a plain lookup, others move it."""
+    if x is None:
+        return texture(sampler, uv)
+    off = [a - b for a, b in zip(list(x[:2]) + list(y[:2]), slope(1.0)(uv[:2]) + slope(2.0)(uv[:2]))]
+    return texture(sampler, [uv[0] + 0.7 * off[0] - 0.3 * off[2], uv[1] + 0.4 * off[1] + 0.9 * off[3]])
+
+
 def texture_bias(sampler, uv, bias=0.0):
     return texture(sampler, [uv[0] - 0.13 * bias, uv[1] + 0.29 * bias])
 
 
 FUNCTIONS = {
-    "dot": dot, "mul": mul, "transpose": transpose, "tex2D": texture, "texture": texture_bias,
+    "dot": dot, "mul": mul, "transpose": transpose, "tex2D": texture_gradient, "tex2Dgrad": texture_gradient, "textureGrad": texture_gradient, "texture": texture_bias,
     "textureLod": texture_level,
     "tex2Dlod": lambda s, c: texture_level(s, c, c[3]),
     "tex2Dbias": lambda s, c: texture_bias(s, c, c[3]),
+    "ddx": slope(1.0), "ddy": slope(2.0), "dFdx": slope(1.0), "dFdy": slope(2.0),
     "cross": lambda a, b: [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
     "length": lambda a: math.sqrt(dot(a, a)),
     "distance": lambda a, b: math.sqrt(dot(*[lift(lambda x, y: x - y)(a, b)] * 2)),

@@ -86,12 +86,79 @@ struct Shader {
         return (n.condition >= GXP_PRED_NOT_P0 ? "!" : "") + arg(n,0);
     }
 
+    // Whether the word gives a predicate a constant value: a bit operation on zeros that is compared with zero.
+    static bool constant_test(const GxpInstruction& in, bool& value) {
+        if (in.status != GXP_USSE_DECODED || in.operation_count != 1 || in.condition != GXP_PRED_ALWAYS) return false;
+        const auto& op = in.operations[0];
+        const auto& t = op.details.test;
+        if (op.opcode != GXP_OP_VTST || !t.group || t.write_back || t.sign || (t.zero != 1 && t.zero != 2) || op.source_count != 2) return false;
+        for (unsigned j = 0; j < 2; ++j) if (op.sources[j].bank != GXP_BANK_IMMEDIATE || op.sources[j].value) return false;
+        value = t.zero == 1;
+        return true;
+    }
+
+    // The SDK leaves the first one of two blocks with a predicate that it has just set, and tests that where both ways meet.
+    // Every way goes on where its predicate leads.
+    void thread_constants() {
+        for (const auto& b : blocks) if (b.loop_header || b.incomplete) return;
+        bool changed = false;
+        for (auto& b : blocks) {
+            if (!b.reachable || b.exit_kind != GXP_FLOW_BRANCH || b.fallthrough || b.leaves || b.target == none) continue;
+            bool value = false, known = false;
+            unsigned number = 0;
+            for (uint32_t pc = b.last; !known; --pc) {
+                GxpInstruction in;
+                if (gxp_decode(code,stream,pc,&in) != GXP_SUCCESS) break;
+                if (constant_test(in,value)) { known = true; number = in.operations[0].predicate_destination.value; }
+                else {
+                    bool writes = false;
+                    for (unsigned k = 0; k < in.operation_count; ++k) writes |= in.operations[k].predicate_destination.bank != GXP_BANK_NONE;
+                    if (writes) break;
+                }
+                if (pc == b.first) break;
+            }
+            if (!known) continue;
+            for (size_t steps = 0; steps < blocks.size(); ++steps) {
+                const auto& to = blocks[b.target];
+                GxpInstruction in;
+                if (to.first != to.last || !to.fallthrough || to.leaves ||
+                    (to.exit_kind != GXP_FLOW_END && (to.exit_kind != GXP_FLOW_BRANCH || to.target == none)) ||
+                    gxp_decode(code,stream,to.first,&in) != GXP_SUCCESS) break;
+                bool taken;
+                if (number < 2 && in.condition == GXP_PRED_NOT_P0+number) taken = !value;
+                else if (number < 4 && in.condition == GXP_PRED_P0+number) taken = value;
+                else break;
+                changed = true;
+                if (taken && to.exit_kind == GXP_FLOW_END) { // it leaves the program
+                    b.exit_kind = GXP_FLOW_END;
+                    b.target = none;
+                    break;
+                }
+                b.target = taken ? to.target : b.target+1;
+            }
+        }
+        if (!changed) return;
+        for (auto& b : blocks) { b.reachable = 0; b.parent = none; }
+        std::vector<uint32_t> open{0};
+        blocks[0].reachable = 1;
+        while (!open.empty()) {
+            uint32_t at = open.back(), next = none;
+            for (uint32_t to : {blocks[at].target, blocks[at].fallthrough ? at+1 : none})
+                if (next == none && to != none && to < blocks.size() && !blocks[to].reachable) next = to;
+            if (next == none) { open.pop_back(); continue; }
+            blocks[next].reachable = 1;
+            blocks[next].parent = at;
+            open.push_back(next);
+        }
+    }
+
     void control() {
         size_t words = code.size / 8, count = 0;
         require(words && words <= 65536, "unsupported structured stream layout");
         blocks.resize(words);
         require(gxp_control_flow(code,stream,blocks.data(),words,&count) == GXP_SUCCESS, "invalid CFG");
         blocks.resize(count);
+        thread_constants();
         body.resize(count);
         regions.resize(count);
         std::vector<GxpRegionScratch> work(count);
@@ -397,6 +464,7 @@ struct Shader {
         if (op.kind == GXP_IR_RSQ) return "rsqrt(" + a + ")";
         if (op.kind == GXP_IR_LOG) return "log2(" + a + ")";
         if (op.kind == GXP_IR_EXP) return "exp2(" + a + ")";
+        if (op.kind == GXP_IR_DDX || op.kind == GXP_IR_DDY) return (op.kind == GXP_IR_DDX ? "ddx(" : "ddy(") + a + ")";
         string b = src(1,lane);
         switch (op.kind) {
         case GXP_IR_FRACT: return a == b ? "frac(" + a + ")" : a + " - floor(" + b + ")";
@@ -414,6 +482,8 @@ struct Shader {
         case GXP_IR_TEST_MASK:
         case GXP_IR_TEST: {
             const auto& t = op.details.test;
+            if (t.group && op.kind == GXP_IR_TEST && op.sources[0].bank == GXP_BANK_IMMEDIATE && op.sources[1].bank == GXP_BANK_IMMEDIATE &&
+                !op.sources[0].value && !op.sources[1].value && !t.sign && (t.zero == 1 || t.zero == 2)) return t.zero == 1 ? "true" : "false"; // a bit operation on zeros
             require(!t.group && (op.kind == GXP_IR_TEST_MASK ? !t.mask_type || t.mask_type == 2 : !t.write_back) && (t.alu == 2 || t.alu == 13 || t.alu == 14 || t.alu == 9 || t.alu == 10) &&
                     t.sign < 3 && t.zero < 3 && (t.sign || t.zero), "unsupported predicate test");
             static constexpr const char* compare[3][3] = {{"","==","!="},{"<","<=","<"},{">",">=",">"}};
@@ -727,7 +797,8 @@ struct Shader {
             if (n.operation == GXP_IR_SAMPLE) {
                 const auto& op = ops.at(id);
                 const unsigned lod = op.details.sample.lod, level = lod && op.sources[2].bank != GXP_BANK_IMMEDIATE;
-                require(n.count == 2 + level, "invalid sample coordinates");
+                const bool slopes = lod == 3;
+                require(n.count == (slopes ? 6 : 2 + level), "invalid sample coordinates");
                 for (unsigned k = 0; k < n.count; ++k)
                     require(node(edge(n,k).value).format == GXP_FMT_F32 || // every half in an internal register is a float
                             (op.sources[k < 2 ? 0 : 2].bank == GXP_BANK_INTERNAL && node(edge(n,k).value).format == GXP_FMT_F16),
@@ -736,9 +807,10 @@ struct Shader {
                 if (name.empty()) {
                     name = local("texel");
                     line(type(n)+"4 "+name+";");
-                    static constexpr const char* functions[] = {"tex2D","tex2Dbias","tex2Dlod"};
+                    static constexpr const char* functions[] = {"tex2D","tex2Dbias","tex2Dlod","tex2D"};
                     auto coordinate = pack({arg(n,0),arg(n,1)},"float");
-                    if (lod) coordinate = "float4(" + coordinate + ", 0.0, " + (level ? arg(n,2) : string("0.0")) + ")";
+                    if (slopes) coordinate += ", " + pack({arg(n,2),arg(n,3)},"float") + ", " + pack({arg(n,4),arg(n,5)},"float");
+                    else if (lod) coordinate = "float4(" + coordinate + ", 0.0, " + (level ? arg(n,2) : string("0.0")) + ")";
                     b.statements.push_back(name+" = "+functions[lod]+"("+sampler_name(op.sources[1].value)+", "+coordinate+");");
                 }
                 names[id] = name + "." + "xyzw"[n.lane];
@@ -1035,7 +1107,7 @@ bool structured_cg(const GxpProgram& program, const std::vector<GxpValue>& nodes
     if (gxp_decode(code,gap->stream,gap->instruction,&inst) != GXP_SUCCESS) return false;
     auto op = inst.operations[0].opcode;
     if (!inst.condition && op != GXP_OP_VTST && op != GXP_OP_VTSTMSK &&
-        op != GXP_OP_VMOVC && op != GXP_OP_VMOVCU8 && op != GXP_OP_BR && op != GXP_OP_BA && op != GXP_OP_SMP) return false;
+        op != GXP_OP_VMOVC && op != GXP_OP_VMOVCU8 && op != GXP_OP_BR && op != GXP_OP_BA && op != GXP_OP_SMP && op != GXP_OP_VDSX && op != GXP_OP_VDSY) return false;
     try {
         Shader shader(program);
         shader.analyze(nodes,resources);

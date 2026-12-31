@@ -214,7 +214,7 @@ static uint32_t calculate(Builder *b, const GxpIrOperation *op, unsigned lane) {
     }
     case GXP_IR_MUL: case GXP_IR_ADD: case GXP_IR_MIN: case GXP_IR_MAX:
     case GXP_IR_MAD: case GXP_IR_RCP: case GXP_IR_RSQ: case GXP_IR_LOG:
-    case GXP_IR_EXP: case GXP_IR_FRACT:
+    case GXP_IR_EXP: case GXP_IR_FRACT: case GXP_IR_DDX: case GXP_IR_DDY:
         v.argument_count = op->source_count;
         for (unsigned j = 0; j < op->source_count; ++j)
             v.arguments[j] = source(b, op, j, lane);
