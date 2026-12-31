@@ -521,8 +521,33 @@ def sources():
         ("fog_light", "g=tex2D(T,uv); g.xyz*=max(0,dot(c.xyz,l))+r; g.xyz=lerp(g.xyz,u.xyz,saturate(x)); g*=s;"),
         ("material", "float3 h=normalize(l+normalize(d.xyz)); g.xyz+=pow(saturate(dot(c.xyz,h)),16); g.xyz+=u.xyz*pow(1-saturate(dot(c.xyz,normalize(d.wzy))),3);"),
         ("tone", "g=tex2D(T,uv)*c; g.xyz=lerp(g.xyz,l,saturate(x)); g.xyz=g.xyz/(abs(g.xyz)+1);"),
+        # A lookup that needs a computed coordinate waits for values that others read as well.
+        ("late_lookup", "float3 n=normalize(c.xyz); g=tex2D(T,uv*2); g.xyz=g.xyz*dot(n,l)+dot(n,d.xyz);"),
+        ("late_lookup_number", "float k=dot(c.xyz,l); g=tex2D(T,uv*2); g.xyz=g.xyz*k+k*k;"),
+        ("early_lookup", "float3 k=c.xyz+l; g=tex2D(T,uv*2); g.xyz=g.xyz*dot(k,l)+dot(k,d.xyz);"),
+        ("early_lookup_fog", "g=tex2D(T,uv*2); g.xyz=lerp(g.xyz,u.xyz,x*u.w);"),
+        ("number_over_input", "float k=c.y*s; g=tex2D(T,uv*k)*k;"),
+        # The alpha of a texel that a discard has tested.
+        ("cut", "g=tex2D(T,uv*2); clip(g.w-s*0.1); g.xyz*=x;"), ("cut_lookups", "g=tex2D(T,uv*2); clip(g.w-s*0.1); g.xyz*=tex2D(T,uv).xyz;"),
+        ("cut_copy", "float a=tex2D(T,uv).w; clip(a-s*0.1); g=float4(tex2D(T,uv*3).xyz,a);"),
+        ("cut_normal", "g=tex2D(T,uv*2); clip(g.w-s*0.1); g.xyz*=dot(normalize(c.xyz),l);"),
+        # Two clamped numbers side by side, and one number for three lanes.
+        ("clamped_two", "float k=saturate(dot(d.xyz,l)), m=saturate(dot(c.xyz,l)); g=float4(tex2D(T,uv).xyz*k+m,1);"),
+        ("clamped_lanes", "float k=max(x*s,0); g=float4(k,k,k,d.w)*c;"), ("clamped_lanes_sign", "float k=-max(x*s,0); g=float4(k,k,k,s)*c;"),
+        ("number_lanes", "float k=dot(c.xyz,l)*s+x; g=float4(k,k,k,r);"), ("number_lanes_lerp", "g.xyz=lerp(dot(g.xyz,l),g.xyz,s);"),
+        # Normal maps of halves, which lie in internal registers when a load is issued with them.
+        ("normal_color", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=dot(n,l);"),
+        ("normal_clamped", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=saturate(dot(n,l));"),
+        ("normal_whole", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g=u*dot(n,l)+d;"),
+        ("normal_ambient", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz=g.xyz*dot(n,l)+x;"),
+        ("normal_power", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=pow(abs(dot(n,l)),s);"),
+        ("normal_two", "float3 n=normalize(tex2D(T,uv).xyz*2-1), h=normalize(d.xyz); g.xyz*=dot(n,h);"),
+        ("normal_flipped", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz=g.xyz*dot(n,l)+pow(abs(dot(n,d.xyz)),s);"),
+        ("both_normalized", "g=u*dot(normalize(c.xyz),normalize(d.xyz));"),
+        ("power_beside", "g=float4(d.xyz*dot(normalize(c.xyz),l)+pow(abs(x),s),1);"),
         # Values that are read again and again. A search that follows every way would not come to an end.
         ("long", "g=g*u+max(g,d); g*=0.5; "*14),
+        ("long_powers", "float4 h=d; " + "if (r>0) h*=g; h=float4(h.xyz*2+l,0.5); g=max(c,g.yzwx); if (r>0) g=pow(abs(h.yzwx),0.5); h=h*g+c.wzyx; "*3 + "g+=h;"),
         ("long_block", "if (x>s) { " + "g=lerp(g,g*u,x); "*14 + "}"),
         ("long_nested", "if (x>s) { if (r>0) { " + "g=lerp(g,g*u,x); "*14 + "} }"),
         ("long_steps", "".join(f"if (x>{i}*s) g.w*=0.75; if (r>{i}) g*=d; " for i in range(12))),
@@ -613,7 +638,10 @@ def values(program, stage, pick):
 
 def batch(folder, *args):
     # A missing output marks a rejected source.
-    return subprocess.run([cli, "batch", *args], cwd=folder, capture_output=True, text=True)
+    try:
+        return subprocess.run([cli, "batch", *args], cwd=folder, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"batch {' '.join(args)} does not come to an end") from None
 
 
 def compare(name, stage, program, shown, tolerance, samples, undefined=False):
