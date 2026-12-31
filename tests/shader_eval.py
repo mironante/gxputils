@@ -9,7 +9,7 @@ import math
 import re
 
 TOKEN = re.compile(r"\s+|//[^\n]*|/\*.*?\*/|#[^\n]*|"
-                   r"(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fFhH]?)|(?P<name>[A-Za-z_]\w*)|"
+                   r"(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fFhHuU]?)|(?P<name>[A-Za-z_]\w*)|"
                    r"(?P<op>\+\+|--|&&|\|\||[-+*/<>=!]=|[-+*/<>=!?:;,.(){}\[\]])", re.S)
 SCALARS = {"float", "half", "fixed", "int", "bool", "void", "uint"}
 VECTOR = re.compile(r"(?:float|half|fixed|int|bool)([1-4])$|[bi]?vec([2-4])$")
@@ -412,7 +412,7 @@ class Parser:
             value = self.expression()
             self.take(")")
         elif kind == "number":
-            text = text.rstrip("fFhH")
+            text = text.rstrip("fFhHuU")
             value = "number", int(text) if text.isdigit() else float(text)
         elif kind == "name" and self.accept("("):
             args = []

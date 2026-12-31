@@ -452,6 +452,28 @@ def sources():
             "uniform float4 u, uniform float s, uniform float r, uniform sampler2D T, "
             f"out float4 o : COLOR) {{ {text} }}")
     # Vertex programs select in an internal register, or change an attribute in its registers.
+    # Conditions on uniforms that are no real numbers, and statements that move lanes or change some of them.
+    for name, text in (
+        ("flag", "if (on && x>s) g*=d;"), ("flag_or", "if (x>s || on) g*=d;"), ("flag_first", "if (!on && x>s) g*=d;"),
+        ("flag_parts", "if (on && d.x>0 && x<s) g*=d;"), ("flag_group", "if (on && (d.x>0 || s>0)) g*=d;"),
+        ("flag_mixed", "if (d.x>0 && c.w>0.5 || x<s) g*=d;"), ("flag_groups", "if ((d.x>0 || c.w>0.5) && (x<s || d.y>0)) g*=d;"),
+        ("flag_negated", "if (!(x>s && s>0)) g*=d;"), ("flag_scaled", "if (!(x*s>r || s>0.5)) g=d*x+c;"),
+        ("flag_block", "if (on || x>s) g=g*d+u*x;"), ("flag_texel", "if (on && x>s) g=tex2D(T,uv);"),
+        ("flag_twice", "if (on && x>s) g*=d; if (on || r>0) g+=u;"), ("number", "if (mode==1 && x>s) g*=d;"),
+        ("number_range", "if (mode>1 && mode<4) g*=d;"), ("moved", "if (x>s) g.xyz=d.xyz;"), ("moved_pair", "if (x>s) g.xy=d.xy;"),
+        ("moved_first", "if (x>s) g.x=d.x;"), ("moved_last", "if (x>s) g.zw=d.xy;"), ("moved_any", "if (x>s || s>0) g.xyz=d.xyz;"),
+        ("moved_uniform", "if (x<0.5) g.xyz=l;"), ("moved_flag", "if (on) g.xyz=l;"), ("moved_zero", "if (x>0) g.xyz=u.xyz;"),
+        ("moved_value", "g=c*u; if (x>s) g.xyz=d.xyz;"), ("moved_texel", "g=tex2D(T,uv); if (g.w<s) g.xyz=l;"),
+        ("moved_built", "g.xyz*=x; if (x>s) g.xyz=u.xyz;"), ("moved_twice", "if (x>s) g.xyz=u.xyz; if (r>0) g.xyz=d.xyz;"),
+        ("moved_read", "if (x>s) g.xyz=d.xyz; g*=d;"), ("moved_constant", "if (on) g.w=1;"), ("moved_constants", "g=c*u; if (on) g.xyz=0;"),
+        ("moved_spread", "if (x>s) g.xyz=s;"), ("moved_spread_input", "if (on) g.xyz=x;"), ("moved_swapped", "if (x>s) g=g.zyxw;"),
+        ("altered_alpha", "if (x>s) g=u; g.w*=s;"), ("altered_rgb", "if (x>s) g=u; g.xyz+=l;"), ("altered_flag", "if (on) g*=u; g.xy*=x;"),
+        ("altered_block", "if (x>s) g=tex2D(T,uv); g.w*=s;"), ("altered_moved", "if (x>s) g.xyz=l; g.w*=x;"),
+    ):
+        yield f"lanes_{name}", "fragment", (
+            "float4 main(float2 uv : TEXCOORD0, float4 c : COLOR0, float4 d : COLOR1, float x : TEXCOORD1, uniform float4 u, "
+            "uniform float3 l, uniform float s, uniform float r, uniform sampler2D T, uniform bool on, uniform int mode) : COLOR "
+            f"{{ float4 g=c; {text} return g; }}")
     for name, text in (
         ("values", "x>0?c:d"), ("uniforms", "x>s?u:v"), ("lane", "p.y>0?u:v"), ("product", "s>0?c*u:c"),
         ("other", "x>0?c*u:d"), ("less", "x<=s?d+u:d"), ("lanes", "c<d?c:d"), ("constant", "x>0?c:0"),
@@ -497,6 +519,10 @@ def values(program, stage, pick):
     uniforms, inputs = {}, {}
 
     def shaped(kind):
+        if kind == "bool":
+            return pick.random() < 0.5
+        if kind == "int":
+            return pick.randint(0, 4)
         if re.fullmatch(r"float[234]x[234]", kind):
             return [numbers(int(kind[-1])) for _ in range(int(kind[-3]))]
         return numbers(int(kind[-1])) if kind[-1].isdigit() else numbers(1)[0]
