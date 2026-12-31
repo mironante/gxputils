@@ -29,7 +29,10 @@ The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` fo
 - [ ] Several statements that change one value one after the other. Random programs keep their meaning, but most files still differ from the SDK.
 - [ ] Two conditions that need a predicate at the same time. The SDK keeps the second one in `p1`, the general compiler refuses them.
 - [ ] Changed blocks whose base is a constant or a uniform, and products of three lanes and of the last one inside a block.
-- [ ] Ladders of `else if`, nested conditions, and conditions that join a `bool` uniform with others.
+- [x] Conditions that join a `bool` uniform with others, that mix `&&` with `||`, or that negate a group.
+- [x] Statements that move some lanes of a color under a condition, such as `if (z > far) c.rgb = fog`, and operations on some lanes behind a selection.
+- [ ] The same moves from a texel, and a lane that the condition reads. They compile with another schedule.
+- [ ] Ladders of `else if`, nested conditions, and conditions on an integer beside a `bool` uniform.
 - [ ] Overlay blending and other selections that decide for each lane.
 - [x] Functions in the last lane of a color, saturated sums and swizzled products.
 - [x] Colors behind a discard: texels that a test has read, the order of texture queries, and `min` or `max` against zero.
@@ -39,7 +42,8 @@ The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` fo
 - [ ] Other selections in vertex programs: of uniforms, with computed conditions or beside other outputs. About 15 of 100 random ones are identical.
 - [ ] Branches and trigonometric functions in vertex programs. They have not been compared systematically.
 - [x] Decompile derivatives and lookups with gradients.
-- [ ] Decompile tests of `bool` and `int` uniforms, cube lookups, 1D lookups and the remaining dual-issue forms of SDK files.
+- [x] Decompile tests of `bool` and `int` uniforms and conditions that are joined as words.
+- [ ] Decompile selections by integer masks in the secondary program, cube lookups, 1D lookups and the remaining dual-issue forms of SDK files.
 
 Look for new gaps with random expressions, check their meaning first and compare files second. Record matching forms with `tools/compare_expressions.py --add` and add a case to `tests/semantics.py` for each wrong result.
 
@@ -168,7 +172,7 @@ Look for new gaps with random expressions, check their meaning first and compare
 - [x] Match 77 [standalone SDK binaries](docs/COMPILER.md#standalone-sdk-comparisons) for RGBA arithmetic, early returns, matrix chains, direct texture queries and weighted sums with up to 14 inputs.
 - [x] Match 2,193 of 2,253 [generated cases](docs/COMPILER.md#generated-schedule-cases) for operand order, swizzles, constructors, constants, attribute and varying layouts, texture arithmetic, comparisons, nested branches and loops.
 - [x] Check the meaning of compiled and decompiled shaders with an [interpreter](tests/semantics.py), including one texture call per sampled coordinate in Cg and GLSL.
-- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 11,152 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
+- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 11,934 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
 - [x] Reconstruct dependent texture reads and selections of half values from SDK files in Cg and GLSL.
 - [ ] Match the remaining [generated cases](docs/COMPILER.md#generated-schedule-cases): vertex programs that pack several attributes, half selections in branches and nested conditions.
 - [ ] Extend the general compiler to conditions inside `if` bodies, loops on uniforms, projected lookups, depth outputs, uniform structs and computed indices.

@@ -217,7 +217,7 @@ All intermediate data lies in the memory of the caller, so the core still makes 
 | Area | Supported | Rejected |
 | --- | --- | --- |
 | Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions | Uniform structs and buffers, uniform arrays with computed indices, integer results in colors |
-| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic and lookups, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, further conditions inside the body of an `if`, two conditions that need a predicate at the same time, conditions that join a `bool` uniform with others |
+| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic and lookups, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, further conditions inside the body of an `if`, two conditions that need a predicate at the same time |
 | Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs. Behind a varying condition only plain `tex2D` | `tex2Dproj`, `tex2D` with explicit gradients, computed `half` coordinates, shadow compares, vertex textures |
 | Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS` | `DEPTH` outputs |
 
@@ -246,6 +246,16 @@ The SDK has three ways to choose between values, and the compiler picks them by 
 
 `a && b` becomes two tests, the second one with the predicate of the first. `a || b` uses the inverted predicate. A test comes first when that frees the varying it reads. If a later operation loads the same variable into an internal register, the test reads that copy.
 
+Two tests cannot express every condition. When `&&` and `||` are mixed, when a group is negated, or when a plain `bool` uniform is a part, every comparison writes a word with 1 or 0 through its predicate. `AND` and `OR` join these words, and the last word is compared with zero. The words come in the order of the source. Parts of one operator are joined from the simplest to the most nested one. If a part made of uniforms would come before one that reads a varying, the varying parts are joined last.
+
+A statement that moves lanes under a condition depends on the first lane:
+
+- `if (x > s) c.w = d.w` leaves the first lane alone. A predicated copy writes the lane into the registers of `c`.
+- `if (x > s) c.rgb = d.rgb` replaces it. The new color is put together over `d`, with a predicated copy of the old alpha, and then one of both colors is selected. A `float3` uniform is copied to registers of its own first.
+- `if (x > s) c.rgb = s` gives several lanes one value. That takes a branch.
+
+Behind a selection, an operation on some lanes such as `c.a *= s` changes only these lanes in the register of the selected value.
+
 A lookup that the source makes only for one value stays behind the branch:
 
 - With a uniform condition all pixels of a quad take the same way, and the program reads the texture as usual.
@@ -260,9 +270,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 11,152 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 11,934 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 15. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
