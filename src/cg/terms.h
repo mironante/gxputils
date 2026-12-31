@@ -8,6 +8,10 @@
  * instructions. An operand names one term, selects its lanes and may take
  * constants for some of them. */
 
+/* A block with derivatives has a second branch in front of it. When both values have such a block, the first one leaves with a
+ * false predicate, and the way around it with a true one. */
+typedef enum { RELAY_JUMP, RELAY_LABEL, RELAY_LAST, RELAY_FALSE, RELAY_TRUE, RELAY_LEAVE, RELAY_MIDDLE, RELAYS } Relay;
+
 typedef enum {
     TERM_INPUT, TERM_UNIFORM, TERM_LITERAL, TERM_QUERY, /* leaves: a varying, a row of a uniform, constants, a texel of an iterator */
     TERM_SAMPLE,    /* a texel that the program reads: the coordinate and the level or bias */
@@ -27,6 +31,8 @@ typedef enum {
     TERM_MASK_EQ, TERM_MASK_NE, TERM_MASK_LT, TERM_MASK_LE, TERM_MASK_GT, TERM_MASK_GE, /* not zero when the first operand has this relation to the second.
                      * A third one is the mask of the part of the condition that is tested before it, and `when` tells what that has to be */
     TERM_JUMP, TERM_LABEL, /* leaves the program for a label under the condition `when`, and that place */
+    TERM_SLOPES,    /* the derivatives of a coordinate along both axes, two lanes each */
+    TERM_SET,       /* gives the predicate a constant value, true when the relation is REL_EQ */
     TERM_KINDS
 } TermKind;
 
@@ -37,6 +43,14 @@ struct Item;
 
 /* The bank of a single lane that may lie in an internal or in a unified register. */
 enum { BANK_ANY = BANK_SPECIAL+1 };
+
+/* The last search that has come to a term, so that it goes through shared operands only once. */
+typedef struct {
+    const Term *of, *found;
+    uint32_t walk;
+    unsigned depth;
+} Visit;
+typedef struct { const Term *of; uint32_t walk; } Search;
 
 typedef struct {
     Term *of;
@@ -51,9 +65,36 @@ typedef struct {
     uint8_t torn;       /* and that is not the whole value of a variable or an operation, 2 when a constructor has put it together, 3 when it is converted as a whole */
 } Use;
 
+/* How the comparisons of a condition are joined when a predicate alone cannot do it. Each of them gives a flag, a word with 1 or 0.
+ * An operand of a join is the number of a comparison, FLAG_JOIN and that of a join, or FLAG_UNIFORM and that of a uniform. */
+enum { FLAG_PARTS = 8, FLAG_JOIN = 16, FLAG_UNIFORM = 32 };
+typedef struct {
+    uint8_t either;     /* or, else and */
+    uint8_t after;      /* the comparison behind which it is computed */
+    uint8_t in[2];
+    uint32_t age;
+} FlagJoin;
+typedef struct {
+    unsigned parts, count, uniforms;
+    int turned;         /* the condition holds when the result is zero */
+    FlagJoin joins[2*FLAG_PARTS];
+    Use uniform[FLAG_PARTS], ones, zero;
+    uint8_t order[2*FLAG_PARTS]; /* in which the joins are computed */
+    Web *part[FLAG_PARTS], *join[2*FLAG_PARTS];
+} Flags;
+/* What a comparison is in a condition of several ones. */
+typedef struct {
+    uint8_t when;       /* the predicate has to be so in front of it */
+    uint8_t flag;       /* its number in `flags` */
+    Flags *flags;
+} Part;
 struct Term {
     uint8_t kind, base, width, count;
+    uint8_t flag;       /* see Part */
+    Flags *flags;
     uint8_t lanes;      /* multiplied by a dot product, or of the coordinate of a texel */
+    uint8_t falling;   /* 1 for lanes that are written beside those of a texel, 2 if the last ones come first */
+    uint32_t part;     /* of a lookup in a value of a selection or behind a branch: where it stands, 0 for others */
     uint8_t lookup;     /* of a texel, whose leaf is the uniform with the sampler */
     uint8_t relation, compared, when, kills; /* of a test, see Test. compared is a TestKind */
     uint8_t tested;     /* a test needs it, so it is there before the discard */
@@ -65,6 +106,10 @@ struct Term {
     uint8_t both;       /* the statement has an else */
     uint8_t returned;   /* the statement returns the values as colors */
     uint8_t owned;      /* of a guarded value: nothing else reads the varying that it replaces */
+    struct Term *nest;  /* of a statement inside of a block: the statement around it */
+    uint8_t arranged;   /* the statements in its blocks have their registers */
+    uint8_t carries;    /* of a guard: it copies lanes of a computed value over a variable */
+    struct Term *fills; /* of a selection: the guard that puts one of its values together for it, see swap_lanes */
     struct Term *guard; /* of a mask: the test that does the same comparison */
     struct Term *repeated; /* the copy of a mask in all lanes, which selections share */
     uint8_t bytes;      /* a mask of one byte that a selection of one lane reads */
@@ -99,6 +144,10 @@ struct Term {
     uint8_t doubles;    /* a product that a sum computes again while others still read it */
     Term *jump, *exit;  /* of a guarded value: what leaps over its operations, and where. The latter also of the jump itself */
     Term *leave, *other;    /* when both values have a block: the jump behind the first one and the place of the second one */
+    Term **relays;      /* what stands around blocks with derivatives, see Relay */
+    uint8_t sync;       /* of a jump, as in Instruction */
+    uint8_t picked;     /* lanes of a lookup that the source selects from a variable */
+    uint8_t steep;      /* a lookup that needs derivatives, because more than uniforms decide about it */
     uint8_t settled;    /* a texel whose coordinate only became a plain varying when its sum was folded */
     uint8_t rewrites;   /* a copy of lanes to their own places that is kept */
     uint8_t flips;      /* lanes of a row of ones that are negated behind the copy */
@@ -106,6 +155,10 @@ struct Term {
     uint8_t weighs;     /* registers of a uniform value when the main program is ordered, see note_weights */
     uint32_t readers;   /* operations of both programs that read this value, see note_weights */
     Term *old_product;  /* the product of others that this sum computes again */
+    uint8_t numbered;   /* the operations below it have their numbers, see note_needs. The searches there leave no other mark in place */
+    uint8_t bound_up;   /* it needs the first one of two operations, see note_bound */
+    uint32_t station;   /* its place in the list of operations while pairs are formed */
+    uint32_t need;      /* the operation that reads it first when the program is evaluated, counted from one */
     uint32_t rank;      /* one more than the place among the values that the main program reads from the secondary one */
     uint8_t stored;     /* computed into unified registers and then read like a variable */
     uint8_t summed;     /* a dot product that was a sum of products */
@@ -122,6 +175,7 @@ struct Term {
     uint8_t late;       /* as in Node */
     uint8_t rehosted;   /* a join that would lie over a varying which is loaded */
     uint8_t kept;       /* the operands stay in this order */
+    uint8_t within;     /* a float in place of a half, which only an internal register holds */
     uint8_t sides;      /* a color with one computed lane: 1 its register pairs are packed from where they lie, 2 it is put together as a whole,
                          * 3 its second pair, 4 a row of the secondary program for it, with constants of the hardware,
                          * 5 a single lane for it, 6 a row without such constants. The lanes of a row are copied one by one */
@@ -156,6 +210,9 @@ struct Term {
     uint8_t halved;     /* an approved multiply-add of leaves, see select.c */
     uint8_t turned, shaped;
     uint8_t inside;     /* a join that stays in an internal register */
+    uint8_t starts;     /* a test that is the first part of a condition */
+    uint8_t branches;   /* a test in front of a branch */
+    uint8_t loads;      /* of such a join: one more than the operand of its operation on three lanes that is loaded into it with the last lane */
     uint8_t outside;    /* a join that never is internal */
     uint8_t own;        /* not computed into the join that reads it */
     uint8_t through;
@@ -186,6 +243,7 @@ struct Term {
     uint8_t tall;           /* its height is known */
     int height;             /* the longest way to the end of the program in operations, while terms are ordered */
     int32_t label;
+    int32_t solo;           /* the same when each of two operations that are one by now is computed on its own */
     LIST(Term *) users;
 
     uint8_t rooted;     /* written to output registers from first on */
@@ -217,6 +275,8 @@ struct Term {
     Web *uniform;       /* of an internal value of the secondary program: its copy for the main program */
     Term *texel;        /* the texel of which this term is several lanes */
     Term *view[16];      /* of a texel: its single lanes, which are loaded on their own */
+    uint32_t walks;     /* searches that began with this term or looked for it */
+    Visit visit, issue, plain; /* by the last search, by the last one that puts operations in order, and by one inside of another */
 };
 
 /* One lane of a term. */
@@ -248,6 +308,7 @@ typedef struct {
 
 /* A virtual register: a leaf, the value of a term or a copy of a leaf. */
 struct Web {
+    uint8_t flag;       /* the word of a condition, in any register */
     uint8_t bank;           /* BANK_INTERNAL, BANK_NONE for unified registers that are not placed yet, BANK_ANY, or a fixed bank */
     uint8_t words;
     uint8_t coordinate;     /* of a texel */
@@ -321,6 +382,7 @@ typedef struct {
     uint8_t mask;           /* lanes of the web that are written */
     uint8_t predicate;      /* that a test sets */
     uint8_t edge;           /* a copy between inputs and outputs, which no other instruction joins */
+    uint8_t sync;           /* as in Instruction */
     uint8_t kept;           /* copies a value to its output, nothing if it is there already */
     uint8_t row;            /* place in the vector */
     uint16_t vector;        /* one more than the output whose part it computes */
@@ -398,6 +460,7 @@ typedef struct {
     unsigned query_count;
     Web *color;                     /* the register with the result, NULL for the first ones */
     uint32_t flags;             /* of the file header */
+    uint32_t walks;             /* searches of the program that belong to no term */
 } Program;
 
 /* Whether a value only depends on uniforms and literals. */
@@ -414,7 +477,7 @@ static inline int term_is_scalar(const Term *t) { return t->kind >= TERM_SQRT &&
 static inline int term_is_choice(const Term *t) { return t->kind >= TERM_IF_EQ && t->kind <= TERM_IF_LE; }
 static inline int term_is_mask(const Term *t) { return t->kind >= TERM_MASK_EQ && t->kind <= TERM_MASK_GE; }
 /* Whether a comparison or test is the last one of several that decide together. */
-static inline int term_is_chain(const Term *t) { return (term_is_mask(t) || t->kind == TERM_TEST) && t->count == 3; }
+static inline int term_is_chain(const Term *t) { return (term_is_mask(t) || t->kind == TERM_TEST) && (t->count == 3 || t->flags); }
 static inline uint32_t term_key(const Term *t) { return t->place<<6 | t->kind; }
 static inline int term_is_pair(const Term *t) { return t->kind >= TERM_MUL && t->kind <= TERM_MAX; }
 /* The lanes operand k has. */
@@ -441,6 +504,9 @@ static inline int term_is_block(const Program *p, uint32_t place) { return place
 /* Whether the computation of a lane reads the value x, or a lane behind it when `below` is set. */
 int term_knows(const Term *t, unsigned lane, const Ref *x, int below);
 Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place);
+/* The same for a comparison that is a part of a condition. */
+Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place, Part part);
+static inline Part term_part(const Term *t) { return (Part){t->when,t->flag,t->flags}; }
 /* A row of ones in which the lanes of the mask are minus one. */
 Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place);
 Ref term_literal(Program *p, unsigned base, uint32_t bits);

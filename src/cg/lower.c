@@ -145,6 +145,20 @@ static int is_settled(const Lower *l, Lane lane, uint32_t *bits, unsigned depth)
     return 1;
 }
 
+int cg_surrounds(const Graph *g, unsigned a, unsigned b) {
+    for (; b != a; b = g->arms.items[b-1]) if (!b) return 0;
+    return 1;
+}
+int cg_is_steady(const Graph *g, Lane l, unsigned depth) {
+    const Node *n = cg_node(g,l);
+    if (n->op == OP_CONSTANT || n->op == OP_UNIFORM) return 1;
+    if (!depth || n->op == OP_INPUT || n->op == OP_TEXTURE || n->op == OP_PHI || n->op == OP_INDEXED) return 0;
+    for (unsigned k = 0; k < n->count; ++k) for (unsigned i = 0; i < 4; ++i) {
+        unsigned lanes = n->op == OP_DOT ? n->value : n->width;
+        if (i < lanes && !cg_is_steady(g,n->in[k].lane[i],depth-1)) return 0;
+    }
+    return 1;
+}
 Operand lower_emit(Lower *l, const Request *r) {
     Graph *g = l->graph;
     Operand out = {0};
@@ -183,6 +197,8 @@ Operand lower_emit(Lower *l, const Request *r) {
     n->late = (uint8_t)l->late;
     n->begun = (uint16_t)l->begun;
     n->statement = l->statement;
+    n->arm = l->arm;
+    n->chosen = l->chosen;
     n->value = r->value;
     n->stride = r->stride;
     n->block = l->block;
@@ -1116,12 +1132,15 @@ static Value select(Lower *l, const Expr *e) {
     condition = rebase(l,condition,BASE_BOOL,e->a->at);
     uint32_t known;
     int parts = is_scalar(condition.type) && !lower_is_constant(l,condition.lanes[0],&known);
+    uint8_t chosen = l->chosen;
+    if (parts && chosen < 2) l->chosen = cg_is_steady(l->graph,condition.lanes[0],16) ? 1 : 2;
     uint16_t outer = parts ? enter_arm(l) : l->arm;
     Value a = expression(l,e->b);
     l->arm = outer;
     if (parts) enter_arm(l);
     Value b = expression(l,e->c);
     l->arm = outer;
+    l->chosen = chosen;
     if (!is_numeric(a.type) || !is_numeric(b.type)) cg_fail(l->cg,e->at,"these values cannot be selected");
     const Type *t;
     if (is_scalar(condition.type)) t = lower_common(l,&a,&b,e->at);
@@ -1156,6 +1175,9 @@ static Value expression(Lower *l, const Expr *e) {
         out.literal = v.literal;
         for (unsigned i = 0; i < count; ++i) {
             const Node *of = cg_node(l->graph,v.lanes[lanes[i]]);
+            Lane texel = v.lanes[lanes[i]];
+            if (of->op == OP_CONVERT) texel = of->in[0].lane[texel.lane];
+            if (cg_node(l->graph,texel)->op == OP_TEXTURE && count == 1 && e->a->kind == EXPR_NAME) *PUSH(l->cg,l->graph->picks) = texel;
             if (of->op == OP_INPUT || of->op == OP_UNIFORM) *PUSH(l->cg,l->graph->looks) = (Look){l->graph->nodes.count,l->block,v.lanes[lanes[i]]};
             out.lanes[i] = v.lanes[lanes[i]];
             out.lanes[i].selected = count > 1 && columns(v.type) > 1;
@@ -1302,6 +1324,7 @@ static void conditional(Lower *l, const Stmt *s) {
     l->block = yes;
     uint16_t outer = enter_arm(l);
     statement(l,s->body);
+    int leaves = l->block == NO_BLOCK;
     l->arm = outer;
     jump(l,join);
     if (s->otherwise) {
@@ -1313,6 +1336,7 @@ static void conditional(Lower *l, const Stmt *s) {
         jump(l,join);
     }
     enter(l,join);
+    if (leaves && !s->otherwise) enter_arm(l); /* what follows is the other part */
 }
 
 static void statement(Lower *l, const Stmt *s) {
@@ -1509,4 +1533,5 @@ void cg_lower(Cg *cg, Graph *graph, const char *entry) {
     for (Variable *p = f->parameters; p; p = p->next)
         if (p->flags & IS_OUT && !(p->flags & IS_UNIFORM)) each_leaf(l,p->type,p->name,p->semantic,p->at,load(l,p).lanes,NULL,add_output);
     remove_trivial_phis(graph);
+    for (uint32_t i = 0; i < l->arms.count; ++i) *PUSH(cg,graph->arms) = l->arms.items[i];
 }

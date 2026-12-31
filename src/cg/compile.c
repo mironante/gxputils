@@ -55,6 +55,10 @@ GxpResult gxp_compile_cg_sdk(GxpStage stage, const char *source, size_t length, 
     GxpResult result = attempt(cg,&first,source_name,output,capacity,size);
     while (cg->hints.changed || (result != GXP_SUCCESS && first.hints.learned && !first.hints.settled)) {
         if (result == GXP_SUCCESS && first.hints.learned < 12) first.hints = cg->hints;
+        else if (first.hints.floated && !first.hints.plain && !first.hints.settled) { /* once more without the floats that it has learned */
+            memset(&first.hints,0,sizeof first.hints);
+            first.hints.plain = 1;
+        }
         else { /* nothing of it helps */
             memset(&first.hints,0,sizeof first.hints);
             first.hints.settled = 1;

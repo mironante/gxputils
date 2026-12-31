@@ -25,6 +25,8 @@ static GxpIrKind kind(const GxpOperation *op) {
     case GXP_OP_SHR: return GXP_IR_SHR;
     case GXP_OP_ASR: return GXP_IR_ASR;
     case GXP_OP_ROL: return GXP_IR_ROL;
+    case GXP_OP_VDSX: return GXP_IR_DDX;
+    case GXP_OP_VDSY: return GXP_IR_DDY;
     case GXP_OP_BR: case GXP_OP_BA: return op->details.branch.save_link ? GXP_IR_CALL : GXP_IR_BRANCH;
     case GXP_OP_RET: return GXP_IR_RETURN;
     case GXP_OP_KILL: return GXP_IR_KILL;
@@ -52,9 +54,17 @@ static int is_storage(GxpBank bank) {
     return bank == GXP_BANK_PRIMARY || bank == GXP_BANK_SECONDARY || bank == GXP_BANK_TEMP || bank == GXP_BANK_INTERNAL;
 }
 
+/* Whether both sources of a derivative name the same lanes. Others are not known to have a meaning. */
+static int is_repeated(const GxpOperation *op) {
+    const GxpOperand *a = &op->sources[0], *b = &op->sources[1];
+    if (op->source_count != 2 || a->bank != b->bank || a->value != b->value || a->format != b->format || a->negate != b->negate || a->absolute != b->absolute) return 0;
+    for (unsigned i = 0; i < 4; ++i) if (op->write_mask >> i & 1 && a->swizzle[a->swizzle[1] ? i : 0] != b->swizzle[b->swizzle[1] ? i : 0]) return 0;
+    return 1;
+}
+
 static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned major) {
     GxpIrKind k = kind(op);
-    if (k == GXP_IR_OPAQUE) return;
+    if (k == GXP_IR_OPAQUE || ((k == GXP_IR_DDX || k == GXP_IR_DDY) && !is_repeated(op))) return;
     if (k < GXP_IR_BRANCH) {
         if (!direct(&op->destination)) return;
         for (unsigned j = 0; j < op->source_count; ++j)
@@ -77,15 +87,16 @@ static void normalize(GxpIrOperation *dst, const GxpOperation *op, unsigned majo
         dst->destination.format = dst->sources[0].format = GXP_FMT_U32;
     if (op->opcode == GXP_OP_LIMM || (k >= GXP_IR_AND && k <= GXP_IR_ROL))
         dst->write_mask = 1;
+    if (k == GXP_IR_DDX || k == GXP_IR_DDY) dst->source_count = 1;
     if (k == GXP_IR_SAMPLE) {
         dst->write_mask = 0;
-        int level = op->details.sample.lod == 1 || op->details.sample.lod == 2;
-        if (op->details.sample.dimension == 1 && !op->details.sample.mode && op->details.sample.lod < 3 &&
+        int level = op->details.sample.lod > 0;
+        if (op->details.sample.dimension == 1 && !op->details.sample.mode &&
             !op->details.sample.mask && !op->details.sample.minpack &&
             op->sources[0].format == GXP_FMT_F32 && is_storage(op->sources[0].bank) &&
             op->sources[1].bank == GXP_BANK_SECONDARY &&
             ((level && is_storage(op->sources[2].bank)) ||
-             (op->sources[2].bank == GXP_BANK_IMMEDIATE && !op->sources[2].value)) &&
+             (op->details.sample.lod < 3 && op->sources[2].bank == GXP_BANK_IMMEDIATE && !op->sources[2].value)) &&
             (op->destination.format == GXP_FMT_F16 || op->destination.format == GXP_FMT_F32))
             dst->write_mask = 15;
     }

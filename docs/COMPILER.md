@@ -217,8 +217,8 @@ All intermediate data lies in the memory of the caller, so the core still makes 
 | Area | Supported | Rejected |
 | --- | --- | --- |
 | Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions | Uniform structs and buffers, uniform arrays with computed indices, integer results in colors |
-| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, lookups and further conditions inside the body of an `if`, conditions that join a `bool` uniform with others |
-| Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs | `tex2Dproj`, gradients, computed `half` coordinates, shadow compares, vertex textures |
+| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic and lookups, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, some forms of an `if` inside of another one, two conditions that need a predicate at the same time |
+| Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs. Behind a varying condition only plain `tex2D` | `tex2Dproj`, `tex2D` with explicit gradients, computed `half` coordinates, shadow compares, vertex textures |
 | Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS` | `DEPTH` outputs |
 
 A rejected source returns an error and never a partly written file. The CLI combines the compilers:
@@ -246,11 +246,66 @@ The SDK has three ways to choose between values, and the compiler picks them by 
 
 `a && b` becomes two tests, the second one with the predicate of the first. `a || b` uses the inverted predicate. A test comes first when that frees the varying it reads. If a later operation loads the same variable into an internal register, the test reads that copy.
 
+Two tests cannot express every condition. When `&&` and `||` are mixed, when a group is negated, or when a plain `bool` uniform is a part, every comparison writes a word with 1 or 0 through its predicate. `AND` and `OR` join these words, and the last word is compared with zero. The words come in the order of the source. Parts of one operator are joined from the simplest to the most nested one. If a part made of uniforms would come before one that reads a varying, the varying parts are joined last.
+
+A statement that moves lanes under a condition depends on the first lane:
+
+- `if (x > s) c.w = d.w` leaves the first lane alone. A predicated copy writes the lane into the registers of `c`.
+- `if (x > s) c.rgb = d.rgb` replaces it. The new color is put together over `d`, with a predicated copy of the old alpha, and then one of both colors is selected. A `float3` uniform is copied to registers of its own first.
+- `if (x > s) c.rgb = s` gives several lanes one value. That takes a branch.
+
+Behind a selection, an operation on some lanes such as `c.a *= s` changes only these lanes in the register of the selected value.
+
+The results of a statement and of the one around it share their registers:
+
+- `if (x > s) { if (r > 0) c *= d; }` changes `c` where it is. The branch leads around the inner test and its predicated operation.
+- When the block still reads the variable, or when the inner statement starts from another variable, the result gets other registers. The other side of the outer statement then copies its value there.
+- In `if (a) c *= d; else if (b) c *= u;` the first product is computed in front of the branch, in registers of its own, and its side only copies it.
+- A branch that leads to another branch goes to the target of that one.
+
+Vectors are put together where their first lanes are:
+
+- In `c.w = dot(c.xyz, l);` the dot product is written into the register that has the other lanes, when an operation has computed them. The third lane of a normal map takes the same way.
+- `uv + float2(a * b, 0)` is `float2(a, 0) * float2(b, 0) + uv`. The secondary program puts the uniform beside its constant. In `float2(0, a * b)` the constant is copied and the product computed beside it.
+- A dot product of two vectors with constants copies the second one.
+
+Values that several operations read are computed before the final operation. The one that needs more registers comes first, then the one with the longer way to the end of the program. A product and a multiply-add come in the order in which the final operation needs them. A lookup with a computed coordinate follows the same order, except that a value which reads a uniform together with other operations comes behind it. A product such as `texture * tint`, of which only the alpha stays in the color, is not computed ahead when the last operation reads it.
+
+The program reads its textures in the order in which it evaluates their texels. A texel of floats that an operation reads where it lies counts at the place of that operand.
+
+When a color and its alpha are both products, they become one operation on four lanes before uniforms are collected: `c.rgb *= light * d; c.a *= alpha` is `c * float4(light * d, alpha)` for a computed `c`.
+
+Behind a discard:
+
+- A lane of a computed lookup is copied to an internal register for the test, one of a lookup on a varying to a unified register.
+- The alpha of the color is converted right behind the test when another operation or lookup follows. It takes the register that the other values leave.
+- The counters of lookups start again from zero.
+
+Values in half precision lie in unified registers, unless their operation is issued together with a load. A load moves up by five instructions at most, so `normalize(tex2D(n, uv).xyz * 2 - 1)` lies in an internal register or not depending on the number of operations up to the next use of a loaded variable. The compiler notes such operations when it pairs instructions and starts again with them as floats. The same holds for the dot product with such a vector, for the reciprocal of its length beside a product of the color, and for the product with that reciprocal beside the one of the next vector. When the internal registers are not enough for that, the values stay halves.
+
+Two clamps with the same bound, such as `max(a, 0)` and `max(b, 0)`, become one operation on two lanes when at most four other operations stand between them in the order of evaluation and at most three more need the first one. The pair stands where the second one did. A varying beside a computed number is copied into the first lane. The two numbers lie in unified registers, or in an internal one when a dot product of halves gives one of them.
+
+When the three internal registers are not enough, a copy of a variable gives its register back and later operations read the variable. The copy of a varying gives way even to the length of a vector. A computed number is copied to a unified register. If that does not help, the vector that is needed longest lies in unified registers in the next attempt.
+
+The compiler follows every path through the branches at the end. It refuses a program when an operation would read a register that another one has replaced, a value that is computed later, or a predicate that belongs to another condition. When predicated operations are the reason, it first compiles the program once more without them.
+
+A lookup that the source makes only for one value stays behind the branch:
+
+- With a uniform condition all pixels of a quad take the same way, and the program reads the texture as usual.
+- With a varying condition the hardware cannot derive the level from neighbouring pixels. The program computes `ddy` and `ddx` of the coordinate and reads the texture with these gradients. As in SDK files, the branch around such a block is written twice, the first one leading to the second, and [bit 52 or 55](USSE.md#derivatives-behind-a-branch) is set in the word before each derivative.
+- A coordinate made of varyings and constants alone is computed once in front of the branch. One that reads a uniform is computed in every block that needs it.
+
+When several statements change one value, a later one works in the registers of the earlier block. It works on a copy when something behind it still reads the variable that was there, or when an operation loads the result.
+
+Statements without a branch work in the registers of the variable when that takes no more instructions than a copy in an internal register: a statement on one lane counts one and on a vector two, a copy counts one and then one for every statement. In front of a block they always work in the registers that the block changes. A selection that a block changes is computed in an internal register and moved out.
+
+`a > b` is also `-b + a > 0`. The SDK uses this form when it leaves an operand in the place that it had in the test before, unless there is a branch between them.
+
 ### Recorded expressions
 
-The `expressions` test compiles 9,172 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 18,000 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 56, and with selections between vectors about half. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 43, and 99 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 

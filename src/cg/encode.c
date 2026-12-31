@@ -221,6 +221,7 @@ static int encode_vmul(const Encoder *e, const Instruction *i, uint64_t *w) {
     uint8_t lane[4];
     Code c;
     if (when == 255 || b->negative) return 0;
+    if (i->op == MOP_DOT && i->detail == 3 && a->lane[3] != LANE_0 && b->lane[3] != LANE_0) return 0; /* it multiplies four lanes */
     *w = AT(half ? 2 : 1,59) | AT(when,56) | AT(mask,39) | AT(modifiers(a),37) | AT(b->absolute,36) | AT(i->op-MOP_MUL,12);
     if (!destination(e,&i->dst,6,1,22,w)) return 0;
     if (a->bank == BANK_CONSTANT) {
@@ -232,7 +233,7 @@ static int encode_vmul(const Encoder *e, const Instruction *i, uint64_t *w) {
         if (!half && same && b->bank == BANK_CONSTANT) for (unsigned k = 0; k < 4; ++k) if (read>>k & 1 && a->lane[k] > LANE_W && a->lane[k] != LANE_NONE) same = 0;
         if (!half && same && b->bank != BANK_CONSTANT) {
             uint32_t neutral = i->op == MOP_MUL ? 0x3f800000u : i->op == MOP_ADD ? 0 : ~0u;
-            if (!b->absolute && (!a->negative || !value) && value == neutral && ((mask & 3) == 3 || (a->lane[first] > LANE_W && a->lane[first] != LANE_NONE))) same = 0;
+            if (!b->absolute && (!a->negative || !value) && value == neutral && (((mask & 3) == 3 && a->lane[first] > LANE_W) || (a->lane[first] > LANE_W && a->lane[first] != LANE_NONE))) same = 0;
         }
         unsigned literal = 0, selectors = 0;
         for (unsigned k = 0; k < 4; ++k) if (read>>k & 1 && a->lane[k] != LANE_NONE) {
@@ -1284,7 +1285,7 @@ static unsigned gather(const Encoder *e, Word *w, uint32_t count) {
 }
 
 /* Merges the words of one basic block. The increments are the default ones at
- * both of its ends when more code follows. saved counts the words won so far. */
+ * both of its ends when more code follows. saved counts the words won in the block. */
 static void merge_block(Encoder *e, Word *w, uint32_t count, WordList *out, int *saved, int more) {
     Increments state = default_increments;
     uint32_t last = NO_BLOCK; /* behind the last word that depends on the increments */
@@ -1369,14 +1370,18 @@ retry:
 static void merge(Encoder *e) {
     WordList in = e->words, out = {0};
     uint32_t start = 0;
-    int saved = 0;
     for (uint32_t i = 0; i <= in.count; ++i) {
         int leaves = i < in.count && word_op(e,in.items+i) == MOP_BRANCH;
         if (i < in.count && !in.items[i].label && !leaves) continue;
         if (i > start) {
             WordList block = {in.items+start,i-start};
+            uint32_t first = out.count;
+            uint8_t label = block.items->label;
+            int saved = 0;
             mark_dual(e,&block);
             merge_block(e,block.items,block.count,&out,&saved,i < in.count);
+            for (uint32_t k = first; k < out.count; ++k) out.items[k].label = 0;
+            out.items[first].label = label; /* also when the increments are set in front of it */
         }
         start = i;
         if (leaves) { *PUSH(e->cg,out) = in.items[i]; start = i+1; }
@@ -1494,7 +1499,7 @@ static uint64_t *internal_live(const Encoder *e) {
 
 /* The wait for a result stands before its first use, moved up above the live
  * range of internal registers. It also completes every earlier request, so
- * requests with the same position share it. The counters alternate. */
+ * requests with the same position share it. The counters alternate, from zero in every block and behind a discard. */
 static void add_waits(Encoder *e) {
     WordList *ws = &e->words;
     uint32_t n = ws->count, requests = 0;
@@ -1529,6 +1534,7 @@ static void add_waits(Encoder *e) {
     }
     WordList out = {0};
     unsigned counter = 0;
+    uint32_t begin = 0; /* of the block */
     for (uint32_t i = 0; i <= n; ++i) {
         int found = 0;
         for (uint32_t k = 0; k < i; ++k) if (place[k] == i) found = 1;
@@ -1540,12 +1546,13 @@ static void add_waits(Encoder *e) {
             counter ^= 1;
         }
         if (i == n) break;
+        if (i && (ws->items[i].label || word_op(e,ws->items+i-1) == MOP_BRANCH || word_op(e,ws->items+i-1) == MOP_KILL)) { begin = i; counter = 0; }
         Word *w = PUSH(e->cg,out);
         *w = ws->items[i];
         if (place[i]) {
             /* The counter of the wait this request belongs to. */
             unsigned waits = 0;
-            for (uint32_t at = 1; at < place[i]; ++at) for (uint32_t k = 0; k < at; ++k) if (place[k] == at) { ++waits; break; }
+            for (uint32_t at = begin+1; at < place[i]; ++at) for (uint32_t k = 0; k < at; ++k) if (place[k] == at) { ++waits; break; }
             w->bits |= AT(waits & 1,32);
         }
     }
@@ -1604,7 +1611,7 @@ static void add_skips(Encoder *e) {
             const Word *w = ws->items+i;
             if (w->first < 0) continue;
             const Instruction *in = e->in+w->first;
-            if (is_implicit_sample(in)) root[i] = 1;
+            if (is_implicit_sample(in) || (in->op == MOP_TEST && in->detail == TEST_AND)) root[i] = 1;
             for (unsigned k = 0; k < issue_size(e,w); ++k) if (in[k].op == MOP_DDX || in[k].op == MOP_DDY) slope[i] = 1; /* issues of a word agree in the operation */
             if (in->op != MOP_BRANCH || !in->when) continue;
             unsigned p = in->when >= WHEN_NOT_P0 ? in->when-WHEN_NOT_P0 : in->when-WHEN_P0;
@@ -1685,6 +1692,23 @@ static void add_skips(Encoder *e) {
     for (uint32_t i = 0; i < n; ++i) if (ws->items[i].layout != WORD_OTHER) ws->items[i].bits |= AT(!hit[i],55);
 }
 
+/* The pixels of a quad run together in front of a derivative behind a branch. */
+static void add_syncs(Encoder *e) {
+    WordList *ws = &e->words;
+    int any = 0;
+    for (uint32_t i = 0; i < ws->count; ++i) any |= ws->items[i].first >= 0 && e->in[ws->items[i].first].sync;
+    for (uint32_t i = 0; i < ws->count && any; ++i) {
+        Word *w = ws->items+i;
+        int sync = word_op(e,w) == MOP_BRANCH && e->in[w->first].sync;
+        if (i+1 < ws->count && w[1].first >= 0) {
+            unsigned op = word_op(e,w+1);
+            sync |= ((op == MOP_DDX || op == MOP_DDY) && e->in[w[1].first].sync) || is_implicit_sample(e->in+w[1].first);
+        }
+        if (sync && (w->layout == WORD_MAD || w->layout == WORD_DOT || w->layout == WORD_DUAL)) insert_word(e,ws,i+1,NOP | BIT(55)); /* the bit selects their lanes, so another word has it */
+        else if (sync) w->bits |= BIT(w->layout == WORD_OTHER ? 55 : 52);
+    }
+}
+
 /* A word may not be separated from its successor while an internal lane is live behind the successor. */
 static void add_locks(Encoder *e) {
     WordList *ws = &e->words;
@@ -1736,6 +1760,7 @@ void cg_encode(Cg *cg, const Instructions *stream, int secondary, Words *out) {
     if (!secondary) add_phases(&e);
     add_skips(&e);
     add_locks(&e);
+    if (!secondary) add_syncs(&e);
     if (secondary && e.words.count && !can_end(e.words.items+e.words.count-1)) insert_word(&e,&e.words,e.words.count,NOP);
     if (secondary && e.words.count) e.words.items[e.words.count-1].bits |= BIT(50);
     for (uint32_t i = 0; i < e.words.count; ++i) {

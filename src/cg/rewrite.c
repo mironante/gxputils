@@ -38,7 +38,8 @@ struct Item {
     uint8_t flips;          /* as in Term */
     uint8_t twin;           /* one of the two products that a distributed factor gave */
     uint8_t alike;          /* one lane of an operation of vectors whose lanes are equal */
-    uint8_t both, returned, difference, when; /* as in Term */
+    uint8_t both, returned, difference; /* as in Term */
+    Part part;
     uint8_t kept;           /* lanes that are not merged */
     uint8_t taken;          /* as in Term */
     uint8_t alone;          /* a sum of two rows that does not join the products in them */
@@ -48,16 +49,19 @@ struct Item {
     uint32_t body;
     uint32_t late;          /* LATE for the bodies of library functions */
     uint32_t id, sub;       /* order of the source */
+    uint16_t arm;           /* the part of the program that has read it first */
     uint32_t place;
     uint32_t bits[4];       /* of a number */
     Item *in[4];
     Term *leaf;
     uint32_t uses, seen, done;
+    uint32_t bases;         /* those with which the search for texels has come here */
     Item *to;               /* what the pass with the stamp done made of it */
     Item *next;             /* in the same bucket */
     Use value;              /* the term it became */
 };
 typedef LIST(Item *) Items;
+typedef struct { const Item *item; uint16_t arm; uint32_t id; } Again;
 
 typedef struct {
     Program *p;
@@ -68,6 +72,8 @@ typedef struct {
     uint32_t late;
     Items roots;
     Items put_off;          /* variables that only blocks have read so far */
+    LIST(Again) again;      /* variables in values of a selection and bodies of statements that other ones have read before */
+    unsigned arm;           /* the part of the program whose operands are numbered or ordered */
     uint8_t *reads;         /* lanes of the inputs that anything reads */
 } Rewrite;
 
@@ -144,7 +150,7 @@ static Item *part(Rewrite *r, unsigned op, Item *a, Item *b, const Item *place) 
 
 static uint32_t mix(uint32_t h, uintptr_t v) { return (h^(uint32_t)(v ^ v>>7))*16777619u; }
 static int same_node(const Item *a, const Item *b, int exact) {
-    if (a->op != b->op || a->width != b->width || a->count != b->count || a->leaf != b->leaf || a->base != b->base || a->body != b->body || a->difference != b->difference) return 0;
+    if (a->op != b->op || a->width != b->width || a->count != b->count || a->leaf != b->leaf || a->base != b->base || a->body != b->body || a->difference != b->difference || a->part.when != b->part.when || a->part.flags != b->part.flags || a->part.flag != b->part.flag) return 0;
     if (a->op == ITEM_NUMBER) return !memcmp(a->bits,b->bits,a->width*sizeof *a->bits);
     if (a->flips != b->flips) return 0;
     if (a->op == ITEM_SWIZZLE && (memcmp(a->lane,b->lane,a->width) || a->torn != b->torn)) return 0;
@@ -387,7 +393,7 @@ static Item *load_use(Rewrite *r, const Use *u, unsigned width, int flip, unsign
 static Term *kind_of(const Rewrite *r, Term *t) {
     for (uint32_t i = 0; i < r->p->terms.count; ++i) {
         Term *x = r->p->terms.items[i];
-        if (x->kind == TERM_SAMPLE && x->leaf == t->leaf && x->lookup == t->lookup && x->lanes == t->lanes && x->base == t->base) return x;
+        if (x->kind == TERM_SAMPLE && x->leaf == t->leaf && x->lookup == t->lookup && x->lanes == t->lanes && x->base == t->base && x->part == t->part) return x;
     }
     return t;
 }
@@ -415,7 +421,7 @@ static Item *load_term(Rewrite *r, Term *t) {
         x->body = t->body;
         x->both = t->both;
         x->returned = t->returned;
-        x->when = t->when;
+        x->part = term_part(t);
         x->difference = t->difference;
         r->late = 0;
     }
@@ -520,7 +526,9 @@ static Item *select_before(Rewrite *r, Item *x) {
         }
     }
     if (v) {
-        in[k] = is_number(of->in[k]) ? number(r,of->in[k]->base,of->in[k]->bits,x->width) : one_value(r,of->in[k],x->width);
+        uint32_t bits[4]; /* all lanes of the number are the same, but it may have less than the result */
+        for (unsigned l = 0; l < 4; ++l) bits[l] = of->in[k]->bits[0];
+        in[k] = is_number(of->in[k]) ? number(r,of->in[k]->base,bits,x->width) : one_value(r,of->in[k],x->width);
         in[1-k] = new_item(r,ITEM_SWIZZLE,x->width,v->op == ITEM_SWIZZLE ? v->in : &v,1);
         for (unsigned l = 0; l < x->width; ++l) in[1-k]->lane[l] = v->op == ITEM_SWIZZLE ? v->lane[x->lane[l]] : x->lane[l];
         for (unsigned i = 0; i < 2; ++i) in[i] = select_before(r,shared(r,in[i],0));
@@ -548,13 +556,31 @@ static Item *commute(Rewrite *r, Item *x) {
 }
 
 static void number_items(Rewrite *r, Item *x);
+static void number_item(Rewrite *r, Item *x);
+/* A varying or uniform, or lanes of one. */
+static int is_variable(const Item *x) {
+    while (x->op == ITEM_SWIZZLE || x->op == ITEM_SPLAT) x = x->in[0];
+    return x->op == ITEM_LEAF && !is_query(x);
+}
+/* Every part of the program reads variables on its own unless one around it has done so before. */
+static unsigned part_of(const Rewrite *r, const Item *x) { return x->place < r->p->graph->nodes.count ? r->p->graph->nodes.items[x->place].arm : 0; }
+static uint32_t number_in(const Rewrite *r, const Item *x, unsigned arm) {
+    for (uint32_t i = 0; i < r->again.count; ++i) if (r->again.items[i].item == x && cg_surrounds(r->p->graph,r->again.items[i].arm,arm)) return r->again.items[i].id;
+    return x->id;
+}
 /* Whether one lane decides for a vector. */
 static int is_masked(const Item *x) {
     return x->op >= TERM_IF_EQ && x->op <= TERM_IF_LE && (x->width > 1 ? x->in[0]->op == ITEM_SPLAT || x->in[0]->width == 1 : x->in[0]->op >= TERM_MASK_EQ && x->in[0]->op <= TERM_MASK_GE);
 }
 /* The first lane and the lower half of a variable are numbered with it. */
 static void number_items(Rewrite *r, Item *x) {
-    if (x->numbered) return;
+    unsigned outer = r->arm;
+    if (x->op != ITEM_LEAF && x->op != ITEM_SWIZZLE && x->op != ITEM_SPLAT && x->place && x->place < r->p->graph->nodes.count) r->arm = r->p->graph->nodes.items[x->place].arm;
+    if (!x->numbered) { x->arm = (uint16_t)r->arm; number_item(r,x); }
+    else if (is_variable(x) && !cg_surrounds(r->p->graph,x->arm,r->arm) && number_in(r,x,r->arm) == x->id) *PUSH(r->cg,r->again) = (Again){x,(uint16_t)r->arm,++r->next+x->late};
+    r->arm = outer;
+}
+static void number_item(Rewrite *r, Item *x) {
     if (x->late == 2*LATE && x->op == TERM_RSQ) { /* the last factor is the first one of them */
         number_items(r,x->in[0]->in[0]);
         x->numbered = x->in[0]->numbered = 1;
@@ -603,7 +629,7 @@ static int is_converted_lane(const Item *x, unsigned base) {
 }
 static uint64_t rank(const Rewrite *r, const Item *x, unsigned base) {
     unsigned class = RANK_VALUE, vertex = !r->cg->fragment;
-    uint32_t id = x->id;
+    uint32_t id = number_in(r,x,r->arm);
     int built = x->op == TERM_JOIN || (x->op == ITEM_SWIZZLE && x->width > 1 && (x->lane[0] >= LANE_0 || x->lane[1] >= LANE_0 || (x->width > 2 && x->lane[2] >= LANE_0) || (x->width > 3 && x->lane[3] >= LANE_0)));
     if (is_number(x)) class = RANK_NUMBER;
     else if (!vertex && is_scalars(x)) class = RANK_PAIR;
@@ -793,6 +819,7 @@ static Item *build_chain(Rewrite *r, unsigned op, const Items *list, const Item 
 }
 
 static Item *build_sum(Rewrite *r, Items *list, const Item *place, int last) {
+    r->arm = part_of(r,place);
     sort_items(r,list,place->base);
     join_numbers(r,list,TERM_ADD,place);
     /* Three equal terms or more are one product. */
@@ -868,6 +895,7 @@ static Item *arrange(Rewrite *r, Item *x) {
         } else y = with(r,x,in);
     } else if (is_chain(x->op)) {
         open_source(r,&list,x);
+        r->arm = part_of(r,x);
         sort_items(r,&list,x->base);
         join_numbers(r,&list,x->op,x);
         y = build_chain(r,x->op,&list,x,1);
@@ -998,9 +1026,25 @@ static Item *gather_lanes(Rewrite *r, Item *x) {
     }
     return with(r,x,lane);
 }
+/* The operands of a chain in the order that they have. */
+static Item *keep_chain(Rewrite *r, Item *x, unsigned op) {
+    Item *in[4], *y = known(r,x);
+    if (y) return y;
+    for (unsigned k = 0; k < x->count; ++k) in[k] = is_open(r,x->in[k],x,op) ? keep_chain(r,x->in[k],op) : gather_uniforms(r,x->in[k]);
+    return finish(r,x,unchanged(x,in) ? x : with(r,x,in));
+}
+/* The operation of which a color has the three lanes when its alpha is one of the same kind: they are one operation before the uniforms
+ * are put together. */
+static Item *color_chain(const Rewrite *r, const Item *x) {
+    if (!r->cg->fragment || r->cg->hints.settled || x->op != TERM_JOIN || x->width != 4 || x->in[0]->op != ITEM_SWIZZLE) return NULL;
+    Item *p = x->in[0]->in[0];
+    for (unsigned l = 0; l < 3; ++l) if (x->in[l]->op != ITEM_SWIZZLE || x->in[l]->in[0] != p || x->in[l]->lane[0] != l) return NULL;
+    return p->width == 3 && is_chain(p->op) && p->op == x->in[3]->op && !p->selected && p->base == x->in[3]->base ? p : NULL;
+}
 static Item *gather_uniforms(Rewrite *r, Item *x) {
     Item *in[4], *y = known(r,x);
     if (y) return y;
+    if ((y = color_chain(r,x)) != NULL) keep_chain(r,y,y->op);
     if (is_chain(x->op)) {
         Items list = {0}, sorted = {0};
         int uniforms = 0, varying = 0, mixed = 0, masked = 0, wide;
@@ -1830,7 +1874,7 @@ static Use operand(Rewrite *r, Item *x, unsigned width) {
     return u;
 }
 static Use made(Rewrite *r, const Item *x, TermKind kind, const Use *in, unsigned count) {
-    Term *t = term_make(r->p,kind,x->base,kind == TERM_DOT ? x->in[0]->width : x->width,in,count,x->place);
+    Term *t = term_test(r->p,kind,x->base,kind == TERM_DOT ? x->in[0]->width : x->width,in,count,x->place,x->part);
     t->wide = x->wide;
     t->taken = x->taken;
     if (x->merged || x->alone) t->unfused = 1;
@@ -1843,7 +1887,6 @@ static Use made(Rewrite *r, const Item *x, TermKind kind, const Use *in, unsigne
     t->body = x->body;
     t->both = x->both;
     t->returned = x->returned;
-    t->when = x->when;
     return whole(t);
 }
 static int has_constant_lane(const Item *x) {
@@ -2000,7 +2043,9 @@ static Use build_value(Rewrite *r, Item *x) {
             in[first].negative = 0;
             if (sign && !after[k] && sinks_sign(r,x,k)) for (unsigned i = 0; i < 2; ++i) {
                 Term *q = in[i].of;
-                if (q->kind != TERM_MUL || q->secondary || is_shared(m->in[i]) || in[i].absolute) continue;
+                int whole = m->in[i]->op != TERM_JOIN; /* the parts of a vector may have other readers, and constants beside them take no sign */
+                for (unsigned l = 0; l < x->width; ++l) whole = whole && in[i].lane[l] <= LANE_W;
+                if (q->kind != TERM_MUL || q->secondary || !whole || is_shared(m->in[i]) || in[i].absolute) continue;
                 in[!first].negative = 0;
                 q->in[0].negative ^= 1;
                 break;
@@ -2447,9 +2492,11 @@ static void find_dot(Fusion *f, Term *m, int top) {
 
 /* Single lanes ------------------------------------------------------------- */
 
-static unsigned height(const Term *t) {
+static unsigned height(Term *t, uint32_t walk) {
     unsigned most = 0;
-    for (unsigned k = 0; k < t->count; ++k) { unsigned n = height(t->in[k].of)+1; if (n > most) most = n; }
+    if (!t->visit.of && t->visit.walk == walk) return t->visit.depth;
+    for (unsigned k = 0; k < t->count; ++k) { unsigned n = height(t->in[k].of,walk)+1; if (n > most) most = n; }
+    t->visit = (Visit){NULL,NULL,walk,most};
     return most;
 }
 static int can_pair_lanes(const Term *t) { return !term_is_uniform(t) && (term_is_pair(t) || t->kind == TERM_MAD || t->kind == TERM_FRACTION); }
@@ -2473,11 +2520,21 @@ static PairKind pair_kind(const Use *a, const Use *b) {
     if (term_is_leaf(x) || term_is_leaf(y) || x->kind == TERM_SAMPLE || y->kind == TERM_SAMPLE) return PAIR_NONE;
     return x->width == 1 && y->width == 1 && x->users.count == 1 && y->users.count == 1 ? PAIR_COMPUTED : PAIR_NONE;
 }
+static int is_clamp(const Term *t) { return (t->kind == TERM_MIN || t->kind == TERM_MAX || t->kind == TERM_MUL) && t->base == BASE_FLOAT; }
+/* A varying beside a computed number: it is copied when both are clamped. */
+static int joins_input(const Use *a, const Use *b) {
+    const Term *y = b->of;
+    if (a->of->kind != TERM_INPUT || a->of->base != BASE_FLOAT || a->negative || a->absolute || b->negative || b->absolute) return 0;
+    return !term_is_leaf(y) && y->kind != TERM_SAMPLE && !term_is_uniform(y) && y->base == BASE_FLOAT && y->width == 1 && y->users.count == 1;
+}
 /* The number of equal operands and one more when two operations are the same one on other lanes. With `turned`, the first two operands of the second one are exchanged. */
 static unsigned match_lanes(const Term *a, const Term *b, unsigned turned) {
     unsigned count[PAIR_EQUAL+1] = {0}, texels = 0, words = 0, literals = 0;
     if (a->kind != b->kind || a->base != b->base || a->count != b->count || (turned && a->count < 2)) return 0;
-    for (unsigned k = 0; k < a->count; ++k) ++count[pair_kind(a->in+k,b->in+(k < 2 ? k^turned : k))];
+    for (unsigned k = 0; k < a->count; ++k) {
+        const Use *x = a->in+k, *y = b->in+(k < 2 ? k^turned : k);
+        ++count[is_clamp(a) && (joins_input(x,y) || joins_input(y,x)) ? PAIR_COMPUTED : pair_kind(x,y)];
+    }
     for (unsigned k = 0; k < a->count; ++k) {
         const Use *x = a->in+k, *y = b->in+(k < 2 ? k^turned : k);
         PairKind kind = pair_kind(x,y);
@@ -2550,25 +2607,79 @@ static void note_vector(const Fusion *f, Term *t) {
         y->in[1] = x;
     }
 }
+static int is_listed(const Fusion *f, const Term *t) { return t->station < f->order.count && f->order.items[t->station] == t; }
+/* Whether t needs what is marked in the list behind the place first. Terms that a pair has brought are not listed. */
+static int needs_marked(const Fusion *f, const Term *t, uint32_t first) {
+    if (term_is_leaf(t)) return 0;
+    if (is_listed(f,t)) return t->station >= first && t->bound_up;
+    for (unsigned k = 0; k < t->count; ++k) if (needs_marked(f,t->in[k].of,first)) return 1;
+    return 0;
+}
+/* Whether the operation at i needs the one at first, behind which all others are marked already. */
+static void note_bound(Fusion *f, uint32_t i, uint32_t first) {
+    Term *z = f->order.items[i];
+    int bound = 0;
+    z->bound_up = 0;
+    for (unsigned k = 0; k < z->count && !bound; ++k) bound = needs_marked(f,z->in[k].of,first);
+    z->bound_up = (uint8_t)bound;
+}
+/* Two clamped numbers are computed together when at most four operations stand between them and at most three others need the first one there. */
+static int are_near(Fusion *f, const Term *x, const Term *y) {
+    unsigned loose = 0, bound = 0;
+    if (!is_listed(f,x) || !is_listed(f,y)) return 0;
+    uint32_t first = x->station < y->station ? x->station : y->station, last = x->station < y->station ? y->station : x->station;
+    f->order.items[first]->bound_up = 1;
+    for (uint32_t i = first+1; i <= last; ++i) {
+        const Term *z = f->order.items[i];
+        note_bound(f,i,first);
+        if (i == last) return !z->bound_up;
+        if (term_is_uniform(z) || z->kind == TERM_JOIN) continue;
+        if (z->bound_up ? ++bound > 3 : ++loose > 4) return 0;
+    }
+    return 0;
+}
+/* The pair t of a and b stands where the second one did, and what needs the first one follows it. */
+static void list_pair(Fusion *f, Term *t, const Term *a, const Term *b) {
+    if (!is_listed(f,a) || !is_listed(f,b)) return;
+    uint32_t first = a->station < b->station ? a->station : b->station, last = a->station < b->station ? b->station : a->station, n = first;
+    Term **moved = cg_alloc(f->cg,(last-first+1)*sizeof *moved);
+    uint32_t count = 0;
+    f->order.items[first]->bound_up = 1;
+    for (uint32_t i = first+1; i < last; ++i) note_bound(f,i,first);
+    for (uint32_t i = first+1; i < last; ++i) {
+        Term *z = f->order.items[i];
+        if (z->bound_up) moved[count++] = z;
+        else f->order.items[n++] = z;
+    }
+    f->order.items[n++] = t;
+    for (uint32_t i = 0; i < count; ++i) f->order.items[n++] = moved[i];
+    for (; n+1 < f->order.count; ++n) f->order.items[n] = f->order.items[n+1];
+    --f->order.count;
+    for (uint32_t i = first; i < f->order.count; ++i) f->order.items[i]->station = i;
+}
 /* Two equal operations on single lanes are one operation on two lanes, the innermost ones first. */
 static void pair_lanes(Fusion *f) {
+    for (uint32_t i = 0; i < f->order.count; ++i) f->order.items[i]->station = i;
     for (unsigned level = 1, more = 1; more; ++level) {
         more = 0;
         for (;;) {
             Term *a = NULL, *b = NULL; /* in the order of evaluation */
             unsigned best = 0, turned = 0;
-            uint32_t first = 0;
+            uint32_t first = 0, walk = ++f->p->walks;
             for (uint32_t i = 0; i < f->all.count; ++i) {
                 Term *x = f->all.items[i];
-                unsigned n = height(x), way = 0;
+                unsigned n = height(x,walk), way = 0;
                 more |= n > level;
-                if (n != level || !is_single_lane(f,x)) continue;
+                if ((is_clamp(x) ? n > level : n != level) || !is_single_lane(f,x)) continue;
+                unsigned own = n;
                 unsigned most = 0;
                 Term *with = NULL;
                 if (a && x->place >= first) continue;
                 for (uint32_t k = 0; k < f->all.count; ++k) {
                     Term *y = f->all.items[k];
-                    if (y == x || y->place < x->place || (y->place == x->place && k < i) || height(y) != level || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
+                    if (y == x || y->place < x->place || (y->place == x->place && k < i) || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
+                    n = height(y,walk);
+                    if (is_clamp(x) ? y->kind != x->kind || (own > n ? own : n) != level || !are_near(f,x,y) : n != level) continue;
                     for (unsigned w = 0; w < 2; ++w) {
                         n = match_lanes(x,y,w);
                         if (n > most || (n && n == most && y->place < with->place)) { most = n; with = y; way = w; }
@@ -2582,6 +2693,7 @@ static void pair_lanes(Fusion *f) {
                 turned = way;
             }
             if (!best) break;
+            for (unsigned k = 0; k < 2 && is_clamp(a); ++k) if (joins_input(b->in+(k^turned),a->in+k)) { Term *x = a; a = b; b = x; break; } /* the varying takes the first lane */
             Term *t = NEW(f->cg,Term);
             *t = *a;
             t->width = 2;
@@ -2605,6 +2717,7 @@ static void pair_lanes(Fusion *f) {
                 t->in[1] = x;
             }
             *PUSH(f->cg,f->p->terms) = t;
+            list_pair(f,t,a,b);
             for (uint32_t i = 0; i < f->all.count; ++i) for (unsigned k = 0; k < f->all.items[i]->count; ++k) {
                 Use *u = f->all.items[i]->in+k;
                 if (u->of != a && u->of != b) continue;
@@ -2684,13 +2797,12 @@ static void find_texels(Rewrite *r, Item *x, Items *list, Items *samples, unsign
         list->items[k] = x;
         return;
     }
-    if (x->numbered) return;
-    x->numbered = 1;
+    if (x->numbered || x->bases>>base & 1) return;
+    x->bases |= 1u<<base;
     if (x->op == TERM_SAMPLE && base == BASE_HALF && x->base == BASE_HALF && r->cg->fragment) add_item(r,samples,x);
     if (x->op == TERM_SAMPLE) base = BASE_SAMPLER2D;
     else if (x->op < TERM_KINDS && base != BASE_SAMPLER2D) base = x->op == TERM_JOIN ? BASE_HALF : x->base;
     for (unsigned k = 0; k < x->count; ++k) find_texels(r,x->in[k],list,samples,base);
-    x->numbered = 0;
 }
 
 void cg_rewrite(Program *p) {

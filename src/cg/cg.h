@@ -168,6 +168,15 @@ typedef struct {
     uint32_t apart;         /* pairs of lanes that are copied into registers of their own, by their number */
     uint32_t behind;        /* tests that come behind the value which their statement replaces, by their number */
     uint8_t unguarded;      /* two conditions would need the same predicate */
+    uint8_t outside;        /* vectors that lie in unified registers, because the internal ones are not enough */
+    uint32_t outs[8];
+    uint8_t turned;         /* lookups that are evaluated before the one that they follow in the order of the texels */
+    struct { uint16_t first, second; } turns[8];
+    uint8_t floated;        /* operations on halves that are computed as floats, because they are issued together with another one then */
+    uint8_t refused;        /* those that were not, by their bit */
+    uint8_t sure;           /* those that need no other one */
+    uint32_t floats[8];
+    uint8_t plain;          /* halves stay halves, because the internal registers were not enough for floats */
     uint8_t hosted;  /* the color is put together in the internal copy of a varying, 2 if there is no room for that */
 } Hints;
 

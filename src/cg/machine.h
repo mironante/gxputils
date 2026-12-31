@@ -32,7 +32,8 @@ typedef enum {
     MOP_AND, MOP_OR, MOP_XOR, MOP_SHL, MOP_ROL, MOP_SHR, MOP_ASR,
     MOP_SAMPLE,     /* coordinate, sampler words, level or gradients */
     MOP_LOAD, MOP_STORE,
-    MOP_LABEL       /* where a branch goes to, no instruction */
+    MOP_LABEL,      /* where a branch goes to, no instruction */
+    MOP_EITHER      /* an OR of two registers. MOP_OR is a copy until it is formed */
 } MachineOp;
 
 typedef enum { TEST_COMPARE, TEST_ADD, TEST_MUL, TEST_AND, TEST_MIN, TEST_MAX } TestKind;
@@ -64,6 +65,7 @@ typedef struct {
     uint8_t scaled;     /* PACK maps integers to 0..1 */
     uint8_t matrix;     /* DOT with a row of a uniform or attribute matrix */
     uint8_t edge;       /* plain copy of an input or uniform to an output */
+    uint8_t sync;       /* pixels of a quad meet here: of a branch, or of a derivative behind one, where the word before it says so */
     uint8_t row;        /* place in the vector */
     uint16_t vector;    /* not zero for parts of a vector, which keep their order */
     uint8_t dimension;  /* of a SAMPLE: 0 for 1D, 1 for 2D, 2 for cubes */

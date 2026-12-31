@@ -191,6 +191,8 @@ static Value texture(const Site *s, const Expr *call, Value *a, unsigned count, 
     if (packed && given < need+1) cg_fail(l->cg,s->at,"the coordinate has too few components");
     if (given < need) cg_fail(l->cg,s->at,"the coordinate has too few components");
     const Node *n = cg_node(l->graph,a[0].lanes[0]);
+    for (uint32_t i = 0; i < l->graph->blocks.count && n->op == OP_PHI && n->count; ++i) n = cg_node(l->graph,n->in[0].lane[0]); /* nothing changes a sampler */
+    if (n->op != OP_UNIFORM) cg_fail(l->cg,s->at,"the sampler is not a parameter");
     const Type *t = call->type ? call->type : cg_type(l->cg,base,0,4);
     Request r = {OP_TEXTURE,(Base)t->base,t->lanes,1,(uint8_t)lookup,n->value,0,{{{{0,0,0,0,0,0}}}},s->at};
     Value uv = lower_convert(l,a[1],cg_type(l->cg,BASE_FLOAT,0,given),s->at);

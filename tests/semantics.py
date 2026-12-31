@@ -29,7 +29,8 @@ cli = shutil.which(sys.argv[1]) or Path(sys.argv[1]).resolve()
 count = int(sys.argv[2]) if len(sys.argv) > 2 else 320
 WORKERS = min(8, os.cpu_count() or 1)  # PROCESSORS in CMakeLists.txt
 # Sources that --sdk-header does not support. All others must compile in both modes.
-UNSUPPORTED = {"header": set(), "default": set()}
+# The condition has to survive a block that changes the variable it reads.
+UNSUPPORTED = {mode: {"changed_condition_shared"} for mode in ("header", "default")}
 
 
 def color_sum(pick):
@@ -412,6 +413,180 @@ def sources():
             "void main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXCOORD0, float x : TEXCOORD1, float2 uv : TEXCOORD2, "
             "uniform float4 u, uniform float4 v, uniform float s, uniform float r, uniform sampler2D T, "
             f"out float4 o : COLOR) {{ {text} }}")
+    # Statements that change one value one after the other, and lookups that only one side of a condition makes.
+    for name, text in (
+        ("block_result", "float4 g=c; if (s>0) g*=tex2D(T,uv); if (x>r) g*=d; o=g;"),
+        ("block_twice", "float4 g=c; if (s>0) g*=tex2D(T,uv); if (r>0) g+=tex2D(T,a.xy); o=g;"),
+        ("block_replaced", "float4 g=c; if (s>0) g=tex2D(T,uv); if (r>0) g=d; o=g;"),
+        ("block_narrow", "float4 g=c*u; if (s>0) g.xyz=tex2D(T,uv).xyz; if (r>0) g*=d; "
+                         "if (c.w>0.5) g=float4(g.xyz*x,g.w); o=float4(g.xyz,1);"),
+        ("base_kept", "float4 g=tex2D(T,uv*2); if (s>0) g=g*c+d; o=g;"),
+        ("condition_again", "float4 g=c; if (s>0) g*=d; if (x>s) g*=d; if (x>s && s>0) g+=d; o=g;"),
+        ("condition_any_all", "float4 g=c; if (x>s || s>0) g*=d; if (x>s && s>0) g+=d; o=g;"),
+        ("condition_first", "float4 g=c; if (s>0.5) g=lerp(g,d,x); if (g.w>s) g*=d; if (d.x>s || s>0.5) g*=d; o=g;"),
+        ("condition_changed", "float4 g=c; if (s>0) g.xyz*=tex2D(T,uv).w; if (r>0) g*=d; if (c.w>0.5) g+=d; o=g;"),
+        ("condition_shared", "float4 g=c; if (c.w>0.5) g=lerp(g,d,x); if (c.w>0.5) g=1; o=g;"),
+        ("lane_copied", "float4 g=c; if (s>0) g.xy=d.xy; if (g.x<0) g*=d; if (s>0) g.xy=d.xy; else g.xy=d.xy; o=float4(g.xyz,1);"),
+        ("condition_behind", "float4 g=tex2D(T,uv*2); if (s>0) g=tex2D(T,uv); if (c.w>0.5) g=1; o=float4(g.xyz,1);"),
+        ("order", "float4 g=tex2D(T,uv*2); if (x>s) g=lerp(g,d,x); if (s>0) g.xy=d.xy; else g=tex2D(T,a.xy); o=g;"),
+        ("repeats_behind", "float4 g=u; if (s<0.25) g.xyz+=s; if (uv.x>s) g=lerp(g,d,x); else g+=tex2D(T,a.xy); o=g*tex2D(T,uv);"),
+        ("vector_blocks", "float4 g=float4(tex2D(T,uv).xyz,c.w); if (s>0) g=lerp(g,d,x); if (r>0) g*=d; o=g;"),
+        ("any_behind", "float4 g=c; if (x>s) g*=tex2D(T,uv); if (d.x>s || s>0.5) g.w=x; else g=d*u; o=g;"),
+        ("both_then_more", "float4 g=float4(tex2D(T,uv).xyz,c.w); if (s>0.5) g.xyz=tex2D(T,a.xy).xyz; if (c.w>0.5) g=d*u; o=g;"),
+        ("around_block", "float4 g=c; if (s>0) g*=d; if (x>s) g=lerp(g,d,x); if (r>0) g*=d; o=g;"),
+        ("blocks", "float4 g=c; if (s>0) g=lerp(g,d,x); if (x>s) g*=tex2D(T,uv); o=g*c;"),
+        ("single_lane", "float4 g=c; if (s>0) g.w*=x; if (x>s) g*=d; o=g;"),
+        ("selected_base", "float4 g=x>s?c:d; if (r>0) g*=tex2D(T,uv); o=g;"),
+        ("negated_base", "float4 g=-c.wzyx; if (r>0) g*=tex2D(T,uv); o=g;"),
+        ("constructed_base", "float4 g=float4(c.xyz,x*s); if (r>0) g*=tex2D(T,uv); o=g;"),
+        ("turned_tests", "float4 g=c; if (s>0) g*=d; if (x>s) g*=u; if (s>0.5) g+=d; o=g;"),
+        ("lit", "o=float4(u.xyz*saturate(dot(normalize(c.xyz),a.xyz))+d.xyz*r,u.w);"),
+        ("lit_uniform", "o=float4(u.xyz*x+s,u.w);"),
+        ("one_side", "float4 g=c; if (x>s) g=lerp(g,tex2D(T,uv),d.w); o=g;"),
+        ("both_sides", "if (x>s) o=tex2D(T,uv*2)*c; else o=tex2D(T,a.xy)*d;"),
+        ("uniform_sides", "if (s>0) o=tex2D(T,uv*2)*c; else o=tex2D(T,uv*2+u.xy);"),
+        ("either_value", "o=x>s?tex2D(T,uv+u.xy)*c:d;"),
+    ):
+        yield f"changed_{name}", "fragment", (
+            "void main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXCOORD0, float x : TEXCOORD1, float2 uv : TEXCOORD2, "
+            "uniform float4 u, uniform float s, uniform float r, uniform sampler2D T, "
+            f"out float4 o : COLOR) {{ {text} }}")
+    # Vertex programs select in an internal register, or change an attribute in its registers.
+    # Conditions on uniforms that are no real numbers, and statements that move lanes or change some of them.
+    for name, text in (
+        ("flag", "if (on && x>s) g*=d;"), ("flag_or", "if (x>s || on) g*=d;"), ("flag_first", "if (!on && x>s) g*=d;"),
+        ("flag_parts", "if (on && d.x>0 && x<s) g*=d;"), ("flag_group", "if (on && (d.x>0 || s>0)) g*=d;"),
+        ("flag_mixed", "if (d.x>0 && c.w>0.5 || x<s) g*=d;"), ("flag_groups", "if ((d.x>0 || c.w>0.5) && (x<s || d.y>0)) g*=d;"),
+        ("flag_negated", "if (!(x>s && s>0)) g*=d;"), ("flag_scaled", "if (!(x*s>r || s>0.5)) g=d*x+c;"),
+        ("flag_block", "if (on || x>s) g=g*d+u*x;"), ("flag_texel", "if (on && x>s) g=tex2D(T,uv);"),
+        ("flag_twice", "if (on && x>s) g*=d; if (on || r>0) g+=u;"), ("number", "if (mode==1 && x>s) g*=d;"),
+        ("number_range", "if (mode>1 && mode<4) g*=d;"), ("moved", "if (x>s) g.xyz=d.xyz;"), ("moved_pair", "if (x>s) g.xy=d.xy;"),
+        ("moved_first", "if (x>s) g.x=d.x;"), ("moved_last", "if (x>s) g.zw=d.xy;"), ("moved_any", "if (x>s || s>0) g.xyz=d.xyz;"),
+        ("moved_uniform", "if (x<0.5) g.xyz=l;"), ("moved_flag", "if (on) g.xyz=l;"), ("moved_zero", "if (x>0) g.xyz=u.xyz;"),
+        ("moved_value", "g=c*u; if (x>s) g.xyz=d.xyz;"), ("moved_texel", "g=tex2D(T,uv); if (g.w<s) g.xyz=l;"),
+        ("moved_built", "g.xyz*=x; if (x>s) g.xyz=u.xyz;"), ("moved_twice", "if (x>s) g.xyz=u.xyz; if (r>0) g.xyz=d.xyz;"),
+        ("moved_read", "if (x>s) g.xyz=d.xyz; g*=d;"), ("moved_constant", "if (on) g.w=1;"), ("moved_constants", "g=c*u; if (on) g.xyz=0;"),
+        ("moved_spread", "if (x>s) g.xyz=s;"), ("moved_spread_input", "if (on) g.xyz=x;"), ("moved_swapped", "if (x>s) g=g.zyxw;"),
+        ("altered_alpha", "if (x>s) g=u; g.w*=s;"), ("altered_rgb", "if (x>s) g=u; g.xyz+=l;"), ("altered_flag", "if (on) g*=u; g.xy*=x;"),
+        ("altered_block", "if (x>s) g=tex2D(T,uv); g.w*=s;"), ("altered_moved", "if (x>s) g.xyz=l; g.w*=x;"),
+        # Statements inside of others.
+        ("nested", "if (x>s) { if (r>0) g*=d; }"), ("nested_first", "if (x>s) { g*=u; if (r>0) g*=d; }"),
+        ("nested_last", "if (x>s) { if (r>0) g*=d; g*=u; }"), ("nested_two", "if (x>s) { if (r>0) g*=d; if (s>0) g*=u; }"),
+        ("nested_other", "if (x>s) { g=d; if (r>0) g*=u; }"), ("nested_read", "if (x>s) { g=c*d; if (r>0) g+=c; }"),
+        ("nested_both", "if (x>s) { if (r>0) g*=d; else g*=u; }"), ("nested_row", "if (x>s) { if (r>0) g+=d; else g=u; }"),
+        ("nested_block", "if (x>s) { if (r>0) g=g*d+u*x; }"), ("nested_texel", "if (s>0) { if (r>0) g*=tex2D(T,uv); }"),
+        ("nested_selection", "if (x>r) { if (x<s) g=d; }"), ("nested_behind", "if (x>r) { if (on) g=d; } if (r>0) g*=d;"),
+        ("nested_value", "g=c*d; if (x>s) { if (d.x>s) g=g*d+u*x; else g=g*u+d; }"),
+        ("nested_changed", "g=c*d; if (x>s) { g=g*u+d; if (mode==1) g=g*d+u*x; }"),
+        ("nested_lane", "g=c*d; if (x>s) { g.w*=s; if (d.x>s) g=g*d+u*x; }"),
+        ("ladder", "if (x>s) g*=d; else if (r>0) g*=u;"), ("ladder_other", "if (x>s) g*=d; else if (r>0) g*=u; else g+=d;"),
+        ("ladder_long", "if (mode==1) g*=d; else if (mode==2) g*=u; else if (mode==3) g+=u;"),
+        ("ladder_block", "if (x>s) g=g*d+u*x; else if (r>0) g*=u;"), ("ladder_texel", "if (c.w>0.5) g=tex2D(T,uv); else if (x>0) { g.w*=s; g+=u; }"),
+        ("ladder_rows", "g=c*d; if (r>0) { if (s>r) { g=u; g.xyz*=x; } } else if (c.w>0.5) g=1;"),
+        ("ladder_nested", "g=tex2D(T,uv)*c; if (g.w<s) { if (r>0) { g+=u; g.w=x; } g.w*=s; } else if (d.x>s) g=d;"),
+        ("ladder_again", "g=c*u; if (x<s) { if (d.x>s) g=d; } else if (r>0) g=g*u+d; if (r>0) g*=d;"),
+        ("nested_twice", "if (s>r) { g.w*=s; if (x>s) g.xyz=d.xyz; } g.w*=s;"),
+        ("numbers", "g=tex2D(T,uv)*tex2D(T,uv+u.xy); if (s>0.5) g=float4(0,0.5,0,0.3);"),
+        ("numbers_last", "g=tex2D(T,uv)*tex2D(T,uv+u.xy); if (x>s) g=float4(0,0,0,1);"),
+        ("ladder_lookup", "if (x<s) { g=tex2D(T,uv); if (s>r) g.w*=s; else g.w=0; } else if (g.w<s) g=1;"),
+        # Rows of uniforms beside blocks, factors in another order of lanes, and lanes that a block replaces before it reads them.
+        ("row_texel", "g=u; if (d.x>s) g.xyz=l; else g=tex2D(T,uv);"), ("row_selected", "g=x>s?float4(u.xyz,s):tex2D(T,uv);"),
+        ("row_uniform", "g=u; if (s>r) g.xyz=l; else g=tex2D(T,uv);"), ("turned_factor", "g=tex2D(T,uv); if (r>0) g*=c.zyxw;"),
+        ("turned_product", "g=c.zyxw; if (c.x>c.y) g*=u*s;"), ("replaced_lane", "g=mode==1?float4(c.xyz+l,d.x):d;"),
+        ("replaced_product", "g=x>s||r>0?float4(u.xyz,c.x*d.x):c;"),
+        ("changed_row", "g=float4(u.xyz,r); if (c.w>0.5) g*=u;"), ("changed_sum", "g=float4(l*s,r); if (mode==1) g+=c*u;"),
+        # Constants for some lanes, whose value is read in an order of its own.
+        ("doubled", "g.xy*=2; g=g.xxxx+c;"), ("doubled_product", "g.xy*=2; g=g.xxxx*d;"), ("doubled_only", "g.xyz*=2; g=max(g.xxxx,u);"),
+        ("ordered", "g=max(g,d.yzwx); if (g.w<d.x) g.x=g.x*0.5+l.x; g=g.xxxx+u;"),
+        ("ordered_sum", "g=u.yzwx*d.xxxx+c.yzwx; g=d*(g.w*g.y+u.x);"),
+        # A dot product of lanes that a statement has changed.
+        ("dot", "if (x>s) g*=d; g.w=dot(g.xyz,l);"), ("dot_square", "g=d; if (on) g=c; g.w=dot(g.xyz,g.xyz);"),
+        ("dot_block", "g=d; if (on) g=c; if (on) g=float4(normalize(g.xyz),r);"),
+        ("coordinate", "if (d.x>s) { g=g*d+u; g=g*g+u; } g=float4(normalize(g.xyz),x); g=tex2D(T,g.xy);"),
+        ("kept_value", "float4 h=d*s; g=h+h; if (on) h=max(d,u); g+=h;"),
+        ("turned_addend", "g=c*d+u; if (mode==1) g=u.wzyx; if (c.w<g.x) g=tex2D(T,uv)*g;"),
+        ("chosen_sum", "g=x>r?c*c+d.wwww:d; if (r>0) g=c; if (c.w<g.x) g=d;"),
+        ("blended", "g=float4(c.xyz*d.xyz,1); g=lerp(g,u,s);"), ("blended_normal", "g=lerp(float4(normalize(c.xyz),0.5),u,2);"),
+        ("power_dot", "g=pow(abs(d),0.5); g=c.xxxx*dot(g.xyz,c.yzw);"), ("own_lane", "g=d; if (r>0) g=c*g.xxxx+g;"),
+        # Vectors whose last lane comes from the others, and vectors with constants or lanes in another order.
+        ("last_lane", "g=c*u; g.w=dot(g.xyz,l);"), ("last_greatest", "g.xyz=c.xyz*u.xyz; g.w=max(g.x,max(g.y,g.z));"),
+        ("normal_map", "float3 n; n.xy=tex2D(T,uv).xy*2-1; n.z=sqrt(saturate(1-dot(n.xy,n.xy))); g=c*dot(n,l);"),
+        ("normal_flat", "float3 n=float3(tex2D(T,uv).xy*2-1,1); g=c*saturate(dot(normalize(n),l));"),
+        ("distance", "float2 k=abs(uv-0.5); g=c*(1-dot(k,k));"), ("constant_factors", "float3 k=float3(c.xy*2-1,1); g=d*dot(k,k);"),
+        ("other_order", "float3 k=c.xyz*2-1; g=float4(k.zxy,x);"), ("picked_lanes", "g=float4(normalize(c.xyw),1);"),
+        ("wave", "g=tex2D(T,uv+float2(sin(s+uv.y*8),0)*r);"), ("offset", "g=tex2D(T,uv+float2(x*s,0));"),
+        ("offset_second", "g=tex2D(T,uv+float2(0,x*s));"), ("offset_product", "g=tex2D(T,uv*2+float2(x*s,0));"),
+        # More values than there are internal registers.
+        ("fog", "g=tex2D(T,uv); g.xyz=lerp(g.xyz,l,saturate(x)); g*=s;"), ("light_map", "g.xyz*=x; g.xyz*=tex2D(T,uv).xyz*2;"),
+        ("fog_light", "g=tex2D(T,uv); g.xyz*=max(0,dot(c.xyz,l))+r; g.xyz=lerp(g.xyz,u.xyz,saturate(x)); g*=s;"),
+        ("material", "float3 h=normalize(l+normalize(d.xyz)); g.xyz+=pow(saturate(dot(c.xyz,h)),16); g.xyz+=u.xyz*pow(1-saturate(dot(c.xyz,normalize(d.wzy))),3);"),
+        ("tone", "g=tex2D(T,uv)*c; g.xyz=lerp(g.xyz,l,saturate(x)); g.xyz=g.xyz/(abs(g.xyz)+1);"),
+        # A lookup that needs a computed coordinate waits for values that others read as well.
+        ("late_lookup", "float3 n=normalize(c.xyz); g=tex2D(T,uv*2); g.xyz=g.xyz*dot(n,l)+dot(n,d.xyz);"),
+        ("late_lookup_number", "float k=dot(c.xyz,l); g=tex2D(T,uv*2); g.xyz=g.xyz*k+k*k;"),
+        ("early_lookup", "float3 k=c.xyz+l; g=tex2D(T,uv*2); g.xyz=g.xyz*dot(k,l)+dot(k,d.xyz);"),
+        ("early_lookup_fog", "g=tex2D(T,uv*2); g.xyz=lerp(g.xyz,u.xyz,x*u.w);"),
+        ("number_over_input", "float k=c.y*s; g=tex2D(T,uv*k)*k;"),
+        # The alpha of a texel that a discard has tested.
+        ("cut", "g=tex2D(T,uv*2); clip(g.w-s*0.1); g.xyz*=x;"), ("cut_lookups", "g=tex2D(T,uv*2); clip(g.w-s*0.1); g.xyz*=tex2D(T,uv).xyz;"),
+        ("cut_copy", "float a=tex2D(T,uv).w; clip(a-s*0.1); g=float4(tex2D(T,uv*3).xyz,a);"),
+        ("cut_normal", "g=tex2D(T,uv*2); clip(g.w-s*0.1); g.xyz*=dot(normalize(c.xyz),l);"),
+        # Two clamped numbers side by side, and one number for three lanes.
+        ("clamped_two", "float k=saturate(dot(d.xyz,l)), m=saturate(dot(c.xyz,l)); g=float4(tex2D(T,uv).xyz*k+m,1);"),
+        ("clamped_lanes", "float k=max(x*s,0); g=float4(k,k,k,d.w)*c;"), ("clamped_lanes_sign", "float k=-max(x*s,0); g=float4(k,k,k,s)*c;"),
+        ("number_lanes", "float k=dot(c.xyz,l)*s+x; g=float4(k,k,k,r);"), ("number_lanes_lerp", "g.xyz=lerp(dot(g.xyz,l),g.xyz,s);"),
+        # Clamped numbers that are computed together although one needs more steps, or is a varying.
+        ("lights", "float3 a=normalize(c.xyz), b=normalize(d.xyz); g=float4(u.xyz*max(dot(a,l),0)+max(dot(b,l),0),1);"),
+        ("light_shine", "g=float4(u.xyz*max(dot(c.xyz,l),0)+pow(saturate(dot(d.xyz,l)),16),1);"),
+        ("light_rim", "float3 a=normalize(c.xyz), b=normalize(d.xyz); g=float4(u.xyz*max(dot(a,l),0)+pow(1-saturate(dot(b,l)),3),1);"),
+        ("light_fog", "g=tex2D(T,uv); g.xyz*=saturate(dot(c.xyz,l)); g.xyz=lerp(g.xyz,u.xyz,saturate(x));"),
+        ("light_fog_sum", "g=float4(d.xyz*max(x,0)+max(dot(c.xyz,l),0),1);"),
+        ("light_nested", "float k=max(dot(c.xyz,l),0); g=float4(d.xyz*k+max(k*x-s,0),1);"),
+        ("light_far", "float k=saturate(dot(c.xyz,l)); g=float4(u.xyz*pow(k,s)*x+saturate(dot(d.xyz,l)),1);"),
+        ("light_half", "float3 n=tex2D(T,uv).xyz*2-1, h=normalize(c.xyz); g=float4(d.xyz*max(dot(n,h),0)+saturate(x),1);"),
+        ("light_half_two", "float3 n=tex2D(T,uv).xyz*2-1, h=normalize(c.xyz); g=float4(d.xyz*max(dot(n,h),0)+saturate(dot(n,l)),1);"),
+        ("light_inverse", "g=float4(u.xyz*(1-saturate(dot(c.xyz,l)))+(1-saturate(dot(d.xyz,l))),1);"),
+        # Normal maps of halves, which lie in internal registers when a load is issued with them.
+        ("normal_color", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=dot(n,l);"),
+        ("normal_clamped", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=saturate(dot(n,l));"),
+        ("normal_whole", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g=u*dot(n,l)+d;"),
+        ("normal_ambient", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz=g.xyz*dot(n,l)+x;"),
+        ("normal_power", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=pow(abs(dot(n,l)),s);"),
+        ("normal_two", "float3 n=normalize(tex2D(T,uv).xyz*2-1), h=normalize(d.xyz); g.xyz*=dot(n,h);"),
+        ("normal_flipped", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz=g.xyz*dot(n,l)+pow(abs(dot(n,d.xyz)),s);"),
+        ("both_normalized", "g=u*dot(normalize(c.xyz),normalize(d.xyz));"),
+        ("power_beside", "g=float4(d.xyz*dot(normalize(c.xyz),l)+pow(abs(x),s),1);"),
+        # Values that are read again and again. A search that follows every way would not come to an end.
+        ("long", "g=g*u+max(g,d); g*=0.5; "*14),
+        ("long_powers", "float4 h=d; " + "if (r>0) h*=g; h=float4(h.xyz*2+l,0.5); g=max(c,g.yzwx); if (r>0) g=pow(abs(h.yzwx),0.5); h=h*g+c.wzyx; "*3 + "g+=h;"),
+        ("long_block", "if (x>s) { " + "g=lerp(g,g*u,x); "*14 + "}"),
+        ("long_nested", "if (x>s) { if (r>0) { " + "g=lerp(g,g*u,x); "*14 + "} }"),
+        ("long_steps", "".join(f"if (x>{i}*s) g.w*=0.75; if (r>{i}) g*=d; " for i in range(12))),
+        ("long_ladder", " else ".join(f"if (x>{i}*s) {{ g*=d; g+=u*{i}.5; }}" for i in range(16))),
+        ("long_pairs", "".join(f"if (x>{i}*s) {{ if (r>{i}) g*=d; }} " for i in range(16))),
+    ):
+        yield f"lanes_{name}", "fragment", (
+            "float4 main(float2 uv : TEXCOORD0, float4 c : COLOR0, float4 d : COLOR1, float x : TEXCOORD1, uniform float4 u, "
+            "uniform float3 l, uniform float s, uniform float r, uniform sampler2D T, uniform bool on, uniform int mode) : COLOR "
+            f"{{ float4 g=c; {text} return g; }}")
+    for name, text in (
+        ("values", "x>0?c:d"), ("uniforms", "x>s?u:v"), ("lane", "p.y>0?u:v"), ("product", "s>0?c*u:c"),
+        ("other", "x>0?c*u:d"), ("less", "x<=s?d+u:d"), ("lanes", "c<d?c:d"), ("constant", "x>0?c:0"),
+        ("scaled", "(x>s?c*u:c)*v"), ("read_again", "(x>s?c*u:c)+c"), ("light", "dot(n,l)>0?u*dot(n,l):v"),
+        ("power", "pow(abs(float4(d.xyz*x+l,0.5)),c.w)"),
+    ):
+        yield f"selected_{name}", "vertex", (
+            "void main(float3 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, float4 d : TEXCOORD0, float x : TEXCOORD1, "
+            "uniform float4x4 m, uniform float4 u, uniform float4 v, uniform float3 l, uniform float s, "
+            f"out float4 o : POSITION, out float4 k : COLOR0) {{ o=mul(m,float4(p,1)); k={text}; }}")
+    for name, text in (
+        ("texel", "if (b.x>0) return tex2D(s,uv)*a; return b;"),
+        ("texels", "if (b.x>0) return tex2D(s,uv*2)*a; return tex2D(s,uv*2)*b;"),
+        ("fallback", "if (uv.x>b.x) return (tex2D(s,uv)+a)*b; return a;"),
+    ):
+        yield f"returned_{name}", "fragment", (
+            "float4 main(float2 uv : TEXCOORD0, float4 a : COLOR0, uniform float4 b, uniform sampler2D s) : COLOR "
+            f"{{ {text} }}")
     # Coordinates that the shader computes before the read.
     for name, text in (
         ("offset", "return tex2D(s,uv*0.5+float2(0.25,-0.01));"),
@@ -422,6 +597,8 @@ def sources():
         ("chained_tint", "float4 c=tex2D(s,uv+a.xy); return tex2D(s,c.yz*0.5)*b;"),
         ("branch", "if (uv.x<a.x) return b; return tex2D(s,uv*2.0);"),
         ("two", "return tex2D(s,uv*2.0)+tex2D(s,uv+a.xy);"),
+        ("slopes", "return float4(ddx(uv),ddy(uv*2.0));"),
+        ("slope_lane", "return b*ddx(uv.x)+tex2D(s,uv);"),
     ):
         yield f"dependent_{name}", "fragment", fragment(text, 2, True)
     for i in range(count):
@@ -438,6 +615,10 @@ def values(program, stage, pick):
     uniforms, inputs = {}, {}
 
     def shaped(kind):
+        if kind == "bool":
+            return pick.random() < 0.5
+        if kind == "int":
+            return pick.randint(0, 4)
         if re.fullmatch(r"float[234]x[234]", kind):
             return [numbers(int(kind[-1])) for _ in range(int(kind[-3]))]
         return numbers(int(kind[-1])) if kind[-1].isdigit() else numbers(1)[0]
@@ -468,7 +649,10 @@ def values(program, stage, pick):
 
 def batch(folder, *args):
     # A missing output marks a rejected source.
-    return subprocess.run([cli, "batch", *args], cwd=folder, capture_output=True, text=True)
+    try:
+        return subprocess.run([cli, "batch", *args], cwd=folder, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"batch {' '.join(args)} does not come to an end") from None
 
 
 def compare(name, stage, program, shown, tolerance, samples, undefined=False):

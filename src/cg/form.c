@@ -144,7 +144,7 @@ static void choose(Step *s) {
             exchange(s);
             s->in[0].negative = s->in[1].negative;
             s->in[1].negative = 0;
-        } else if (s->turned && (!a || n == 4) && (n != 2 || is_second(s,0))) exchange(s);
+        } else if (s->turned && (!a || n == 4) && (n != 2 || is_second(s,0)) && !(n == 4 && s->in[0].web && !cg_swizzle(cg_second_swizzles,lane,4))) exchange(s);
     } else if (s->op == MOP_MAD) {
         int negative = s->in[0].negative ^ s->in[1].negative;
         if (c && (a || b)) {
@@ -306,6 +306,7 @@ Instruction cg_form(const Step *step, int paired) {
     out.relation = s->relation;
     out.detail = s->detail;
     out.when = s->when;
+    out.sync = s->sync;
     out.dual = s->dual;
     out.matrix = s->matrix;
     out.edge = s->term && s->term->edge;
@@ -346,7 +347,7 @@ Instruction cg_form(const Step *step, int paired) {
             /* Registers are named in pairs, scalars of a pair of instructions one by one. */
             int origin = web_origin(s->web,lowest(s->mask));
             unsigned word = (unsigned)(origin+(int)lowest(s->mask)), base = word & ~1u;
-            if ((paired && s->op != MOP_MOVE) || s->op == MOP_OR) base = word;
+            if ((paired && s->op != MOP_MOVE) || s->op == MOP_OR || s->op == MOP_AND || s->op == MOP_EITHER) base = word;
             if (s->base) base = s->base-1u;
             down = (int)base-origin;
             out.dst.index = (uint16_t)base;
@@ -354,6 +355,18 @@ Instruction cg_form(const Step *step, int paired) {
         }
     }
     moves = s->op != MOP_DOT ? down : 0;
+    if (s->op == MOP_AND || s->op == MOP_EITHER) { /* two words that hold conditions */
+        out.op = s->op == MOP_AND ? MOP_AND : MOP_OR;
+        out.to = out.from = FORMAT_U32;
+        for (unsigned k = 0; k < 2; ++k) {
+            const Read *r = s->in+k;
+            out.src[k].bank = (uint8_t)web_bank(r->web,r->lane[0]);
+            out.src[k].index = (uint16_t)(web_origin(r->web,r->lane[0])+r->lane[0]);
+            memset(out.src[k].lane,LANE_NONE,4);
+            out.src[k].lane[0] = LANE_X;
+        }
+        return out;
+    }
     if (s->op == MOP_OR) { /* a copy of one register */
         unsigned l = lowest(s->mask);
         out.to = out.from = FORMAT_U32;
@@ -389,6 +402,7 @@ Instruction cg_form(const Step *step, int paired) {
         }
         if (is_function(s->op) && x->lane[0] == LANE_NONE) for (unsigned l = 1; l < 4; ++l) if (x->lane[l] != LANE_NONE) {
             x->lane[0] = x->lane[l];
+            x->value[0] = x->value[l];
             x->lane[l] = LANE_NONE;
             break;
         }

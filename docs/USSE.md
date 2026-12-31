@@ -255,6 +255,8 @@ The formatter groups compatible components of conversions, adds, multiplies, mul
 
 For secondary setup, the formatter traverses its own CFG and requests values at every reachable exit for the live secondary attribute words and half lanes used at primary entry. It emits their dependencies before the primary body. Predicates, temporaries and internal registers remain local to each stream. The CLI lists the two SSA graphs separately.
 
+SDK files compare `int` uniforms with `ISUB32` (group 1) and `bool` uniforms with `FPSUB8` (group 2). Conditions that two predicates cannot express are words with 1 or 0, written by `OR` under a predicate and joined by `AND` and `OR`. The formatter shows such words as `bool` and compared integers as `int`. A lane of a free register that nothing has written is shown as `0.0` when a predicated copy replaces it wherever it is read. SDK files copy such a lane together with others.
+
 The supported group-zero VTSTMSK form (mask type zero) supplies packed U8 conditions to VMOVCU8. The formatter recovers equality or inequality against zero and shares a boolean for identical live comparisons in the packet. It rejects divergent live comparisons. Mask type 2 writes 1.0 or 0.0 to each lane of an internal register instead. A comparison of halves writes four half lanes, also to attribute registers. See Vita3K’s [mask translator](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/branch_cond.cpp#L449-L501) and [conditional moves](https://github.com/Vita3K/Vita3K/blob/master/vita3k/shader/src/translator/data.cpp#L67-L100). For external F16 VMOV register pairs the encoded x and z word enables cover xy and zw half lanes.
 
 Distinct exits of a top-level natural loop can have separate tails. The formatter follows each tail to the first common post-dominator outside the loop, emits the incoming phi assignments and breaks. Independent terminal tails can return directly. Nested loops with multiple exit destinations and overlapping tails are rejected.
@@ -262,6 +264,14 @@ Distinct exits of a top-level natural loop can have separate tails. The formatte
 Non-dependent texture queries produce one `tex2D` before the primary body. A dependent sample stays in the block where it executes. The supported SMP form uses implicit LOD, DRC0, float2 coordinates, four contiguous reflected sampler words and F16 or F32 output. Each lane reads both coordinate components. The descriptor is resolved from reflection. This path rejects secondary setup on dependent samples, predicated samples, unsupported masks, gather and other dimensions.
 
 SDK 3.5 waits for a dependent read with the word `f920000000000000`. Bit 32 selects the counter, DRC0 or DRC1, of the preceding sample or load. Bit 43 is NoSched. The listing prints `SMP_SPEC` directly after a sample on the same counter in the primary program and `WDF` elsewhere, for example after LDA. The formatter treats a wait after a sample as part of its sequence and rejects branches into the second word.
+
+### Derivatives behind a branch
+
+VDSX and VDSY compare a value with the neighbouring pixels of its quad. The decompiler prints them as `ddx` and `ddy`, or `dFdx` and `dFdy` in GLSL, and a sample with `lod=grad` as `tex2D` with two gradients or `textureGrad`. The gradients lie in four consecutive registers, X first.
+
+SDK 3.5 sets a bit in the word in front of a derivative that depends on a condition: bit 52 of an arithmetic word or a test, bit 55 of a branch or NOP. It does the same in front of a sample with an implicit level when the pixels of a quad may have taken different ways before. A NOP carries the bit when the word in front is the target of a branch. The meaning is inferred from compiled files and has not been tested on hardware.
+
+SMLSI applies to the words behind it in the stream. When a branch leads to a repeated word that needs other steps, it has to lead to the SMLSI in front of it.
 
 This path accepts float and half shaders with resolved inputs, supported arithmetic, conversions and floating-point VTST predicates of a sum, difference, product, minimum or maximum. It rejects unknown live values, unsupported side effects, unbounded regions with no static exit, irreducible cycles and nonlocal transfers. The formatter bounds instruction count, SSA storage and nesting depth. `values` still shows the linear analysis. `pseudocode` displays structured Cg on success and falls back to the partial listing on failure.
 
