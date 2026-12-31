@@ -231,6 +231,11 @@ static int overloads(const Step *a, const Step *b) {
 typedef struct { Step first, second; Web *inside[8]; unsigned count; } Pair;
 
 /* A move beside a function of one lane writes the lanes that the word has no choice about. */
+/* Whether only steps behind this one write a lane of its result, which it can fill until then. */
+static int is_open_lane(const Assign *a, const Step *step, unsigned lane) {
+    for (uint32_t i = 0; i < a->steps->count; ++i) if (a->steps->items+i <= step && a->steps->items[i].web == step->web && a->steps->items[i].mask>>lane & 1) return 0;
+    return 1;
+}
 static void complete_pair(Assign *a, const Step *const *step, Instruction *pair) {
     for (unsigned lanes = 2; lanes <= 4 && !cg_encodes(a->cg,pair,a->secondary); ++lanes) for (unsigned k = 0; k < 2; ++k) {
         Instruction *x = pair+k;
@@ -240,7 +245,7 @@ static void complete_pair(Assign *a, const Step *const *step, Instruction *pair)
             continue;
         }
         unsigned last = lanes-2, from = x->src[0].lane[last];
-        if (x->op != MOP_MOVE || x->dst.bank != BANK_INTERNAL || x->dst.mask != (1u<<(lanes-1))-1 || from > LANE_W || (step[k]->web->lanes & ~(unsigned)step[k]->mask)) continue;
+        if (x->op != MOP_MOVE || x->dst.bank != BANK_INTERNAL || x->dst.mask != (1u<<(lanes-1))-1 || from > LANE_W || (step[k]->web->lanes & ~(unsigned)step[k]->mask && !(a->p->cg->fragment && !a->secondary && lanes < 4 && is_open_lane(a,step[k],lanes-1)))) continue;
         x->src[0].lane[lanes-1] = (uint8_t)(!last || from == x->src[0].lane[last-1] || from == LANE_W ? from : from+1);
         x->dst.mask = (uint8_t)((1u<<lanes)-1);
     }

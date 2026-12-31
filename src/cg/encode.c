@@ -221,6 +221,7 @@ static int encode_vmul(const Encoder *e, const Instruction *i, uint64_t *w) {
     uint8_t lane[4];
     Code c;
     if (when == 255 || b->negative) return 0;
+    if (i->op == MOP_DOT && i->detail == 3 && a->lane[3] != LANE_0 && b->lane[3] != LANE_0) return 0; /* it multiplies four lanes */
     *w = AT(half ? 2 : 1,59) | AT(when,56) | AT(mask,39) | AT(modifiers(a),37) | AT(b->absolute,36) | AT(i->op-MOP_MUL,12);
     if (!destination(e,&i->dst,6,1,22,w)) return 0;
     if (a->bank == BANK_CONSTANT) {
