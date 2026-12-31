@@ -57,8 +57,33 @@ typedef struct {
     uint8_t torn;       /* and that is not the whole value of a variable or an operation, 2 when a constructor has put it together, 3 when it is converted as a whole */
 } Use;
 
+/* How the comparisons of a condition are joined when a predicate alone cannot do it. Each of them gives a flag, a word with 1 or 0.
+ * An operand of a join is the number of a comparison, FLAG_JOIN and that of a join, or FLAG_UNIFORM and that of a uniform. */
+enum { FLAG_PARTS = 8, FLAG_JOIN = 16, FLAG_UNIFORM = 32 };
+typedef struct {
+    uint8_t either;     /* or, else and */
+    uint8_t after;      /* the comparison behind which it is computed */
+    uint8_t in[2];
+    uint32_t age;
+} FlagJoin;
+typedef struct {
+    unsigned parts, count, uniforms;
+    int turned;         /* the condition holds when the result is zero */
+    FlagJoin joins[2*FLAG_PARTS];
+    Use uniform[FLAG_PARTS], ones, zero;
+    uint8_t order[2*FLAG_PARTS]; /* in which the joins are computed */
+    Web *part[FLAG_PARTS], *join[2*FLAG_PARTS];
+} Flags;
+/* What a comparison is in a condition of several ones. */
+typedef struct {
+    uint8_t when;       /* the predicate has to be so in front of it */
+    uint8_t flag;       /* its number in `flags` */
+    Flags *flags;
+} Part;
 struct Term {
     uint8_t kind, base, width, count;
+    uint8_t flag;       /* see Part */
+    Flags *flags;
     uint8_t lanes;      /* multiplied by a dot product, or of the coordinate of a texel */
     uint8_t falling;   /* 1 for lanes that are written beside those of a texel, 2 if the last ones come first */
     uint32_t part;     /* of a lookup in a value of a selection or behind a branch: where it stands, 0 for others */
@@ -73,6 +98,8 @@ struct Term {
     uint8_t both;       /* the statement has an else */
     uint8_t returned;   /* the statement returns the values as colors */
     uint8_t owned;      /* of a guarded value: nothing else reads the varying that it replaces */
+    uint8_t carries;    /* of a guard: it copies lanes of a computed value over a variable */
+    struct Term *fills; /* of a selection: the guard that puts one of its values together for it, see swap_lanes */
     struct Term *guard; /* of a mask: the test that does the same comparison */
     struct Term *repeated; /* the copy of a mask in all lanes, which selections share */
     uint8_t bytes;      /* a mask of one byte that a selection of one lane reads */
@@ -263,6 +290,7 @@ typedef struct {
 
 /* A virtual register: a leaf, the value of a term or a copy of a leaf. */
 struct Web {
+    uint8_t flag;       /* the word of a condition, in any register */
     uint8_t bank;           /* BANK_INTERNAL, BANK_NONE for unified registers that are not placed yet, BANK_ANY, or a fixed bank */
     uint8_t words;
     uint8_t coordinate;     /* of a texel */
@@ -430,7 +458,7 @@ static inline int term_is_scalar(const Term *t) { return t->kind >= TERM_SQRT &&
 static inline int term_is_choice(const Term *t) { return t->kind >= TERM_IF_EQ && t->kind <= TERM_IF_LE; }
 static inline int term_is_mask(const Term *t) { return t->kind >= TERM_MASK_EQ && t->kind <= TERM_MASK_GE; }
 /* Whether a comparison or test is the last one of several that decide together. */
-static inline int term_is_chain(const Term *t) { return (term_is_mask(t) || t->kind == TERM_TEST) && t->count == 3; }
+static inline int term_is_chain(const Term *t) { return (term_is_mask(t) || t->kind == TERM_TEST) && (t->count == 3 || t->flags); }
 static inline uint32_t term_key(const Term *t) { return t->place<<6 | t->kind; }
 static inline int term_is_pair(const Term *t) { return t->kind >= TERM_MUL && t->kind <= TERM_MAX; }
 /* The lanes operand k has. */
@@ -457,8 +485,9 @@ static inline int term_is_block(const Program *p, uint32_t place) { return place
 /* Whether the computation of a lane reads the value x, or a lane behind it when `below` is set. */
 int term_knows(const Term *t, unsigned lane, const Ref *x, int below);
 Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place);
-/* The same for a comparison that depends on the one in front of it as `when` says. */
-Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place, unsigned when);
+/* The same for a comparison that is a part of a condition. */
+Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place, Part part);
+static inline Part term_part(const Term *t) { return (Part){t->when,t->flag,t->flags}; }
 /* A row of ones in which the lanes of the mask are minus one. */
 Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place);
 Ref term_literal(Program *p, unsigned base, uint32_t bits);

@@ -38,7 +38,8 @@ struct Item {
     uint8_t flips;          /* as in Term */
     uint8_t twin;           /* one of the two products that a distributed factor gave */
     uint8_t alike;          /* one lane of an operation of vectors whose lanes are equal */
-    uint8_t both, returned, difference, when; /* as in Term */
+    uint8_t both, returned, difference; /* as in Term */
+    Part part;
     uint8_t kept;           /* lanes that are not merged */
     uint8_t taken;          /* as in Term */
     uint8_t alone;          /* a sum of two rows that does not join the products in them */
@@ -148,7 +149,7 @@ static Item *part(Rewrite *r, unsigned op, Item *a, Item *b, const Item *place) 
 
 static uint32_t mix(uint32_t h, uintptr_t v) { return (h^(uint32_t)(v ^ v>>7))*16777619u; }
 static int same_node(const Item *a, const Item *b, int exact) {
-    if (a->op != b->op || a->width != b->width || a->count != b->count || a->leaf != b->leaf || a->base != b->base || a->body != b->body || a->difference != b->difference || a->when != b->when) return 0;
+    if (a->op != b->op || a->width != b->width || a->count != b->count || a->leaf != b->leaf || a->base != b->base || a->body != b->body || a->difference != b->difference || a->part.when != b->part.when || a->part.flags != b->part.flags || a->part.flag != b->part.flag) return 0;
     if (a->op == ITEM_NUMBER) return !memcmp(a->bits,b->bits,a->width*sizeof *a->bits);
     if (a->flips != b->flips) return 0;
     if (a->op == ITEM_SWIZZLE && (memcmp(a->lane,b->lane,a->width) || a->torn != b->torn)) return 0;
@@ -419,7 +420,7 @@ static Item *load_term(Rewrite *r, Term *t) {
         x->body = t->body;
         x->both = t->both;
         x->returned = t->returned;
-        x->when = t->when;
+        x->part = term_part(t);
         x->difference = t->difference;
         r->late = 0;
     }
@@ -1854,7 +1855,7 @@ static Use operand(Rewrite *r, Item *x, unsigned width) {
     return u;
 }
 static Use made(Rewrite *r, const Item *x, TermKind kind, const Use *in, unsigned count) {
-    Term *t = term_test(r->p,kind,x->base,kind == TERM_DOT ? x->in[0]->width : x->width,in,count,x->place,x->when);
+    Term *t = term_test(r->p,kind,x->base,kind == TERM_DOT ? x->in[0]->width : x->width,in,count,x->place,x->part);
     t->wide = x->wide;
     t->taken = x->taken;
     if (x->merged || x->alone) t->unfused = 1;

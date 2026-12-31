@@ -995,7 +995,7 @@ static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
     int loose = count == 1 && a->p->cg->fragment && !w->half && !w->even && !w->parted; /* results of the scalar unit lie in any word */
     for (uint32_t i = 0; i < a->steps->count && loose; ++i) {
         const Step *x = a->steps->items+i;
-        if (x->web == w) loose = is_function(x->op) || ((x->dual || (i && x[-1].dual)) && (x->op == MOP_MUL || x->op == MOP_ADD || x->op == MOP_MAD));
+        if (x->web == w) loose = w->flag || is_function(x->op) || ((x->dual || (i && x[-1].dual)) && (x->op == MOP_MUL || x->op == MOP_ADD || x->op == MOP_MAD));
     }
     if (there >= 0) {
         for (unsigned k = 0; k < count; ++k) for (unsigned c = 0; c < 2; ++c) if (s.born[first+k] != NEVER) occupy_half(r->file[0]+there+k,c,s.born[first+k],NEVER);

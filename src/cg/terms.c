@@ -40,7 +40,7 @@ int term_is_cut(const Program *p, uint32_t a, uint32_t b) {
     for (uint32_t i = 0; i < p->cuts.count; ++i) if (a < p->cuts.items[i].place && p->cuts.items[i].place < b) return 1;
     return 0;
 }
-Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place, unsigned when) {
+Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place, Part part) {
     Term model = {0};
     model.kind = (uint8_t)kind;
     model.width = (uint8_t)width;
@@ -49,7 +49,7 @@ Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const 
     if (kind == TERM_DOT) width = 1;
     for (uint32_t i = p->terms.count; i-- > 0;) {
         Term *t = p->terms.items[i];
-        if (t->kind != kind || t->base != base || t->width != width || t->count != count || t->lanes != model.lanes || t->when != when) continue;
+        if (t->kind != kind || t->base != base || t->width != width || t->count != count || t->lanes != model.lanes || t->when != part.when || t->flags != part.flags || t->flag != part.flag) continue;
         unsigned k = 0;
         while (k < count && same_use(t->in+k,in+k,lanes)) ++k;
         if (k == count) return t;
@@ -58,11 +58,13 @@ Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const 
     t->count = (uint8_t)count;
     t->lanes = model.lanes;
     t->place = place;
-    t->when = (uint8_t)when;
+    t->when = part.when;
+    t->flag = part.flag;
+    t->flags = part.flags;
     memcpy(t->in,in,count*sizeof *in);
     return t;
 }
-Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place) { return term_test(p,kind,base,width,in,count,place,WHEN_ALWAYS); }
+Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place) { return term_test(p,kind,base,width,in,count,place,(Part){WHEN_ALWAYS,0,NULL}); }
 
 Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place) {
     for (uint32_t i = p->terms.count; i-- > 0;) {
@@ -527,15 +529,145 @@ static int is_switch(Program *p, Lane l, unsigned *base, unsigned *relation, Ref
     *relation = whole ? REL_NE : n->detail;
     return 1;
 }
+/* A part of a condition whose comparisons give flags. */
+typedef struct {
+    uint8_t name, depth, uniform, last; /* an operand of a FlagJoin, and the last comparison in it */
+    uint32_t age;
+} FlagPart;
+static const Node *joins_flags(const Program *p, Lane l) {
+    const Node *n = cg_node(p->graph,l);
+    return n->op == OP_AND || n->op == OP_OR ? n : NULL;
+}
+static int is_plain_switch(Program *p, Lane l) {
+    unsigned base, relation;
+    Ref side[2];
+    return cg_node(p->graph,l)->op == OP_UNIFORM && is_switch(p,l,&base,&relation,side) && base == BASE_BOOL && relation == REL_NE;
+}
+/* Whether predicates cannot join the parts: both operators occur, or a uniform is a part of its own. */
+static int needs_flags(Program *p, Lane l, unsigned op) {
+    const Node *n = joins_flags(p,l);
+    if (!n) return is_plain_switch(p,l);
+    if (n->op != op) return 1;
+    return needs_flags(p,n->in[0].lane[l.lane],op) || needs_flags(p,n->in[1].lane[l.lane],op);
+}
+static Term *compared_part(Program *p, Lane l, uint32_t index, Term *before, Part part);
+static unsigned list_parts(const Program *p, Lane l, unsigned op, Lane *out, unsigned n) {
+    const Node *x = cg_node(p->graph,l);
+    if (x->op == op) return list_parts(p,x->in[1].lane[l.lane],op,out,list_parts(p,x->in[0].lane[l.lane],op,out,n));
+    if (n == FLAG_PARTS) cg_fail(p->cg,x->at,"this condition is not supported");
+    out[n] = l;
+    return n+1;
+}
+static unsigned flag_class(const FlagPart *x) { return x->name < FLAG_JOIN ? 0 : x->name >= FLAG_UNIFORM ? 1 : 2; }
+static FlagPart join_parts(Program *p, Flags *f, const Node *n, FlagPart a, FlagPart b, uint32_t age, unsigned after) {
+    unsigned x = flag_class(&a), y = flag_class(&b);
+    int turn = x != y ? y < x : x == 2 ? b.age > a.age : b.name < a.name; /* the newer one of two joins comes first */
+    if (f->count == COUNT(f->joins)) cg_fail(p->cg,n->at,"this condition is not supported");
+    if (age < a.age) age = a.age;
+    if (age < b.age) age = b.age;
+    f->joins[f->count] = (FlagJoin){n->op == OP_OR,(uint8_t)after,{turn ? b.name : a.name,turn ? a.name : b.name},age};
+    return (FlagPart){(uint8_t)(FLAG_JOIN+f->count++),(uint8_t)((a.depth > b.depth ? a.depth : b.depth)+1),a.uniform && b.uniform,(uint8_t)after,age};
+}
+/* Whether the parts from first on are the first ones of the source, which have been joined there. */
+static uint32_t age_of(const FlagPart *x, unsigned count, const FlagPart *source, const uint32_t *ages, uint32_t *next) {
+    for (unsigned i = 0; i < count; ++i) {
+        int found = 0;
+        for (unsigned k = 0; k < count; ++k) found = found || x[i].name == source[k].name;
+        if (!found) return ++*next+1000u;
+    }
+    return ages[count-1];
+}
+static FlagPart plan_flags(Program *p, Flags *f, Lane l, uint32_t index, Term **last, uint32_t *next) {
+    const Node *n = joins_flags(p,l);
+    if (!n) {
+        FlagPart x = {(uint8_t)f->parts,0,0,(uint8_t)f->parts,++*next};
+        if (is_plain_switch(p,l)) {
+            unsigned base, relation;
+            Ref side[2];
+            is_switch(p,l,&base,&relation,side);
+            if (f->uniforms == FLAG_PARTS) cg_fail(p->cg,cg_node(p->graph,l)->at,"this condition is not supported");
+            x.name = (uint8_t)(FLAG_UNIFORM+f->uniforms);
+            x.uniform = 1;
+            x.last = 0xff;
+            f->uniform[f->uniforms++] = term_use(p,side,1);
+            return x;
+        }
+        if (f->parts == FLAG_PARTS) cg_fail(p->cg,cg_node(p->graph,l)->at,"this condition is not supported");
+        Term *t = compared_part(p,l,index,*last,(Part){WHEN_ALWAYS,(uint8_t)f->parts++,f});
+        x.uniform = (uint8_t)(term_is_uniform(t->in[0].of) && term_is_uniform(t->in[1].of));
+        *last = t;
+        return x;
+    }
+    Lane lanes[FLAG_PARTS];
+    FlagPart source[FLAG_PARTS], x[FLAG_PARTS];
+    uint32_t ages[FLAG_PARTS];
+    unsigned count = list_parts(p,l,n->op,lanes,0), after = 0xff, i, k;
+    for (i = 0; i < count; ++i) {
+        source[i] = plan_flags(p,f,lanes[i],index,last,next);
+        ages[i] = i ? ++*next : source[i].age;
+        if (source[i].last != 0xff) after = source[i].last;
+    }
+    if (after == 0xff) cg_fail(p->cg,n->at,"this condition is not supported");
+    for (i = 0; i < count; ++i) { /* the deeper ones last */
+        for (k = i; k > 0 && x[k-1].depth > source[i].depth; --k) x[k] = x[k-1];
+        x[k] = source[i];
+    }
+    if (x[0].name >= FLAG_UNIFORM) { FlagPart y = x[0]; x[0] = x[1]; x[1] = y; }
+    int mixed = 0;
+    for (i = 1; i < count; ++i) mixed = mixed || (x[i-1].uniform && !x[i].uniform);
+    if (!mixed) {
+        FlagPart y = x[0];
+        for (i = 1; i < count; ++i) y = join_parts(p,f,n,y,x[i],age_of(x,i+1,source,ages,next),after);
+        return y;
+    }
+    for (i = 1; i < count; ++i) { /* those of varyings, comparisons of uniforms, uniforms */
+        FlagPart y = x[i];
+        #define FLAG_RANK(v) ((v).name >= FLAG_UNIFORM ? 2 : (v).uniform ? 1 : 0)
+        for (k = i; k > 0 && FLAG_RANK(x[k-1]) > FLAG_RANK(y); --k) x[k] = x[k-1];
+        #undef FLAG_RANK
+        x[k] = y;
+    }
+    FlagPart y = x[count-1];
+    for (i = count-1; i-- > 0;) y = join_parts(p,f,n,x[i],y,age_of(x+i,count-i,source,ages,next),after);
+    return y;
+}
+/* The masks of a condition that needs flags, or NULL. */
+static Term *flags_of(Program *p, Lane l, uint32_t index) {
+    int turned = 0;
+    Lane top = l;
+    for (const Node *n; n = cg_node(p->graph,top), n->op == OP_XOR && n->base == BASE_BOOL && cg_node(p->graph,n->in[1].lane[top.lane])->op == OP_CONSTANT;) {
+        turned ^= cg_node(p->graph,n->in[1].lane[top.lane])->value != 0;
+        top = n->in[0].lane[top.lane];
+    }
+    const Node *n = joins_flags(p,top);
+    if (!n || (!turned && !needs_flags(p,top,n->op))) return NULL;
+    Flags *f = NEW(p->cg,Flags);
+    Term *last = NULL;
+    uint32_t next = 0;
+    Ref ones = term_literal(p,BASE_BOOL,1), zero = term_literal(p,BASE_BOOL,0);
+    f->turned = turned;
+    f->ones = term_use(p,&ones,1);
+    f->zero = term_use(p,&zero,1);
+    plan_flags(p,f,top,index,&last,&next);
+    for (unsigned i = 0, k; i < f->count; ++i) { /* the older ones first */
+        for (k = i; k > 0 && f->joins[f->order[k-1]].age > f->joins[i].age; --k) f->order[k] = f->order[k-1];
+        f->order[k] = (uint8_t)i;
+    }
+    return last;
+}
 /* The masks of a condition whose parts are joined by one kind of operator. The last part is compared first. */
 static Term *chain_of(Program *p, Lane l, unsigned op, uint32_t index, Term *before) {
-    static const uint8_t kinds[] = {[REL_EQ] = TERM_MASK_EQ, [REL_NE] = TERM_MASK_NE, [REL_LT] = TERM_MASK_LT, [REL_LE] = TERM_MASK_LE, [REL_GT] = TERM_MASK_GT, [REL_GE] = TERM_MASK_GE};
     const Node *n = cg_node(p->graph,l);
     if (n->op == op) return chain_of(p,n->in[0].lane[l.lane],op,index,chain_of(p,n->in[1].lane[l.lane],op,index,before));
+    return compared_part(p,l,index,before,(Part){!before ? WHEN_ALWAYS : op == OP_AND ? WHEN_P0 : WHEN_NOT_P0,0,NULL});
+}
+/* One comparison of a condition. */
+static Term *compared_part(Program *p, Lane l, uint32_t index, Term *before, Part part) {
+    static const uint8_t kinds[] = {[REL_EQ] = TERM_MASK_EQ, [REL_NE] = TERM_MASK_NE, [REL_LT] = TERM_MASK_LT, [REL_LE] = TERM_MASK_LE, [REL_GT] = TERM_MASK_GT, [REL_GE] = TERM_MASK_GE};
+    const Node *n = cg_node(p->graph,l);
     Ref side[2];
     unsigned base, relation;
     if (is_switch(p,l,&base,&relation,side)) { /* booleans differ from zero */
-        if (op != OP_NONE && base == BASE_BOOL) cg_fail(p->cg,n->at,"this condition is not supported");
     } else {
         if (n->op != OP_COMPARE) cg_fail(p->cg,n->at,"this condition is not supported");
         base = cg_node(p->graph,n->in[0].lane[l.lane])->base;
@@ -552,7 +684,7 @@ static Term *chain_of(Program *p, Lane l, unsigned op, uint32_t index, Term *bef
         Ref x = {before,0,0,0,0,0};
         of[2] = term_use(p,&x,1);
     }
-    return term_test(p,(TermKind)kinds[relation],base,1,of,before ? 3 : 2,index,!before ? WHEN_ALWAYS : op == OP_AND ? WHEN_P0 : WHEN_NOT_P0);
+    return term_test(p,(TermKind)kinds[relation],base,1,of,before ? 3 : 2,index,part);
 }
 /* Whether t is computed from a lookup in a value of a selection. */
 static int holds_lookup(const Term *t, unsigned depth) {
@@ -561,6 +693,7 @@ static int holds_lookup(const Term *t, unsigned depth) {
     for (unsigned k = 0; k < t->count; ++k) if (holds_lookup(t->in[k].of,depth-1)) return 1;
     return 0;
 }
+static int is_moved(const Ref *r) { return (r->of->kind == TERM_INPUT || r->of->kind == TERM_UNIFORM) && r->of->base == BASE_FLOAT && !r->lane && !r->negative && !r->absolute; }
 static void choice(Program *p, const Node *n, uint32_t index, const Operand *when, const Ref *yes, const Ref *no, Ref *out) {
     static const uint8_t turned[] = {[REL_EQ] = REL_EQ, [REL_NE] = REL_NE, [REL_LT] = REL_GT, [REL_LE] = REL_GE, [REL_GT] = REL_LT, [REL_GE] = REL_LE};
     const Graph *g = p->graph;
@@ -574,8 +707,10 @@ static void choice(Program *p, const Node *n, uint32_t index, const Operand *whe
         memcpy(out,no,n->width*sizeof *out);
         return;
     }
+    const Node *joined = first;
+    for (Lane at = when->lane[0]; joined->op == OP_XOR && joined->base == BASE_BOOL;) { at = joined->in[0].lane[at.lane]; joined = cg_node(g,at); }
     int switches = p->cg->fragment && (n->base == BASE_FLOAT || n->base == BASE_HALF) && is_switch(p,when->lane[0],&kind_of,&relation_of,side[0]);
-    if (switches || (p->cg->fragment && (first->op == OP_AND || first->op == OP_OR) && n->base == BASE_FLOAT)) { /* several comparisons decide for all lanes, or a uniform that is no real number */
+    if (switches || (p->cg->fragment && (joined->op == OP_AND || joined->op == OP_OR) && n->base == BASE_FLOAT)) { /* several comparisons decide for all lanes, or a uniform that is no real number */
         int same = n->width > 1;
         for (unsigned i = 1; i < n->width; ++i) spread = spread && cg_same(when->lane[i],when->lane[0]);
         for (unsigned i = 1; i < n->width; ++i) same = same && (switches || yes[i].of->kind != TERM_LITERAL) && is_same(yes,yes+i) && is_same(no,no+i);
@@ -588,7 +723,8 @@ static void choice(Program *p, const Node *n, uint32_t index, const Operand *whe
         }
         int fixed = (yes->of->kind == TERM_LITERAL || yes->of->kind == TERM_UNIFORM) && (no->of->kind == TERM_LITERAL || no->of->kind == TERM_UNIFORM); /* the SDK joins masks for these */
         if (!spread || (same && !switches) || (n->width < 2 && !switches && fixed)) cg_fail(p->cg,n->at,"this condition is not supported");
-        Ref mask = {chain_of(p,when->lane[0],switches ? OP_NONE : first->op,index,NULL),0,0,0,0,0}, lanes[4] = {mask,mask,mask,mask};
+        Term *flags = switches ? NULL : flags_of(p,when->lane[0],index);
+        Ref mask = {flags ? flags : chain_of(p,when->lane[0],switches ? OP_NONE : first->op,index,NULL),0,0,0,0,0}, lanes[4] = {mask,mask,mask,mask};
         Use uses[3] = {term_use(p,lanes,n->width),term_use(p,yes,n->width),term_use(p,no,n->width)};
         *PUSH(p->cg,p->cuts) = (Cut){index,when->lane[0].node,n->width > 1};
         term_lanes(term_make(p,TERM_IF_NE,n->base,n->width,uses,3,index),out);
@@ -633,6 +769,13 @@ static void choice(Program *p, const Node *n, uint32_t index, const Operand *whe
     if (p->cg->fragment && n->op == OP_SELECT && spread && !constants && !uniform && (n->width > 1 || !known[0] || !known[1])) *PUSH(p->cg,p->cuts) = (Cut){index,when->lane[0].node,n->width > 1};
     int computed = p->cg->fragment && base == BASE_FLOAT && spread && (is_computed(yes) || is_computed(no)), looks = 0;
     for (unsigned i = 0; i < n->width && spread && p->cg->fragment; ++i) looks = looks || holds_lookup(yes[i].of,8) || holds_lookup(no[i].of,8);
+    if (n->op == OP_PHI && n->width == 4 && is_moved(yes)) { /* a statement that moves the first lanes from a variable */
+        unsigned kept = 1;
+        while (kept < 4 && yes[kept].of == yes->of && !is_same(yes+kept,no+kept)) ++kept;
+        unsigned rest = kept;
+        while (rest < 4 && is_same(yes+rest,no+rest)) ++rest;
+        if (kept < 4 && rest == 4) computed = 0;
+    }
     computed = computed || looks;
     if (p->cg->fragment && n->base == BASE_HALF && base == BASE_FLOAT && spread) /* a value that is converted counts as well */
         computed = computed || (yes->of->base == BASE_FLOAT && yes->of->kind != TERM_LITERAL) || (no->of->base == BASE_FLOAT && no->of->kind != TERM_LITERAL);
@@ -1130,7 +1273,7 @@ void cg_trim(Program *p) {
             for (unsigned l = 0; l < count; ++l) kept[l] = needed>>(low+l) & 1 ? (uint8_t)(low+l) : x->same[low+l];
             for (unsigned l = 0; l < 4; ++l) x->lane[l] = (uint8_t)(l >= low ? l-low : 0);
             for (unsigned k = 0; k < t->count; ++k) in[k] = moved(s,t->in+k,kept,count);
-            x->trimmed = term_test(p,(TermKind)t->kind,t->base,count,in,t->count,t->place,t->when);
+            x->trimmed = term_test(p,(TermKind)t->kind,t->base,count,in,t->count,t->place,term_part(t));
             x->trimmed->live = (uint8_t)(needed>>low);
             x->trimmed->body = t->body;
             x->trimmed->both = t->both;
@@ -1150,7 +1293,7 @@ void cg_trim(Program *p) {
                 } else x->trimmed = term_make(p,TERM_JOIN,t->base,count,in,count,t->place);
                 continue;
             }
-            x->trimmed = t->kind == TERM_SAMPLE ? term_sample(p,t,in,t->count) : term_test(p,(TermKind)t->kind,t->base,t->kind == TERM_DOT ? t->lanes : t->width,in,t->count,t->place,t->when);
+            x->trimmed = t->kind == TERM_SAMPLE ? term_sample(p,t,in,t->count) : term_test(p,(TermKind)t->kind,t->base,t->kind == TERM_DOT ? t->lanes : t->width,in,t->count,t->place,term_part(t));
         }
     }
     for (uint32_t i = 0; i < p->results.count; ++i) for (unsigned k = 0; k < p->results.items[i].width; ++k) {
