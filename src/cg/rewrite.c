@@ -526,7 +526,9 @@ static Item *select_before(Rewrite *r, Item *x) {
         }
     }
     if (v) {
-        in[k] = is_number(of->in[k]) ? number(r,of->in[k]->base,of->in[k]->bits,x->width) : one_value(r,of->in[k],x->width);
+        uint32_t bits[4]; /* all lanes of the number are the same, but it may have less than the result */
+        for (unsigned l = 0; l < 4; ++l) bits[l] = of->in[k]->bits[0];
+        in[k] = is_number(of->in[k]) ? number(r,of->in[k]->base,bits,x->width) : one_value(r,of->in[k],x->width);
         in[1-k] = new_item(r,ITEM_SWIZZLE,x->width,v->op == ITEM_SWIZZLE ? v->in : &v,1);
         for (unsigned l = 0; l < x->width; ++l) in[1-k]->lane[l] = v->op == ITEM_SWIZZLE ? v->lane[x->lane[l]] : x->lane[l];
         for (unsigned i = 0; i < 2; ++i) in[i] = select_before(r,shared(r,in[i],0));
@@ -2025,7 +2027,9 @@ static Use build_value(Rewrite *r, Item *x) {
             in[first].negative = 0;
             if (sign && !after[k] && sinks_sign(r,x,k)) for (unsigned i = 0; i < 2; ++i) {
                 Term *q = in[i].of;
-                if (q->kind != TERM_MUL || q->secondary || is_shared(m->in[i]) || in[i].absolute) continue;
+                int whole = m->in[i]->op != TERM_JOIN; /* the parts of a vector may have other readers, and constants beside them take no sign */
+                for (unsigned l = 0; l < x->width; ++l) whole = whole && in[i].lane[l] <= LANE_W;
+                if (q->kind != TERM_MUL || q->secondary || !whole || is_shared(m->in[i]) || in[i].absolute) continue;
                 in[!first].negative = 0;
                 q->in[0].negative ^= 1;
                 break;

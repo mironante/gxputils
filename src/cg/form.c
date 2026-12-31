@@ -402,6 +402,7 @@ Instruction cg_form(const Step *step, int paired) {
         }
         if (is_function(s->op) && x->lane[0] == LANE_NONE) for (unsigned l = 1; l < 4; ++l) if (x->lane[l] != LANE_NONE) {
             x->lane[0] = x->lane[l];
+            x->value[0] = x->value[l];
             x->lane[l] = LANE_NONE;
             break;
         }

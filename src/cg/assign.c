@@ -1487,6 +1487,9 @@ static void write_stream(Assign *a, Instructions *out) {
         if (a->steps->items[i].op == MOP_OR && a->steps->items[i].in[0].web && is_inside(a->steps->items[i].in[0].web)) a->steps->items[i].op = MOP_MOVE; /* it cannot select a lane */
         if (a->steps->items[i].op == MOP_OR && !a->steps->items[i].in[0].web && !a->steps->items[i].in[0].immediate) cg_fail(a->cg,NULL,"a copy of a constant is not supported here");
         const Step *move = a->steps->items+i;
+        if (!a->secondary && move->op != MOP_LABEL && move->op != MOP_BRANCH && move->web && move->web->bank == BANK_SA) cg_fail(a->cg,NULL,"internal error: a uniform is written");
+        if (move->op == MOP_DOT && move->detail == 3 && a->p->cg->fragment && !a->secondary && !(move->in[0].web && is_inside(move->in[0].web)) && !(move->in[1].web && is_inside(move->in[1].web))) cg_fail(a->cg,NULL,"internal error: a dot product takes too many lanes");
+        if (a->secondary && (move->op == MOP_DDX || move->op == MOP_DDY)) cg_fail(a->cg,NULL,"derivatives of uniforms are not supported here");
         if (move->op == MOP_LABEL) {
             for (uint32_t k = 0; k < jumps.count; ++k) if (jumps.items[k].to == move->term) out->items[jumps.items[k].from].target = out->count;
             continue;

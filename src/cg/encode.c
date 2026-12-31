@@ -1703,7 +1703,8 @@ static void add_syncs(Encoder *e) {
             unsigned op = word_op(e,w+1);
             sync |= ((op == MOP_DDX || op == MOP_DDY) && e->in[w[1].first].sync) || is_implicit_sample(e->in+w[1].first);
         }
-        if (sync) w->bits |= BIT(w->layout == WORD_OTHER ? 55 : 52);
+        if (sync && (w->layout == WORD_MAD || w->layout == WORD_DOT || w->layout == WORD_DUAL)) insert_word(e,ws,i+1,NOP | BIT(55)); /* the bit selects their lanes, so another word has it */
+        else if (sync) w->bits |= BIT(w->layout == WORD_OTHER ? 55 : 52);
     }
 }
 
