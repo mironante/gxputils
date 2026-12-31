@@ -254,11 +254,15 @@ A lookup that the source makes only for one value stays behind the branch:
 
 When several statements change one value, a later one works in the registers of the earlier block. It works on a copy when something behind it still reads the variable that was there, or when an operation loads the result.
 
+Statements without a branch work in the registers of the variable when that takes no more instructions than a copy in an internal register: a statement on one lane counts one and on a vector two, a copy counts one and then one for every statement. In front of a block they always work in the registers that the block changes. A selection that a block changes is computed in an internal register and moved out.
+
+`a > b` is also `-b + a > 0`. The SDK uses this form when it leaves an operand in the place that it had in the test before, unless there is a branch between them.
+
 ### Recorded expressions
 
-The `expressions` test compiles 10,634 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 11,152 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 10. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 15. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 

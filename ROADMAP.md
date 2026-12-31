@@ -35,7 +35,9 @@ The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` fo
 - [x] Colors behind a discard: texels that a test has read, the order of texture queries, and `min` or `max` against zero.
 - [ ] Colors behind a discard that read a computed value of the test again, and lanes that a constructor puts in another order, such as `float4((c*d).zyx, 1)`.
 - [ ] Loops on uniforms, which are listed with the Vita integration items below.
-- [ ] Selections, branches and trigonometric functions in vertex programs. They have not been compared systematically.
+- [x] Vertex programs that select between two values, or do one operation on an attribute under a condition.
+- [ ] Other selections in vertex programs: of uniforms, with computed conditions or beside other outputs. About 15 of 100 random ones are identical.
+- [ ] Branches and trigonometric functions in vertex programs. They have not been compared systematically.
 - [x] Decompile derivatives and lookups with gradients.
 - [ ] Decompile tests of `bool` and `int` uniforms, cube lookups, 1D lookups and the remaining dual-issue forms of SDK files.
 
@@ -166,7 +168,7 @@ Look for new gaps with random expressions, check their meaning first and compare
 - [x] Match 77 [standalone SDK binaries](docs/COMPILER.md#standalone-sdk-comparisons) for RGBA arithmetic, early returns, matrix chains, direct texture queries and weighted sums with up to 14 inputs.
 - [x] Match 2,193 of 2,253 [generated cases](docs/COMPILER.md#generated-schedule-cases) for operand order, swizzles, constructors, constants, attribute and varying layouts, texture arithmetic, comparisons, nested branches and loops.
 - [x] Check the meaning of compiled and decompiled shaders with an [interpreter](tests/semantics.py), including one texture call per sampled coordinate in Cg and GLSL.
-- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 10,634 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
+- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 11,152 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
 - [x] Reconstruct dependent texture reads and selections of half values from SDK files in Cg and GLSL.
 - [ ] Match the remaining [generated cases](docs/COMPILER.md#generated-schedule-cases): vertex programs that pack several attributes, half selections in branches and nested conditions.
 - [ ] Extend the general compiler to conditions inside `if` bodies, loops on uniforms, projected lookups, depth outputs, uniform structs and computed indices.
