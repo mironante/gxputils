@@ -98,6 +98,8 @@ struct Term {
     uint8_t both;       /* the statement has an else */
     uint8_t returned;   /* the statement returns the values as colors */
     uint8_t owned;      /* of a guarded value: nothing else reads the varying that it replaces */
+    struct Term *nest;  /* of a statement inside of a block: the statement around it */
+    uint8_t arranged;   /* the statements in its blocks have their registers */
     uint8_t carries;    /* of a guard: it copies lanes of a computed value over a variable */
     struct Term *fills; /* of a selection: the guard that puts one of its values together for it, see swap_lanes */
     struct Term *guard; /* of a mask: the test that does the same comparison */

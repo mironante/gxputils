@@ -1460,6 +1460,17 @@ static int merge_lanes(Instruction *x, const Instruction *y, int aligned) {
     return 1;
 }
 struct Leap { uint32_t from; const Term *to; }; /* a branch and its label */
+/* A branch to another one that is always taken goes where that one leads. */
+static void follow_branches(Instructions *out) {
+    for (uint32_t i = 0; i < out->count; ++i) {
+        Instruction *x = out->items+i;
+        for (uint32_t steps = 0; x->op == MOP_BRANCH && steps < out->count; ++steps) {
+            const Instruction *to = x->target < out->count ? out->items+x->target : NULL;
+            if (!to || to->op != MOP_BRANCH || to->when || to->sync || x->sync || to->target == x->target) break;
+            x->target = to->target;
+        }
+    }
+}
 static void write_stream(Assign *a, Instructions *out) {
     LIST(struct Leap) jumps = {0};
     for (uint32_t i = 0; i < a->steps->count; ++i) {
@@ -1489,6 +1500,7 @@ static void write_stream(Assign *a, Instructions *out) {
         *PUSH(a->cg,*out) = form;
         if (i && a->steps->items[i-1].dual) complete_pair(a,(const Step *const[]){a->steps->items+i-1,a->steps->items+i},out->items+out->count-2);
     }
+    follow_branches(out);
 }
 
 /* Whether a step reads or writes a register of the inputs. */

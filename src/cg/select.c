@@ -3344,6 +3344,10 @@ static void move_swizzle(Select *s, Term *t) {
     if (is_leaf(s,t) || !term_is_pair(t) || t->rooted || t->width == 3 || t->width == 1 || t->in[0].negative || t->in[1].negative || t->in[0].absolute || t->in[1].absolute) return;
     unsigned k = is_permutation(t->in+1,t->width) ? 1 : t->width == 2 && is_permutation(t->in,2) ? 0 : 2;
     if (k == 2 || !is_leaf(s,t->in[0].of) || !is_leaf(s,t->in[1].of)) return;
+    if (is_guarded(t)) { /* what it writes over takes no other order of lanes */
+        if (k == 1 && !fits(cg_second_swizzles,t->in+1,(1u<<t->width)-1)) { Use x = t->in[0]; t->in[0] = t->in[1]; t->in[1] = x; }
+        return;
+    }
     if (k == 1 && t->width > 2 && s->p->cg->fragment && t->in[0].of->kind != TERM_LITERAL && is_even(t->in,t->width)) { /* one value can be the second operand */
         Use x = t->in[0];
         t->in[0] = t->in[1];
@@ -5456,11 +5460,56 @@ static void find_beside(Select *s, const Term *t) {
     else s->beside = x;
 }
 /* What the blocks of a selection read and other operations as well. */
+/* The outermost statement in whose block another one computes the value t. */
+static Term *statement_around(Term *t, unsigned depth) {
+    Term *around = NULL;
+    int selects = 0;
+    for (Term *x = t; x && depth; --depth) {
+        selects |= x->kind == TERM_GUARD || (term_is_choice(x) && x->body);
+        if (is_guarded(x)) {
+            if (selects && x->target->jump && !is_ground(x)) around = x->target;
+            x = x->target;
+        } else if (x->target) x = x->target;
+        else {
+            Term *user = NULL;
+            for (uint32_t i = 0; i < x->users.count; ++i) {
+                if (user && x->users.items[i] != user) { /* several operations of one block may read it */
+                    user = (Term *)block_of(x,16);
+                    break;
+                }
+                user = x->users.items[i];
+            }
+            x = user;
+        }
+    }
+    return around;
+}
+/* Whether t is a part of the statement or only computed for its parts. */
+static int is_within(const Term *t, const Term *statement, unsigned depth) {
+    for (const Term *x = t; x; x = x->target) if (x == statement) return 1;
+    if (statement->in[0].of == t) return 1;
+    for (const Term *y = statement; y->kind == TERM_GUARD; y = y->in[1].of) if (y->in[0].of == t) return 1;
+    if (!t->users.count || !depth) return 0;
+    for (uint32_t i = 0; i < t->users.count; ++i) if (!is_within(t->users.items[i],statement,depth-1)) return 0;
+    return 1;
+}
+static void issue_outside(Select *s, Term *t, const Term *statement) {
+    if (is_register(s,t) || t->issued) return;
+    if (!is_within(t,statement,32)) { issue_tree(s,t); return; }
+    for (unsigned k = 0; k < t->count; ++k) issue_outside(s,t->in[k].of,statement);
+}
 static void issue_before(Select *s, Term *t, const Term *to) {
+    if (t->viewed && t->viewed->kind == TERM_SAMPLE && t->viewed->part && !t->viewed->issued) t = t->viewed; /* one lane of a lookup */
     const Term *block = block_of(t,32);
     int stands = (is_block_result(t) && t->body) || (t->kind == TERM_SAMPLE && !t->part); /* blocks and lookups in front of the statement */
+    if (t->stored && !t->target && !is_register(s,t) && term_is_pair(t) && !t->issued) stands = 1; /* the operation of the other side */
+    if (t->kind == TERM_SAMPLE && t->part && !t->target && !block) stands = 1; /* both sides of a statement in a block read it */
     if ((is_leaf(s,t) && !(stands && !is_register(s,t))) || t->issued) return;
     while (block && block != to) block = block_of(block->target,32); /* a block in this one */
+    if (t->kind == TERM_GUARD && t->nest) { /* a statement in the block, whose operands may stand in front of it */
+        for (unsigned k = 0; k < t->count; ++k) issue_outside(s,t->in[k].of,t);
+        return;
+    }
     if (!block) { issue_tree(s,t); return; }
     for (unsigned k = 0; k < t->count; ++k) issue_before(s,t->in[k].of,to);
 }
@@ -5537,11 +5586,12 @@ static int holds_block(const Term *t, unsigned depth) {
 }
 /* The blocks below t of the statements in front of the condition x. */
 static void issue_tree(Select *s, Term *t);
+static Term *statement_around(Term *t, unsigned depth);
 static void issue_earlier(Select *s, Term *t, const Term *x, unsigned depth) {
     if (!depth || t->issued || term_is_leaf(t)) return;
     for (unsigned k = 0; k < t->count; ++k) issue_earlier(s,t->in[k].of,x,depth-1);
     const Term *of = !t->web ? NULL : t->web->over ? t->web->over->term : t->web->term; /* unless the block changes what the condition reads */
-    if (is_block_result(t) && t->body && t->body < x->place && !t->issued && !reaches(t,x) && !(of && reaches(x,of))) issue_tree(s,t);
+    if (is_block_result(t) && t->body && t->body < x->place && !t->issued && !reaches(t,x) && !(of && reaches(x,of)) && !statement_around(t,32)) issue_tree(s,t);
 }
 /* The comparison that puts a value together stands behind the one that selects it, but in front of an old value that is computed. */
 static int has_guard(const Term *t);
@@ -5568,7 +5618,8 @@ static void issue_tree(Select *s, Term *t) {
     if (t->kind == TERM_GUARD) { /* a test that reads the first value comes behind it, and so does one that needs its predicate */
         Term *first = t->in[1].of;
         if (t->jump && t->base == BASE_HALF && first->kind == TERM_COPY && depends_on(t->in[2].of,first) && !first->issued) issue_tree(s,first); /* the block reads the converted value */
-        if (first->kind == TERM_GUARD ? first->in[0].of != t->in[0].of : first->kind != TERM_COPY && t->body && !t->both && (depends_on(t->in[2].of,first) || t->in[2].of->width < t->width || depends_on(t->in[0].of,first) || (t->in[2].of->kind != TERM_SAMPLE && keeps_operand(s,t->in[0].of,t->in[0].of)))) if (!first->issued) issue_tree(s,first);
+        if (t->leave && first->nest) ; /* it lies in a block */
+        else if (first->kind == TERM_GUARD ? first->in[0].of != t->in[0].of : first->kind != TERM_COPY && t->body && !t->both && (depends_on(t->in[2].of,first) || t->in[2].of->width < t->width || depends_on(t->in[0].of,first) || (t->in[2].of->kind != TERM_SAMPLE && keeps_operand(s,t->in[0].of,t->in[0].of)))) if (!first->issued) issue_tree(s,first);
         Term *base = t->in[1].of;
         if (s->cg->hints.behind && !t->jump && !t->in[0].of->issued && !base->issued) {
             unsigned n = tests_before(s,s->order.count);
@@ -6013,6 +6064,18 @@ static void issue_blocks(Select *s, Term *t) {
     }
 }
 /* Nothing behind a selection that works in the registers of a variable may read the lanes that it has changed there. */
+/* Nothing is read in front of the place where it is computed. */
+static void check_sequence(Select *s) {
+    for (uint32_t i = 0; i < s->order.count; ++i) {
+        const Term *t = s->order.items[i];
+        for (unsigned k = 0; k < t->count; ++k) {
+            const Term *x = t->in[k].of;
+            x = x->viewed ? x->viewed : x->texel ? x->texel : x;
+            if (is_register(s,x) || x == t || x->at <= t->at || x->at >= s->order.count || s->order.items[x->at] != x) continue;
+            cg_fail(s->cg,NULL,"internal error: a value is read before it is computed");
+        }
+    }
+}
 static void check_changed(const Select *s) {
     for (uint32_t i = 0; i < s->order.count && s->jumps && !s->early; ++i) {
         const Term *t = s->order.items[i], *of;
@@ -6066,11 +6129,19 @@ static void sequence(Select *s) {
             if (!best || comes_before(s,t,best)) best = t;
         }
         while (next < s->apart.count && s->apart.items[next]->issued) ++next;
-        if (next < s->apart.count && (!best || best->turn-1u >= s->apart.items[next]->turn)) { issue_singles(s,s->apart.items[next]); issue_tree(s,s->apart.items[next]); continue; }
+        if (next < s->apart.count && (!best || best->turn-1u >= s->apart.items[next]->turn)) {
+            Term *x = s->apart.items[next], *around = statement_around(x,32);
+            if (around && !around->issued) { issue_tree(s,around); continue; }
+            issue_singles(s,x);
+            issue_tree(s,x);
+            continue;
+        }
         if (!best) {
             for (uint32_t i = 0; i < s->trees.count; ++i) if (!s->trees.items[i]->issued && !copy_place(s,s->trees.items[i])) cg_fail(s->cg,NULL,"internal error: a value is never computed");
             break;
         }
+        Term *around = statement_around(best,32); /* which has this value in a block of its own */
+        if (around && !around->issued) { issue_tree(s,around); continue; }
         if (s->p->cg->fragment && !s->early) issue_blocks(s,best);
         for (Term *g = best->target; g && g->kind == TERM_GUARD && g->users.count == 1 && !best->issued; g = NULL) if (g->users.items[0]->fills == g) issue_filled(s,g->users.items[0]);
         if (is_guarded(best) && best->target->in[1].of == best && best->kind == TERM_COPY) { /* the condition stands before the copy of a variable that it does not read */
@@ -6083,6 +6154,7 @@ static void sequence(Select *s) {
     }
     copies_at(s,1);
     check_changed(s);
+    check_sequence(s);
     align_operands(s);
 }
 
@@ -7960,7 +8032,9 @@ static void load_copies(Select *s, Term *t) {
             y->in[0].used = 1;
             y->in[0].web = loads_twice(t,k) && t->in[0].copy ? t->in[0].copy : leaf_web(s,x);
             if (t->masked && x->kind == TERM_LITERAL) {
-                y->in[0].immediate = !x->bits[0];
+                unsigned lanes = 0;
+                for (unsigned l = 0; l < x->width; ++l) lanes |= x->bits[l] != 0;
+                y->in[0].immediate = !lanes;
                 if (y->in[0].immediate) { y->in[0].web = NULL; memset(y->in[0].value,0,sizeof y->in[0].value); }
                 else y->in[0].web->even = 1;
             }
@@ -9211,10 +9285,77 @@ static void store_values(Select *s) {
     }
 }
 /* Every operation follows the test that it depends on, since all of these set the same predicate. */
+/* Whether the predicate has another value behind a label on the way that leads around the block. */
+static int loses_test(const Select *s, uint32_t label, const Term *test) {
+    const Term *set = NULL;
+    for (uint32_t i = 0; i < label; ++i) {
+        const Term *t = s->order.items[i];
+        if (t->kind == TERM_TEST && t->guards) set = t;
+        if (t->kind == TERM_JUMP && t->exit == s->order.items[label] && set != test) return 1;
+    }
+    return 0;
+}
+/* Whether the program can go from place p to place q. Every branch leads forward. */
+static int leads_to(const Select *s, uint32_t p, uint32_t q) {
+    const Term *exits[32];
+    unsigned count = 0;
+    int runs = 1;
+    for (uint32_t i = p+1; i < q; ++i) {
+        const Term *t = s->order.items[i];
+        if (t->kind == TERM_LABEL) for (unsigned k = 0; k < count; ++k) runs |= exits[k] == t;
+        if (t->kind != TERM_JUMP || !runs) continue;
+        if (count < 32) exits[count++] = t->exit;
+        if (!t->when) runs = 0;
+    }
+    return runs;
+}
+/* The register of lane l of a value outside of the internal registers, NULL when it has none. */
+static const Web *register_of(const Select *s, const Term *t, unsigned l, int *lane) {
+    int at = (int)l;
+    for (; t->target && !is_register(s,t); t = t->target) at += t->shift;
+    const Web *w = t->web;
+    if (!w || w->bank == BANK_INTERNAL || w->half || w->parted) return NULL;
+    for (; w->over; w = w->over) at += w->apart;
+    *lane = at;
+    return w;
+}
+/* The operation that has written what a term stands for. */
+static const Term *written_by(const Term *t) { return t->viewed ? t->viewed : t->texel ? t->texel : t; }
+/* Whether an operation in front of place j has loaded this internal copy already. */
+static int is_loaded(const Select *s, const Web *copy, uint32_t j) {
+    for (uint32_t i = 0; i < j && copy; ++i) for (unsigned k = 0; k < s->order.items[i]->count; ++k) if (s->order.items[i]->in[k].copy == copy) return 1;
+    return 0;
+}
+/* No operation in front of a reader may have replaced the value that it reads. */
+static void check_replaced(Select *s) {
+    for (uint32_t j = 0; j < s->order.count && s->jumps && !s->early; ++j) {
+        const Term *y = s->order.items[j];
+        if (y->kind == TERM_GUARD || y->kind == TERM_JUMP || y->kind == TERM_LABEL) continue;
+        for (unsigned k = 0; k < y->count; ++k) for (unsigned l = 0; l < term_reads(y); ++l) {
+            const Use *u = y->in+k;
+            int lane, other;
+            const Web *w;
+            if (u->lane[l] > LANE_W || is_loaded(s,u->copy,j) || !(w = register_of(s,u->of,u->lane[l],&lane))) continue;
+            const Term *of = written_by(u->of);
+            uint32_t begin = is_register(s,of) ? 0 : of->at+1;
+            for (uint32_t i = begin; i < j; ++i) {
+                const Term *z = s->order.items[i];
+                if (z == of || z->kind == TERM_GUARD || z->kind == TERM_JUMP || z->kind == TERM_LABEL || z->kind == TERM_TEST || is_register(s,z)) continue;
+                if (is_guarded(z) && is_guarded(y) && z->when && y->when && z->when != y->when && z->target->in[0].of == y->target->in[0].of) continue;
+                for (unsigned m = 0; m < z->width; ++m) {
+                    if (register_of(s,z,m,&other) != w || other != lane) continue;
+                    if (z->kind == TERM_COPY && written_by(z->in[0].of) == of && z->in[0].lane[m] == u->lane[l]) continue; /* it holds the same value */
+                    if (leads_to(s,i,j)) cg_fail(s->cg,NULL,"internal error: a value is replaced before it is read");
+                }
+            }
+        }
+    }
+}
 static void check_guards(Select *s) {
     const Term *test = NULL;
     for (uint32_t i = 0; i < s->order.count; ++i) {
         const Term *t = s->order.items[i];
+        if (t->kind == TERM_LABEL && test && loses_test(s,i,test)) test = NULL;
         if (t->kind == TERM_TEST && t->guards && t->count == 3 && t->in[2].of != test) cg_fail(s->cg,NULL,"two conditions need the same predicate"); /* its first part is not the last one before it */
         if (t->kind == TERM_TEST && t->guards) test = t;
         if (t->kind == TERM_JUMP && t->when && t->guard != test) cg_fail(s->cg,NULL,"two conditions need the same predicate");
@@ -9485,6 +9626,7 @@ static void select_stream(Select *s) {
         if (t->kind == TERM_SAMPLE && t->target && t->target->kind == TERM_GUARD && (t->target->in[1].of == t || t->target->in[2].of == t) && t->web && home((Term *)t)->web && t->web != home((Term *)t)->web) cg_fail(s->cg,NULL,"internal error: a value lies in two places");
         if (y && (y->kind == TERM_GUARD || y->kind == TERM_JOIN) && w && ((y->web && y->web != w) || (t->web && t->web != w))) cg_fail(s->cg,NULL,"internal error: a value lies in two places");
     }
+    check_replaced(s);
     for (uint32_t i = 0; i < s->roots.count; ++i) emit_root_copies(s,s->roots.items[i].term,i,1,1);
     for (uint32_t i = 0; i < s->roots.count; ++i) if (s->roots.items[i].term->uniform) s->roots.items[i].term->web = s->roots.items[i].term->uniform;
     merge_copies(s);
@@ -11675,6 +11817,7 @@ static int is_changed(const Select *s, const Term *t, const Term *of, unsigned l
     for (uint32_t i = 0; i < of->users.count; ++i) {
         const Term *y = of->users.items[i];
         if (y == t || y == join || is_inner(inner,y) || reaches(t->in[0].of,y)) continue;
+        if (is_ground(y) && y->target->jump && y->target->in[2].of != y && reaches(y->target,t)) continue; /* the statement around it keeps the variable on the other side */
         for (unsigned k = 0; k < y->count; ++k) for (unsigned l = 0; l < term_reads(y); ++l) if (y->in[k].of == of && y->in[k].lane[l] <= LANE_W && lanes>>y->in[k].lane[l] & 1) return 0;
     }
     for (uint32_t i = 0; i < s->p->results.count; ++i) for (unsigned l = 0; l < s->p->results.items[i].width; ++l) {
@@ -11808,10 +11951,28 @@ static void fill_variable(Select *s, Term *t, int texels) {
     for (uint32_t i = 0; i < s->p->results.count; ++i) for (unsigned l = 0; l < s->p->results.items[i].width; ++l) if (s->p->results.items[i].lane[l].of == of) return;
     if (there == 3 && t->in[other].of != of) t->web = leaf_web(s,of);
 }
+/* Whether the computation of t inside of a block reads these lanes of a variable. */
+static int reads_range(const Term *t, const Term *of, unsigned lanes, const Inner *inner) {
+    if (term_is_leaf(t) || !is_inner(inner,t)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) {
+        for (unsigned l = 0; l < term_reads(t) && t->in[k].of == of; ++l) if (t->in[k].lane[l] <= LANE_W && lanes>>t->in[k].lane[l] & 1) return 1;
+        if (reads_range(t->in[k].of,of,lanes,inner)) return 1;
+    }
+    return 0;
+}
+static int use_reads(const Use *u, unsigned width, const Term *of, unsigned lanes, const Inner *inner) {
+    for (unsigned l = 0; l < width && u->of == of; ++l) if (u->lane[l] <= LANE_W && lanes>>u->lane[l] & 1) return 1;
+    return reads_range(u->of,of,lanes,inner);
+}
+/* A row that the secondary program puts together. Blocks copy it like a uniform. */
+static int joins_uniforms(const Term *t) {
+    for (unsigned k = 0; k < t->count && t->kind == TERM_JOIN; ++k) if (!only_uniforms(t->in[k].of)) return 0;
+    return t->kind == TERM_JOIN;
+}
 static int leap(Select *s, Term *t, const Use *op, const Use *first, Inner *inner, unsigned at, unsigned width, int positive, const Change *next) {
     Term *of = first->of, *join = t->in[positive ? 1 : 2].of, *base;
     unsigned n = t->width, low = first->lane[0];
-    int leaf = is_variable_value(inner,of), chosen = term_is_choice(of) && !only_uniforms(of) && !is_inner(inner,of), there = !leaf && !term_is_leaf(of) && !only_uniforms(of) && !chosen;
+    int leaf = is_variable_value(inner,of), chosen = term_is_choice(of) && !only_uniforms(of) && !is_inner(inner,of), there = !leaf && !term_is_leaf(of) && !only_uniforms(of) && !joins_uniforms(of) && !chosen;
     int plain = !first->negative && !first->absolute && low <= LANE_W;
     for (unsigned l = 1; l < n; ++l) plain = plain && first->lane[l] == low+l;
     int changed = !plain && of->kind != TERM_SAMPLE && leaf && n == 4 && width == n && !next; /* other lanes or signs of a variable have registers of their own */
@@ -11821,6 +11982,7 @@ static int leap(Select *s, Term *t, const Use *op, const Use *first, Inner *inne
     unsigned lanes = (((1u<<width)-1)<<at | (next ? ((1u<<next->width)-1)<<next->at : 0u))<<low;
     if (changed) lanes = 0;
     if (!is_changed(s,t,of,lanes,inner,join) || (there && !is_changed(s,t,of,15,inner,join))) return 0;
+    if (next && leaf && (use_reads(&next->use,next->width,of,((1u<<width)-1)<<at<<low,inner) || (width < next->width && use_reads(op,width,of,((1u<<next->width)-1)<<next->at<<low,inner)))) return 0; /* one part would replace what the other one reads */
     (void)bring_first(inner,op->of);
     if (gives_first_lanes(op,inner,width) && !at && width == n && !changed && !is_changed(s,t,of,15,inner,join)) return 0;
     Term *x = block_value(s,t,op,inner,at,width), *y = NULL;
@@ -12099,6 +12261,162 @@ static int fork_halves(Select *s, Term *t) {
 }
 /* A lookup whose lanes keep their places is written to the registers of the result, and the other lanes over it: those of a variable
  * or a constant. The first lane has to come from the texel, or all others from a uniform. */
+/* Statements inside of blocks --------------------------------------------------
+ * The result of the inner statement and that of the outer one share their registers: those of the variable that the inner
+ * one changes, unless the block still reads it. The other side of the outer statement copies its value there. */
+
+/* The statement whose result is the value k of a block, as long as nothing else reads it. */
+static Term *inner_of(const Term *t, unsigned k) {
+    Term *x = t->in[k].of, *inner = x->kind == TERM_COPY ? x->in[0].of : NULL;
+    if (!inner || inner->kind != TERM_GUARD || inner->relays || x->shift || x->width != t->width || inner->width != t->width || !is_plain(x->in,x->width) || inner->target || inner->base != t->base) return NULL;
+    return inner->users.count == 1 && (inner->count == 3 || inner->jump) ? inner : NULL;
+}
+static int reads_lanes(const Term *x, const Term *of, int others) { /* others: only lanes in other places */
+    for (unsigned k = 0; k < x->count; ++k) for (unsigned l = 0; l < term_reads(x); ++l)
+        if (x->in[k].of == of && x->in[k].lane[l] <= LANE_W && (!others || x->width == 1 || x->kind == TERM_DOT || x->in[k].lane[l] != x->shift+l)) return 1;
+    return 0;
+}
+/* Whether the statement reads the variable of once it has changed the registers of its result. */
+static int reads_past(const Term *x, const Term *base, const Term *of) { /* not through the value that is changed */
+    for (unsigned k = 0; k < x->count; ++k) if (x->in[k].of != base && reaches(x->in[k].of,of)) return 1;
+    return 0;
+}
+static int reads_changed(const Term *t, const Term *of) {
+    const Term *base = t->in[1].of, *x = t->in[2].of;
+    if (t->jump) { /* either side ends with one operation that writes the result */
+        if (!t->leave && !(base->kind == TERM_COPY && base->in[0].of == of)) { /* the first value is written in front of the branch */
+            if (x->kind == TERM_GUARD || reads_past(x,base,of) || reads_past(t->in[0].of,base,of)) return 1;
+        }
+        for (unsigned k = 1; k < 3; ++k) if (t->in[k].of->kind == TERM_GUARD ? reads_changed(t->in[k].of,of) : reads_lanes(t->in[k].of,of,1)) return 1;
+        return 0;
+    }
+    if (base->kind == TERM_GUARD) return reads_changed(base,of) || reads_past(x,base,of) || reads_past(t->in[0].of,base,of);
+    if (base->kind == TERM_COPY && base->in[0].of == of) return reads_lanes(x,of,1);
+    return reads_past(x,base,of) || reads_lanes(base,of,1) || (base->kind != TERM_COPY && reads_past(t->in[0].of,base,of));
+}
+/* Whether nothing behind the block t reads the variable. */
+static int is_left(const Select *s, const Term *t, const Term *of) {
+    if (of->kind != TERM_INPUT && of->kind != TERM_QUERY) return 0;
+    for (uint32_t i = 0; i < of->users.count; ++i) {
+        const Term *y = of->users.items[i];
+        int around = reaches(t,y);
+        for (const Term *x = t; x->nest && !around; x = x->nest) around = reaches(x->nest->in[0].of,y) || (x->nest->in[1].of != x && reaches(x->nest->in[1].of,y)) || (x->nest->in[2].of != x && reaches(x->nest->in[2].of,y));
+        if (!around) return 0;
+    }
+    return !is_result(s,of);
+}
+/* The parts of a statement of its own that has no block compute into registers, not into internal ones. */
+static void settle_parts(Term *t) {
+    Term *base = t->in[1].of, *x = t->in[2].of;
+    if (base->kind == TERM_GUARD) settle_parts(base);
+    else {
+        base->split = 1;
+        for (unsigned j = 0; j < base->count; ++j) if (term_is_leaf(base->in[j].of)) base->in[j].unified = 1;
+        if (base->kind == TERM_COPY && term_is_leaf(base->in[0].of)) for (unsigned j = 0; j < x->count; ++j) if (x->in[j].of == base->in[0].of) x->in[j].of = base; /* it reads what it changes */
+    }
+    t->stored = t->split = 1;
+    t->web = NULL;
+    if (t->jump) return;
+    x->split = 1;
+    for (unsigned j = 0; j < x->count; ++j) if (term_is_leaf(x->in[j].of) || x->in[j].of == base) x->in[j].unified = 1;
+    for (unsigned j = 0; j < 2 && t->in[0].of->kind == TERM_TEST; ++j) if (t->in[0].of->in[j].of == base) t->in[0].of->in[j].unified = 1;
+    if (term_is_pair(x) && x->width > 1 && !x->in[0].negative && !x->in[1].negative && !x->in[0].absolute && !x->in[1].absolute) { /* a variable that is changed at once is the first factor, a value the second one */
+        int first = base->kind == TERM_COPY;
+        if (x->in[first].of == base && x->in[!first].of != base) { Use u = x->in[0]; x->in[0] = x->in[1]; x->in[1] = u; }
+    }
+}
+/* Both values get a block, the one of the false condition first. */
+static void part_arms(Select *s, Term *t) {
+    Term *base = t->in[1].of, *x = t->in[2].of;
+    int positive = t->jump->when == WHEN_NOT_P0;
+    if (base->kind != TERM_COPY) { /* an operation of its own is done in front of the branch */
+        Use u = plain_use(base);
+        base->target = NULL;
+        base->stored = base->split = 1;
+        base = copy_of(s,&u,t->width);
+        base->target = t;
+        base->split = 1;
+        base->in[0].unified = 1;
+    }
+    t->in[1] = plain_use(positive ? base : x);
+    t->in[2] = plain_use(positive ? x : base);
+    t->other = jump_to(s,t,NULL,WHEN_ALWAYS);
+    t->jump = jump_to(s,t,t->other,WHEN_P0);
+    t->leave = jump_to(s,t,t->exit,WHEN_ALWAYS);
+}
+/* A statement in a block sets the predicate for itself, also when another one has the same condition. */
+static Term *copy_test(Select *s, const Term *t) {
+    Term *y = NEW(s->cg,Term);
+    *y = *t;
+    memset(&y->users,0,sizeof y->users);
+    if (t->count == 3 && t->in[2].of->kind == TERM_TEST) y->in[2].of = copy_test(s,t->in[2].of);
+    return y;
+}
+static void own_tests(Select *s, Term *t) {
+    unsigned others = 0;
+    if (t->kind != TERM_GUARD || t->in[0].of->kind != TERM_TEST || t->relays || t->in[0].of->flags) return;
+    Term *test = t->in[0].of, *block = statement_around(t,32), *y;
+    if (!block) return;
+    if (block->kind == TERM_GUARD && block->in[0].of == test) return; /* the predicate still holds it */
+    for (uint32_t i = 0; i < test->users.count; ++i) {
+        Term *x = test->users.items[i];
+        others += x->kind == TERM_TEST || (x->kind == TERM_GUARD && statement_around(x,32) != block);
+    }
+    if (!others) return;
+    y = copy_test(s,test);
+    for (uint32_t i = 0; i < test->users.count; ++i) { /* the parts of one statement share it */
+        Term *x = test->users.items[i];
+        if (x->kind != TERM_GUARD || statement_around(x,32) != block) continue;
+        x->in[0] = plain_use(y);
+        if (x->jump && x->jump->guard == test) x->jump->guard = y;
+        if (x->leave && x->leave->guard == test) x->leave->guard = y;
+    }
+    count_users(s);
+}
+/* The registers of a block, which the statements behind it change as well. */
+static void give_web(Term *t, Web *w) {
+    Web *old = t->web;
+    t->web = w;
+    for (Term *z = t; old && z->target && z->target->kind == TERM_GUARD && z->target->in[1].of == z; z = z->target) if (z->target->web == old) z->target->web = w;
+}
+/* Whether something outside of the statement reads the value that it changes. */
+static int needs_ground(const Term *t) {
+    const Term *base = t;
+    while (base->kind == TERM_GUARD && !base->leave) base = base->in[1].of;
+    if (base->kind == TERM_GUARD || term_is_leaf(base) || base->kind == TERM_COPY) return 0;
+    for (uint32_t i = 0; i < base->users.count; ++i) if (!reaches(t,base->users.items[i])) return 1;
+    return 0;
+}
+static void nest_blocks(Select *s, Term *t) {
+    if (!is_block_result(t) || t->arranged || t->relays || t->count > 3 || t->base != BASE_FLOAT || !s->p->cg->fragment) return;
+    t->arranged = 1;
+    unsigned k = 2;
+    Term *inner = inner_of(t,2);
+    if (!inner && t->leave) inner = inner_of(t,k = 1);
+    if (!inner || (t->leave && inner_of(t,3-k)) || needs_ground(inner)) return; /* two inner ones are left as they are */
+    inner->nest = t;
+    if (inner->jump) nest_blocks(s,inner);
+    const Term *bottom = inner, *of = NULL, *other = t->in[3-k].of;
+    while (bottom->kind == TERM_GUARD && !bottom->jump) bottom = bottom->in[1].of;
+    if (inner->jump) of = inner->web && !inner->web->over ? inner->web->term : NULL;
+    else if (bottom->kind == TERM_COPY && is_plain(bottom->in,t->width) && bottom->in[0].of->width == t->width && is_left(s,inner,bottom->in[0].of) && !reads_changed(inner,bottom->in[0].of)) of = bottom->in[0].of;
+    const Term *there = t->leave ? NULL : other->kind != TERM_COPY ? other : t->web && !t->web->over ? t->web->term : NULL; /* the variable or value that the outer statement changes */
+    if (bottom->kind == TERM_GUARD ? bottom != inner : !(bottom->kind == TERM_COPY ? term_is_leaf(bottom->in[0].of) || bottom->in[0].of == there : term_is_pair(bottom) || bottom->kind == TERM_MAD)) return;
+    if (of && (of->kind == TERM_INPUT || of->kind == TERM_QUERY)) {
+        if (there && there != of && t->jump->when == WHEN_NOT_P0 && reaches(inner,there)) return;
+        if (!t->leave && there != of) part_arms(s,t);
+        give_web(t,leaf_web(s,(Term *)of));
+    } else if (there && reads_changed(inner,there)) {
+        part_arms(s,t);
+        give_web(t,NULL);
+    } else if (!there && !t->leave && other->kind == TERM_COPY) return;
+    if (!inner->jump) settle_parts(inner);
+    else inner->web = NULL;
+    k = t->in[2].of->kind == TERM_COPY && t->in[2].of->in[0].of == inner ? 2 : 1;
+    inner->target = t;
+    inner->shift = 0;
+    t->in[k] = plain_use(inner);
+}
 static int fill_texel(Select *s, Term *t, unsigned k, const Inner *inner, const Inner *others) {
     const Use *u = t->in+k, *first = t->in+(3-k);
     Term *texel = NULL, *x = NULL, *rest;
@@ -12941,6 +13259,10 @@ void cg_select(Program *p) {
     if (p->graph->arms.count) walk(&main,part_coordinate);
     count_users(&main);
     walk(&main,guard);
+    count_users(&main);
+    walk(&main,nest_blocks);
+    count_users(&main);
+    if (p->cg->fragment) walk(&main,own_tests);
     count_users(&main);
     walk(&main,alter_lanes);
     count_users(&main);

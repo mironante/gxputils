@@ -809,29 +809,57 @@ static void choice(Program *p, const Node *n, uint32_t index, const Operand *whe
     term_lanes(term_make(p,(TermKind)kind,n->base,n->width,in,3,index),out);
 }
 
-/* An if statement whose body holds no other statement of its kind and nothing that has to run in it. */
-typedef struct { Lane condition; unsigned yes, both; uint32_t body; } Decision;
+/* An if statement, whose parts may hold others, and nothing that has to run in it. */
+typedef struct { Lane condition; unsigned yes, both, nested; uint32_t body; } Decision;
+/* The block that decides about the part of the program that ends in block b, whose first block is given as well. */
+static uint16_t head_of(const Program *p, uint16_t join);
+static uint16_t branch_of(const Program *p, uint16_t b, uint16_t *first) {
+    const Graph *g = p->graph;
+    for (uint32_t steps = 0; steps <= g->blocks.count; ++steps) {
+        const Block *x = g->blocks.items+b;
+        uint16_t up = NO_BLOCK;
+        if (x->from.count == 1) up = x->from.items[0];
+        else if (x->from.count == 2) { b = head_of(p,b); continue; }
+        if (up == NO_BLOCK) break;
+        if (g->blocks.items[up].to[1] != NO_BLOCK) { *first = b; return up; }
+        b = up;
+    }
+    cg_fail(p->cg,NULL,"branches are not supported");
+    return NO_BLOCK;
+}
+static uint16_t head_of(const Program *p, uint16_t join) {
+    const Block *x = p->graph->blocks.items+join;
+    uint16_t top[2], first;
+    if (x->from.count != 2) cg_fail(p->cg,NULL,"branches are not supported");
+    for (unsigned i = 0; i < 2; ++i) top[i] = p->graph->blocks.items[x->from.items[i]].to[1] == NO_BLOCK ? branch_of(p,x->from.items[i],&first) : x->from.items[i];
+    if (top[0] != top[1]) cg_fail(p->cg,NULL,"branches are not supported");
+    return top[0];
+}
+static void mark_blocks(const Graph *g, uint16_t b, uint16_t join, uint8_t *seen) {
+    if (b == NO_BLOCK || b == join || seen[b]) return;
+    seen[b] = 1;
+    for (unsigned i = 0; i < 2; ++i) mark_blocks(g,g->blocks.items[b].to[i],join,seen);
+}
 static Decision decision(const Program *p, uint16_t block) {
     const Graph *g = p->graph;
-    const Block *join = g->blocks.items+block, *head = NULL;
-    Decision d = {{0,0,0,0,0,0},0,1,0};
-    uint16_t top[2];
-    if (join->from.count != 2) cg_fail(p->cg,NULL,"branches are not supported");
+    const Block *join = g->blocks.items+block, *head;
+    Decision d = {{0,0,0,0,0,0},0,1,0,0};
+    uint8_t *seen = cg_alloc(p->cg,g->blocks.count);
+    uint16_t top = head_of(p,block), first[2] = {block,block};
     for (unsigned i = 0; i < 2; ++i) {
-        const Block *b = g->blocks.items+join->from.items[i];
-        int alone = b->to[1] == NO_BLOCK;
-        if (alone && b->from.count != 1) cg_fail(p->cg,NULL,"branches are not supported");
-        top[i] = alone ? b->from.items[0] : join->from.items[i];
+        uint16_t from = join->from.items[i];
+        int alone = g->blocks.items[from].to[1] == NO_BLOCK;
+        if (alone) (void)branch_of(p,from,first+i);
         d.both = d.both && alone;
+        mark_blocks(g,first[i],block,seen);
     }
-    head = g->blocks.items+top[0];
-    if (top[0] != top[1] || head->to[1] == NO_BLOCK) cg_fail(p->cg,NULL,"branches are not supported");
+    head = g->blocks.items+top;
     d.condition = head->condition;
-    d.yes = join->from.items[0] == head->to[0] || (join->from.items[0] == top[0] && head->to[0] == block) ? 0 : 1;
+    d.yes = first[0] == head->to[0] ? 0 : 1;
+    for (uint32_t i = 0; i < g->blocks.count; ++i) d.nested |= seen[i] && g->blocks.items[i].to[1] != NO_BLOCK;
     for (uint32_t i = g->nodes.count; i-- > 0;) {
         const Node *n = g->nodes.items+i;
-        if (n->block != join->from.items[0] && n->block != join->from.items[1]) continue;
-        if (n->block == top[0]) continue;
+        if (n->block >= g->blocks.count || !seen[n->block]) continue; /* constants lie in no block */
         if (n->op == OP_KILL || n->op == OP_DDX || n->op == OP_DDY || (n->op == OP_TEXTURE && !is_iterated(p,n) && !chosen(p,n))) cg_fail(p->cg,n->at,"branches are not supported");
         d.body = i;
     }
