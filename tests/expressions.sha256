@@ -8623,3 +8623,550 @@ e234771830e0392c float4((c-s).xyz*d.xyz,1)
 81b18a69c4a4c344 float4((t*c).xyz,1)
 6724ca0992632136 float4 g=t*c;return float4(g.xyz*l,c.w);
 d25758338fb7e3ac tex2D(T,(c*d).xy)
+54a195af45c17a31 float4 g=c*s;if(f.x<r)g=1-d;return g;
+0e4b061ebbeae18d float4 g=c*d;if(f.x<r)g=g*a;return g;
+b374b34b34239a0d float4 g=c*d;if(f.x<r)g=1-a;return g;
+bbac6652d71abbd3 float4 g=c*s;if(f.x<r)g=a*u;return g;
+55172331c7dff2cb float4 g=c+u;if(f.x<r)g=a*d;return g;
+b2549868c16fc0f5 float4 g=c*s;if(x<r)g=a*u;return g*c;
+7056f187992cb53b float g=c.w*x;if(f.y<r)g=1-g;return c*g;
+f1ec1775c6ee940c float g=x*s;if(f.x<r)g=g*r;return c*g;
+6719373c639df33c float4 g=c*d;if(f.x<r)g=u;return g;
+9cbc0001ce9b2f92 float4 g=c*d;if(f.x<r)g=1-d;return g;
+8c85fff277922b41 float g=x*s;if(f.x<r)g=f.y*r;return c*g;
+de13161263602047 float4 g=t*u;if(t.w<r)g=a*u;return g;
+b4ba76df42d369e6 float4 g=c*d;if(x>s)g=g*a;return g+t;
+b6a736b3044b92cc float4 g=c*s;if(x>s)g=d*u;return g*u;
+5f701e1d625fcec3 float4 g=c*u;if(x>s)g=g*a;return g+u;
+d3868ce7b40dbfc6 float4 g=c*d;if(x>s)g=g*a;return g+d;
+f9352d9687597fc5 return max(c*s,c);
+4bcf74c1ae0f6317 float4 g=c*d;if(x>s)g=g*a;return g+c;
+c22af0ee384d007c float4 g=c*d;if(x>s)g=g*a;return g+u;
+89c590104de7f415 float4 g=c*s;if(x>s)g=g*u;return g+c;
+2a908d2016aee7e9 float4 g=c*d;if(x>s)g=g*a;return max(g,c);
+204ec6b429734df3 float4 g=c*s;if(x>s)g=d*t;return g*t;
+b8e4839a72a13344 float4 g=c*s;if(x>s)g=g*a;return g+u;
+92201101e165c5f2 float4 g=u;if(x>s)g=g*c;return g*c;
+e9eb6d9a33192a13 float4 g=c;if(x>s)g=g*u;return g*u;
+8a1fdbd5c4cd7163 float4 g=c*d;if(x>s)g=g*a;return g*c.w;
+b02f6948fa2e92fd float4 g=t*u;if(c.x*x>s)g=g*u;return g+c;
+c377a20eb35a0fca float4 g=t*c.x;if(x>s)g=g*u;return g+c;
+6268136f9e50685c float4 g=t*c;if(x>s)g=g*a;return max(g*u,c);
+df47b4bf99da98fa float4 g=t*c;if(x>s)g=g*a;return lerp(g,c,s);
+7f6e8a1563813922 float4 g=t*u;if(c.w>s)g=g*u;return g+c;
+c25fe807b59eeb47 float4 g=t*c;if(x>s)g=g*a;if(f.x>s)g=g*u;return g+a;
+72f6870883090eac float g=dot(c.xyz,l);if(x<r)g=x*g;return c*g;
+c5b05c6fff6df067 float g=x*s;if(f.y<r)g=c.x*g;return c*g;
+7ece88e98e5dfd1b float4 g=t*c;if(x>s)g=g*a;return lerp(g,d,s);
+79cdb1e8f52463fb float4 g=t*c;if(x>s)g=g*a;return g*c+u;
+90eb001cdd6bb2b3 float g=x;if(f.y<r)g=1-g;return c*g;
+3b883eb828922098 float g=x;if(f.y<r)g=c.x*g;return c*g;
+909ebad98f9f54f4 float4 g=u;if(x>s)g=g*c;return g*u;
+08fac3af0db3747a float4 g=u;if(x>s)g=g*c;return g;
+d51be4afeb26d727 float4 g=t;if(x>s)g=d*a;return g*u;
+0dfc8dd0e8820994 float4 g=c;if(x>s)g=d*a;return g*c;
+ff5259cfbe2dfda1 float4 g=u;if(x>s)g=c*a+d;return g*u;
+53cc38bbdde2e6f8 float4 g=c;if(x>s)g=g*u;return g*d;
+48a1766589cd763f float4 g=c;if(x>s)g=g*t;return g*t;
+0ec8cb035ad61919 float4 g=c;if(x>s)g=g*x;return g*u;
+af143e5faa15603f float4 g=c;if(x>s)g=g*d;return g*d;
+e0fc8d5bc37f1ccc float4 g=u;if(x>s)g=1-c;return g*u;
+6d4b67c7b4c29493 float4 g=t;if(x>s)g=d*a;return g*t;
+c58c6feb24effac9 float4 g=t;if(x>s)g=c*g;return g*c;
+5fd19564e344d04b float4 g=t;if(x>s)g=d*c+a;return g*u;
+38e7a7e39e87f45c float4 g=c;if(x>s)g=g-u;return g*u;
+f72ad315862aaed5 float4 g=c;if(x>s)g=d*a-u;return g;
+0df36bc68c22d92c float4 g=c;if(x>s)g=g*d+a;return g*u;
+95af0ac6ad59fc4a float4 g=c*x;if(x>s)g=d*a+u;return g;
+ab8605963d5841b5 float4 g=c;if(x>s)g=g*t;return g*t+u;
+0e214623fcd42d9d return x>s?u:c*d+a;
+717349ba8e7f8686 float4 g=t;if(x>s)g=g*c+a;return g*u;
+b826e51be6bf0744 float4 g=c;if(x>s)g=g+d;return (g*d)*u;
+334d7841970ef576 float4 g=c;if(x>s)g=g*d;return (g*d)*d;
+0ada98ff12c47054 return x>s?c*d+a:u;
+b967db26fe2ceff7 return x>s?c*r+d:u;
+977dca974ea348b0 float4 g=t;if(x>s)g=d*c+a;return g;
+a9654e859a014c8b float4 g=u;if(x>s)g=d*2-1;return g;
+478f00f6eb2c71f1 float4 g=c;if(x>s)g=d*x+a;return g;
+c236ae70325ef61a float4 g=u;if(x>s)g=d*0.5+a;return g;
+12acba35134ac830 float4 g=u;if(x>s)g=d*x+0.5;return g;
+1a95322c9ebffb5a float4 g=u;if(x>s)g=d*x+a;return g;
+3802cfc5e40adedc float4 g=u;if(x>s)g=d*0.5+0.5;return g;
+da3a98d75f080212 float4 g=u;if(x>s)g=d*a+0.5;return g;
+32e9e17530fd188d float4 g=u;if(x>s)g=d*c+a;return g*d;
+704b472090693e96 float4 g=u;if(x>s)g=d*c+a;return float4(g.xyz,c.w);
+4e793c78140f14e8 float4 g=u;if(x>s)g=d*s+0.5;return g;
+e4ee227c0e0bba8c float4 g=u;if(x>s)g=d*x+a;return g*f.y;
+12c503bef65445d9 float4 g=u*s;if(x>s)g=d*a+c;return g;
+6d5c681818940e54 float3 g=u.xyz;if(x>s)g=d.xyz*c.xyz+a.xyz;return float4(g,c.w);
+dc0eecc6db7519b6 float4 g=u;if(x>s)g=t*s+a;return g;
+9b68596377d6288c float4 g=u;if(x>s)g=d*c+a;return g*0.5+0.5;
+9a7d0d52e9ce40c3 float4 g=u;if(x>r)g=d*r+a;return g;
+d67a9e9568176797 float4 g=u;if(x>s)g=d*f.y+a;return g;
+80e572b95cc6ba2c float4 g=u;if(x>s)g=t*c+t;return g;
+f39b19d245695819 float4 g=u;if(x>s)g=d*c+a;return float4(g.xyz,1);
+be6e50a52f56c0de float4 g=u;if(x>s)g=c*c+d;return g;
+10db082fa0372a23 float4 g=u;if(x>s)g=lerp(c,d,s);return g;
+06be748b08e1b3ca float4 g=c;if(x>s)g=d*a;return g*x;
+be7f75e73980aba8 if(x<s)discard;return c*x+d;
+eb26304c9f160d30 if(x<s)discard;return c*s+d;
+7a5a9b98e031f08f float4 g=c;if(x>s)g=d*x+a;return g*u;
+d6297364ae67b2fc float4 g=c*u;if(x>s)g=(1-d)*x;return g;
+e996fccbfad2a619 float4 g=c*u;if(t.w>s)g=g*t.w;return g;
+756f9c90279de640 if(x<s)discard;return max(c*s+d,u);
+910c031b82a80673 float4 g=c;if(x>s)g=d*x+a;return g*x;
+cc3d929094494c7c float4 g=c*u;if(t.w>s)g=g*t.w+a;return g;
+3ab2db876dcb506a float4 g=c*u;if(x>s)g=d*a;return lerp(g,u,x);
+3f12118eb16545cb return (x>s?c*u:d)*s+a;
+2cd91118e117f6a4 if(c.w<s)discard;return c*s+d;
+03a57a8076856989 float4 g=c*u;if(x>s)g=d*x+a;return g;
+207805c4ae8aa106 float4 g=t;if(x>s)g=g*0.5+0.5;return g;
+b9b3b505759f7664 float4 g=a*d;if(x>s)g=1-g*2;return g;
+2d5d63b5da0d76ee float4 g=c;if(x>s)g=0.5-g*0.5;return g;
+bfca7dc17b89b439 return max(1-c*d*0.5,u);
+ef3a3679a2a5b588 float4 g=a*d;if(x>s)g=(1-g)*0.5;return g;
+b9329e5c2df636c4 float4 g=c;if(x>s)g=g*2-1;return g;
+50a275a0fecca701 return x>s?1-c*0.5:c;
+92e76a3d884cbfff float4 g=c;if(x>s)g.xyz=1-g.xyz*0.5;return g;
+8ce080697f01bbd2 float4 g=a*d;if(x>s)g=1-g*0.5;return g;
+d591f3ac43048006 return max(1-c*0.5,u);
+787a2b640cc64fb8 float4 g=a*d;if(x>s)g=1-c*0.5;return g;
+4bbb51e19268dd6f float4 g=a*d;if(x>s)g=1-g*g;return g;
+f3568e88dd2d6990 return x>s?c*2-1:0;
+81743f3e2892cc4c float4 g=a*d;if(x>s)g=1-g*s;return g;
+98258e03253bdfa6 float4 g=t;if(x>s)g=c*0.5+0.5;return g;
+d32124da3a74ada7 float4 g=c;if(x>s)g.xyz=g.xyz*0.5+a.xyz;return g;
+0e4321f3b82926f5 float4 g=c;if(x>s)g=g*f.y+a;return g;
+08a9508647821674 float4 g=c;if(x>s)g=a*0.5+g;return g;
+2b92603dc6eb5720 float4 g=c;if(x>s)g=g-a*0.5;return g;
+f5ad424f303e0370 float4 g=c;if(x>s)g=g*0.5+a;return g;
+c48a7d0a24fc71a0 float4 g=c;if(x>s)g=u*0.5+g;return g;
+f4f815ad1c813001 float4 g=c;if(x>s)g=t*f.y+g;return g;
+300fffa0f43cc11b float4 g=c;if(x>s)g.xyz=g.xyz+a.xyz*r;return g;
+b0cf29ecbc30db0d float4 g=c;if(x>s)g=g*0.5+0.5;return g*u;
+d384141aa9b74712 float4 g=c;if(x>s)g=a*u+g;return g;
+330fa186f0e7ea06 float4 g=c;if(x>s)g=u*x+g;return g;
+5d01008b473bcf7b float4 g=c;if(x>s)g=g*s+0.5;return g;
+42a98215737afa30 float4 g=c;if(x>s)g.xyz=g.xyz+a.xyz*0.5;return g;
+2ec74d09b4c343d6 float4 g=u;if(x>s)g=1-v*a;return g;
+68c935365de71d87 float4 g=u;if(x>s)g=1-t*a;return g;
+5383e71635085911 float4 g=c;if(x>s)g=s-g*a;return g;
+07e109719373dc1e float4 g=c;if(x>s)g=g*t+s;return g;
+f47df0661644d253 float4 g=u;if(x>s)g=1-d*a;return g;
+8bae3d712d1c97fc float4 g=c;if(x>s)g=d-t*a;return g;
+be4843565710df08 float4 g=c;if(x>s)g=v-d*a;return g;
+6224fa7fa50b3338 float4 g=u;if(x>s)g=v-d*a;return g;
+b11cc5aabb05efce float4 g=u;if(x>s)g=t-d*a;return g;
+b89a7c23e3f88636 float4 g=u;if(x>s)g=0.5-d*a;return g;
+1399717014a73653 float4 g=u;if(x>s)g=d*a+s;return g;
+7ffa88b626aeddc5 float4 g=c;if(x>s)g=1-t*r;return g;
+f1e28df17efe0c87 float4 g=c;if(x>s)g=d*a+1;return g;
+2fc5689940a3d2a0 float4 g=u;if(x>s)g=d-a*t;return g;
+1233a3efe3233b1f float4 g=d*a+1;return max(g,u)*x;
+ebc325859ba40fff float4 g=u;if(x>s)g=a*t+0.5;return g;
+ee4b913c0adcea8d float4 g=c;if(x>s)g=1-t*a;return g;
+2cf54caa3f1545de float4 g=t*a+1;return g*x;
+cf79e4c7cdaaf1a4 float4 g=1-t*a;return max(g,u)*x;
+b33199a5a4878004 float4 g=u;if(x>s)g=a*t-1;return g;
+b9f511def28a37e2 float4 g=u;if(x>s)g=t*a+1;return g;
+729ccf688e1f0b22 float4 g=u;if(x>s)g=c-a*d;return g;
+ed79624bd39f5d09 float4 g=u;if(x>s)g=a*t+s;return g;
+dfb1b0e06361ee75 float4 g=t*a+1;return max(g,u)*x;
+23199ea2993e7d2b float4 g=d*a+1;return g*x;
+24b834b2fc664193 float4 g=1-t*a;return g*x;
+ef2071f6c0f6a8ca float4 g=c*d;if(x>s)g=g+u*s;return g;
+47d4bad7fc400dcd float4 g=c;if(x>s)g.xyz=g.xyz+u.xyz*u.w;return g;
+706edcb8fc74476d float4 g=t;if(x>s)g=g+u*s;return g;
+76ae97c9c2484657 float4 g=c;if(x>s)g=t+u*0.5;return g;
+1264d934f809563c float4 g=c;if(x>s)g=g-u*s;return g;
+c5afdbe1e53db936 float4 g=c;if(x>s)g=g+u*u.w;return g;
+3d8fb0c6b26489ad return x>s?c+u*s:c;
+0e61abee1d77f716 float4 g=c*d;if(x>s)g=g+u*v;return g;
+ace8c42ee5a01c54 float4 g=c;if(x>s)g=g+u*0.5;return g*d;
+29c3a952dedac547 float4 g=c;if(x>s)g.xyz=g.xyz+u.xyz*0.3;return g;
+abf52bf70485d726 float4 g=c;if(x>s)g=g+(u+v);return g;
+48a6976ceb2258f1 float4 g=c;if(x>s)g=g+u*s;return g;
+dfa72cb80450eadc float4 g=c;if(x>s)g=g*(u*s);return g;
+28cad477e6d93b44 float4 g=c*d;if(x>s)g.xyz=g.xyz+u.xyz*s;return g;
+d90d824017e610dc float4 g=c;if(x>s)g=g+u*s*x;return g;
+fa2894ea1ab7aaec float4 g=c;if(x>s)g=g*d+u*s;return g;
+e3688623b019b262 return x>s?c+u*s:t;
+d43be06627963a7d float4 g=c;if(x>s)g=g+u*s;else g=g*d;return g;
+725c77ed02443c01 float4 g=c;if(x>s)g=g+u*s*r;return g;
+7daae0448990d7c6 return (x>s?c+u*s:c)*d;
+365bbd0dfe3e42bc return x>s?c+u*s:u;
+027d99c0f3f749bc float4 g=c;if(x>s)g=g*r+u*s;return g;
+7b73a4851816b745 return x>s?c+u*s:0;
+a1b04f3c9700a15d float4 g=c;if(x>s)g=g*(1-s)+u*s;return g;
+0c94f15218d30156 float4 g=c;if(x>s)g=lerp(g,u,s);return g;
+7b1a9253ed2efa11 return x>s?c+u*s:c*d+a;
+58e16c5448917b7d float4 g=c;if(x>0)g=g+u*u.z;return g;
+9e1c2ae1825fd89e float4 g=c;if(x>0)g.xyz=g.xyz+u.xyz*r;return g;
+a37bb9f986b99a6f float3 g=c.xyz;if(x>0)g=g+l*s;return float4(g,1);
+2f7d55daaf2dffd2 float4 g=c;if(x>0)g=g+u*u.x;return g;
+93108daf3cd7f5de float4 g=c;if(x>0)g=g+u*r;return g;
+0ed64f5d084850a3 float4 g=c;if(x>0)g=g+u*2;return g;
+dfcf107422f9b23d float4 g=c;if(x>0)g=d+u*r;return g;
+e3c8298d0aa69077 float4 g=c;if(x>0)g=g+u*v.z;return g;
+259b7e5c7263979a float4 g=c;if(x>0)g=u*s-g;return g;
+362f022eed18c1f4 float4 g=c;if(x>0)g.xyz=g.xyz+l*s;return g;
+ca993565022a737d float4 g=c;if(x>0)g.xyz=g.xyz-u.xyz*s;return g;
+bfc713bdeddf6717 float4 g=c;if(x>0)g=g+u*u.y;return g;
+b997157ec6ec228e float4 g=c;if(x>0)g=g+u*v.y;return g;
+6eee9913625b2a1f float g=x;if(f.y>s)g=(g+r)*x+s;return c*g;
+098d5b007b6d0b0d float g=x;if(f.y>s)g=(g+r)*x+s;return float4(u.xyz*g,1);
+bfdbf0cd38fb2c8c float g=x;if(f.y>s)g=(g+r)*x+s;return u*float4(g,g,g,1);
+d5450f7857a636fb float4 g=c;if(x>s)g=g*d+max(a,g);return g*a;
+ee902371a8dc445d float g=x;if(f.y>s)g=(g+r)*x+s;return t+g;
+ee303e651309ae42 float g=x;if(f.y>s)g=(g+r)*x+s;return lerp(c,u,g);
+76ccb3c8067ec1ca float g=x;if(f.y>s)g=(g+r)*x+s;return c*g+d;
+15fc4633f579f9b1 float g=x;if(f.y>s)g=(g+r)*x+s;return lerp(c,d,g);
+a48b68d528b1b214 float g=x;if(f.y>s)g=(g+r)*x+s;return float4(c.xyz*g,c.w);
+2a07d7960c6eba1c float4 g=c;if(x>s)g=g*d+max(a,g);return g*t;
+cfae54eb9ea1cd5f float g=x;if(f.y>s)g=(g+r)*x+s;return u*g;
+d37ecd7e57b857c2 s>0.5?t:t*u
+752dc083e43b18fa float4(t.xyz,f.y>0?t.w:1)
+a9b055137094f318 float4(t.xyz,x>0?t.w:1)
+b051cb2a0787f849 float4(t.xyz,s>0?t.w:t.x)
+a4077384ee9e30bf float4(t.xyz,s==0?t.w:1)
+13636cce98267195 float4(c.xyz,s>0?t.w:1)
+aebafb0a4d708073 float4(t.xyz,s>0?t.w*r:1)
+4ac89332e35225a6 float4(t.xyz,s>0?t.w*u.w:u.w)
+0c3e7e9c30c2b0ff float4(t.xyz*u.xyz,s>0?t.w:1)
+5ac70c4fb3fd8e20 float4(s>0?t.xyz:u.xyz,t.w)
+f1e083ec53df4193 float4(t.xyz,u.w>0?t.w:1)
+cd3f8da0d2e5f97a float4(t.xyz,x>0?0.5:1)
+09f32316afc7b965 float4(t.xyz,s>0?c.w:1)
+a9806bc453d43856 float4(t.xyz,x>0?s:1)
+3d8ce2374dad8fce float4(t.xyz*x,s>0?t.w:1)
+5c3f7cbd7f5f0d4a float4(t.xyz,s>0?1-t.w:t.w)
+49a8a9d56d8c31c2 float4(t.xyz,s>0?t.z:t.y)
+a36a9710c37cf08a float4(t.xyz,s>0?t.w+c.w:1)
+07baec3751a78935 float4(t.xyz,x>0?f.x:f.y)
+887aeb2268dd3d08 float4(t.xyz*x,x>0?t.w:1)
+030ee685c908c14f float4(c.xyz*d.xyz,s>0?c.w:d.w)
+26fde803b8b9e72b float4(t.xyz*c.xyz,t.w>s?1:0)
+4c6acb5d2633faec float4(c.xyz*u.xyz,s>0?c.w:1)
+a3812705fda6b9ba float4(t.xyz*c.xyz,t.w>s?t.w:0)
+e4e490f51e9eec66 float4(c.xyz*u.xyz,x>0?c.w:1)
+60fafcd527ae1091 float4(c.xyz*d.xyz,s>0?c.w:1)
+23d8257033478159 float4(t.xyz*u.xyz,s>0.5?t.w:1)
+c76f84f2dbb79d01 float4(t.xyz*0.5,s>0?t.w:1)
+83dd78250090f189 float4(t.xyz*c.xyz,s>0?t.w:1)
+cfccc7708e9d8b3d float3 g=d.xyz*x;if(x>0)g=c.xyz*0.5;return float4(g,1);
+6f093cb88b602d13 float3 g=d.xyz+u.xyz;if(x>s)g=a.xyz*x;return float4(g,1);
+478b5e599273a193 float3 g=d.xyz*u.xyz;if(x>s)g=a.xyz*x;return float4(g,1);
+82c9644d760051a7 float3 g=d.xyz*x;if(x>s)g=1-c.xyz;return float4(g,1);
+9de9d47b6de73ae9 float g=f.y*x;if(x>s)g=uv.x*r;return c*g;
+a0ef7e1523e6ec64 float3 g=d.xyz*x;if(f.y>s)g=c.xyz*0.5;return float4(g,1);
+aeb2f8aa5c7acac9 float3 g=d.xyz*c.xyz;if(x>s)g=a.xyz*x;return float4(g,1);
+6c9d2a0693d93ff0 float3 g=d.xyz*s;if(x>s)g=1-c.xyz;return float4(g,1);
+027a9cf68f95d70f float3 g=d.xyz*r;if(x>s)g=c.xyz*x;return float4(g,1);
+572d2f4fdaa47f19 float3 g=d.xyz*c.xyz;if(x>s)g=g*x;return float4(g,1);
+702e27d89f4a6d81 float4 g=d*c;if(x>s)g.xyz=a.xyz*u.xyz;return g*u;
+a344f29823436aa2 float4 g=d*x;if(x>s)g.xyz=a.xyz*u.xyz;return g*u;
+3853261164bcae69 float2 g=f*x;if(x>s)g=uv*r;return float4(g,0,1);
+216446c776b87bd1 float3 g=d.xyz*x;if(x>s)g=g*c.xyz;return float4(g,1);
+f2cfbe9adc146052 float4 g=c;if(f.x>s)g=t;return float4(g.xyz,1);
+60da1220fd2b43c8 float4 g=c*d;if(f.x>s)g=g*2;return float4(g.xyz,1);
+9d3d4ae940291d73 float4 g=c;if(f.x>s)g.xyz=g.xyz*2;return float4(g.xyz,1);
+7217e761276bc3fb float4 g=t;if(f.x>s)g.xyz=g.xyz-c.xyz;return float4(g.xyz,1);
+235b6b76eb7555f0 float4 g=c;if(f.x>s)g=t*u;return float4(g.xyz*x,1);
+13c087f809a11db8 float4 g=c;if(f.x>s)g=u;return float4(g.xyz,1);
+f6e1d15c872b1f5e float4 g=t;if(f.x>s)g=(g+c)*u;return float4(g.xy,0,1);
+84cb6307858ce304 float4 g=t;if(f.x>s)g=g*u;return c*g.w;
+039a47679849d9db c*(x>s?s:f.y*f.x+r)
+232955e8b01e8cb3 c*(x>s?1:x*r+s)
+b6a18b2137c48ec7 float4 g=v;if(x>s)g=c*u;return g;
+e12806cb96cb02fd c*(x>s?sqrt(x):r)
+87d97cdbb81c4b1e x>s?(c+u)*d:(d+v)*c
+a1b7a11484e616ee x>s?c*u+d:v
+bbb9421625c868e5 c*(x>s?x*s:r)
+2a0293d17cef5c9e x>s?dot(c,d)*u:v
+ef05770002e2a4a9 x>s?t*u:0
+d26a2d03e9d3ba05 float4 g=v;if(x>s)g=(c+u)*d;return g;
+37817729fd6a6e7b x>s?c*u+v:d*v
+cf084e2869f5225c float4 g=v;if(x>s)g=(c+u)*d*s;return g;
+14185b3d18c5dea2 x>s?t*u*c:t
+ebd5ca160d0b9680 x>s?dot(c,d):0
+23af148f4ccb68ae x>s?(t-0.5)*s+0.5:t
+877ac7b2293367e1 x>s?c/s:v
+c565513c099e165d float4(x>s?dot(t.xyz,l):t.xyz,t.w)
+d6a4b3e11870d478 x>s?d*v:(c+u)*d
+c155184998e918ae x>s?length(c):v
+b39adfce23bfaaa2 t*(x>0?sqrt(x):0)
+f8e49a31e9858512 t*(x>0.5?1:x*2+s)
+fdf8dae9b8525cb6 x>s?c/2:v
+bf5248a7ba8929e2 x>s?normalize(c):v
+58e34f8c81fe23bf x>s?abs(c):v
+9ce14bdb9bb34851 x>s?c.zyxw*u:v
+a9c2c5fa006800a9 float4 g=t;if(x>s)g=(g+v)*u;return g*t;
+8ba85e27cadef7ce float4 g=t;if(x>s)g.xyz=(g.xyz+l)*s;return float4(g.xyz,1);
+3808b9f097276214 float4 y=t*u;if(x>s)y=(y+v)*d;return y;
+05a75c9398db8766 float4 g=t;float y=x*s;if(x>s)g*=y;return g;
+6204008310a2de66 float4 y=c*d;return x>s?y*u:t;
+90519ec3b97f9a4f float4 g=t;float4 y=c*d;if(x>s)g=y;return g;
+94163bd08111588a float4 g=u;if(x>s)g=(c+v)*s;return g*d;
+dfed410dfb9452bd float4 y=t*c;if(x>s)y=(y+v)*u;return y;
+7ae04fb9acc5f250 float4 y=t+u;if(x>s)y=lerp(y,c,s);return y;
+8394f8c5634d86eb t*w.x
+d7e91e546fe65ba1 t*(f.x>w.x?0.4:1)
+46d0dc9d7ebc544b (t+u)*w
+0ece2ae33b028cad max(t,w)*c
+9e21b1c62035a641 float4 g=t*c;float4 y=w*d;return float4(g.xyz*y.xyz+u.xyz,g.w*y.w);
+18473287364db8ed (t-w)*s+w
+da1a8411c10b9460 t*(1-w.x)
+eb98767f798e4312 t<0.5?t*w:t+w
+f8c42148a1fb8f7b t*w.x*s
+6a5ce2b68d35ca9b float4 g=t*c;float4 y=w;return float4(g.xyz*y.xyz*2,g.w);
+0d195e2c99a2928e t*(w.x>s?s:r)
+17df171c2f362ad9 w*t
+443ce299acca3f89 float4 g=t*c;float4 y=w;return float4(g.xyz*y.xyz+u.xyz,g.w*y.w);
+575ad3e73613d24b float4 g=t*c;float4 y=w;return float4(g.xyz*y.xyz+u.xyz,y.w);
+4a7679b750219b3e t*(w-s)
+97d09ed228afa7c7 t*(w+u)
+d3504393e5bd91ef w+t
+843c266a09960599 (w+u)*t
+63a577140b9bdca1 (t+s)*(w+r)
+b01f21a270a4dd9a float4 g=t*c;return g*g.w+w;
+f519261df5a9c280 float4 g=t*c;float4 y=w;return float4(g.xyz*y.xyz+u.xyz,1);
+71ef0d2bf7095823 float4 g=t*c;float4 y=w;return float4(g.xyz+y.xyz*s,g.w);
+588d2158c7f45607 float4 g=t*c;float4 y=w;return float4(y.xyz+g.xyz,g.w);
+c884689a0a350759 float4 g=w*c;return g*g.w+t;
+8442f733bde6db26 w+t.x*c
+a49a4e4ef5d983cb float4 g=t*c;float4 y=w*d;return float4(g.xyz+y.xyz,g.w);
+d9eb61b5c2be8bd5 lerp(t*c,w,s)
+3832cee794eacdd1 float4 g=t*c;float4 y=w*d;return float4(g.xyz*y.xyz,g.w*y.w);
+743834f8506f66b2 float4(t.xyz*c.xyz*w.xyz+u.xyz,t.w*w.w)
+0c0eadf946b8506b float4 g=t*c;float4 y=w;return float4(g.xyz+y.xyz*s,g.w*y.w);
+4da5485506834cf9 float4 g=t*c;float4 y=w;return float4(g.xyz*y.xyz+u.xyz,g.w);
+dd4a6135a438994b t*c*w+u
+5ba972d1748fa595 float4 g=t*c;float4 y=w;return float4(g.xyz*y.xyz+u.xyz,y.w*s);
+4838396ea0d30f65 float4(t.xyz*c.xyz*w.xyz+u.xyz,c.w)
+b9fcf8d64d2ee337 t*c+w*s
+f53a842b81a2f01f float4 g=t*c;float4 y=w;return float4(g.xyz*y.xyz,y.w);
+3aca18dec1c019bd float4 y=w+0;float4 g=t*c;return float4(g.xyz*y.xyz+u.xyz,g.w*y.w);
+b52a76b1a51627cf float g=dot(t.xyz,l);return float4(w.xyz*g+l,w.w*g);
+c251d51dbbeefa56 float4 g=t*c;return float4(g.xyz*w.w,g.w);
+35328348de88c564 float4 g=t+u;return float4(g.xyz*w.xyz,g.w*w.w);
+dfe6f26cc0c34e11 float4 g=t*c;return float4(g.xyz*g.w+w.xyz,w.w);
+d122be9c3d24b75d float4 y=w;float4 g=t*c;return float4(g.xyz*y.xyz+u.xyz,g.w*y.w);
+c4cf768e28dba909 float4 g=t*c;return float4(g.xyz*w.xyz,w.w*g.w);
+eb51857444ba75bf float g=dot(t.xyz,l);return float4(w.xyz*g,g);
+8075016d41bec804 float4 g=t*c;return float4(g.xyz*w.xyz*g.w,1);
+6a5b3d27fad8b260 float4 g=t*c;return float4(g.xyz*g.w+w.xyz,1);
+bd9c8878c620ac83 float4 g=t*c;return float4(g.xyz*w.xyz+u.xyz,g.w*w.w);
+9781c5403005fba7 w*(t.x>s?s:r)
+5e1dfaa48437620a float4(w.xyz,t.x>0.5?1:0)
+9a9de7d11eb70320 w.w>0.5?t:w
+b8d50b4bec1c5f4d t.w>w.w?t:w
+26e5f250d52af8d5 w*(t.w>0.5?1:0)
+ab6f645a3e0a6f7c t.x>0.5?w:0
+a580c018f6eccceb w.w>0.5?w:t
+d6d81e7ca456daf9 w*c*(f.x>t.x?s:r)
+13919221ee26e594 t.w>0.5?t:w
+df364535bd67668a float4(w.xyz*(f.x-s>t.x?0.5:1),1)
+6cdeebce41b573cc float4(w.xyz*(f.x>t.x?s:r),1)
+83a7bd7bb060bc2f (x>s&&f.x<r)?t:c
+ecab7a71bbf32cd1 (x>s||f.x<r||f.y<r)?u:v
+a561df9ba6cd8503 (x>s&&f.x<r)?u:c
+9da99f33b8ea314b (x>s&&f.x<r)?t:0
+ae37eb8c0a9f34eb (s>0||x>r)?t:c
+36cbcd5da3a30b61 (x>s&&f.x<r)?t*u:t
+3c0c56511be8e591 (x<0||x>1||f.x<0||f.x>1)?0:t
+2d7ac5bee38b7e2b (x>s&&f.x<r&&f.y<r)?u:v
+d6b28ecb2c301667 (x>s||f.x<r)?c:u
+796c24ce3d5f8206 (x>s&&f.x<r)?c:u
+968cba6553e5d5d2 (x>s||f.x<r)?0:t
+eea97a3e2e812efa (x>s||f.x<r)?t:1
+9c36030aaed5c9bf (x>s)?t:t*u
+b97f8dbec8ab6276 (x>s)?t:w
+536fce852d3fe461 (x>s)?t*u:t
+0cbbc451d022024a (x>s&&f.x<r)?t:t.zyxw
+0a24fd4f826e30fd (x>s&&f.x<r)?t.zyxw:t
+60511f7d83c67424 (x>s||f.x<r)?t:t*u
+3f271e3baab8d8f8 (x>s)?0:t
+586e5f4d0f7c6410 (x>s&&f.x<r&&f.y>0)?t*u:t
+e1fbe481df8f2d02 (x>s&&f.x<r)?c:t*c
+6e27bd39958c220e (x>s)?c:t*c
+9ecf400597c4db6a (x>s||f.x<r)?t*u:t
+511b104bceb33d61 (x>s&&f.x<r&&f.y>0)?t:0
+ec1055cb982d24a9 (t.w>0.5&&dot(t.xyz,l)>r)?t:v
+6ab47c0616228fe0 (x*x>r&&f.x*f.y<s)?t:v
+e7cfbc0ede48952b (x>r&&sqrt(x)<s)?t:0
+3cd4933f26e75619 ((x>s&&f.x<r)?u:0)+t
+555fa62393944580 float4((x>s&&f.x<r)?t.xyz:0,t.w)
+b7c4cfee16074ffb (length(f)>r&&length(f)<s)?u:0
+402f5fa3adb4bf60 (x*s>r&&f.x+r<s)?u:v
+1ec81ce8fec47f80 (dot(c,d)>r&&dot(c,a)<s)?u:0
+4662261ea34fbfa6 float4((x>s&&f.x<r)?t.xyz:l,1)
+682fc577ab7478bc (sqrt(x)>r&&f.x<s)?u:v
+ea8fd0cf7e6c022c ((x>s&&f.x<r)?u:1)*c
+00e23cc4b6fa8fe5 (x*s>r&&f.x+r<s)?t:0
+5a4b3fb89a30df0b ((x>s&&f.x<r)?t:1)*c
+f63ccdae04bb250d float4((x>s&&f.x<r)?t.xyz:w.xyz,t.w)
+3a48595017a40fe2 float4((x>s&&f.x<r)?t.xyz:1,0)
+2b1cce24220a1086 float4((x>s&&f.x<r)?c.xyz:d.xyz,t.w)
+ef3ead39a42e3107 float4((x>s&&f.x<r)?c.xyz:d.xyz,s)
+4edc9820963fe1ff float4((x>s&&f.x<r)?u.xyz:0,t.w)
+51db6484b10e63f2 float4((x>s&&f.x<r)?c.xyz:v.xyz,t.w)
+8b2a6aa9f7b6f3c6 float4((x>s&&f.x<r)?t.xyz:0,t.w*s)
+62fb97b064ada025 ((x>s&&f.x<r)?t:0)*u
+10e3dd908e3af7b3 float4((x>s&&f.x<r)?c.xyz:d.xyz,x)
+776be173bc4d2284 float4((x>s&&f.x<r)?u.xyz:v.xyz,t.w)
+c7e35259c88c124c ((x>s&&f.x<r)?c:d)*u
+0f9348aa61282ac1 float4((x>s&&f.x<r)?u.xyz:v.xyz,t.w*c.w)
+e3054fafec686c54 float4((x>s&&f.x<r)?c.xyz*s:c.xyz,c.w)
+ef38a0d1db2b40b4 float3 g=t.xyz;if(x>s)g=lerp(g,l,s);return float4(g,1);
+5281a59e644f3c9f float4 g=t;if(x>s)g.w*=s;return g;
+c93e4e45029b4fb1 float4 g=t;if(x>s)g=lerp(g,u,s);return g;
+5e12cfcfa9dd57f6 float4 g=t;if(x>s)g=dot(g.xyz,l);return g;
+e70a89598af6659a float4 g=c;if(x>s)g.xyz=1-g.xyz;return g;
+e8bb3860e4c562f9 float4 g=t;if(x>s)g.xyz=g.xyz*l+s;return g;
+0541e5f53efba541 float4 g=t;if(x>s)g.xyz=1-g.xyz;return g;
+76fcd042c8ddff2f float4 g=t;if(x>s)g=g*u+v;return g;
+d11dec6157c4ad62 float4 g=c;if(x>s)g.xyz=dot(g.xyz,l);return g;
+ee81ea3815a04876 float3 g=t.xyz*l;if(x>s)g*=c.xyz;return float4(g,1);
+88cb9c457391de90 float4 g=t;if(x>s)g=dot(g,u);return g;
+7a827c56dfc56131 float4 g=c;if(x>s)g=1-g;return g;
+71c219f35ee9f8de float4 g=t*c;if(s>0)g.xyz=(g.xyz-0.5)*r+0.5;return g;
+01f554c37dd78ee5 float4 g=t;if(x>s)g.xyz+=c.xyz;return g;
+a261cffa03d044af float4 g=t;if(x>s)g.xyz=g.xyz*g.xyz;return g;
+8c90ed9ff45fe961 float4 g=t;if(x>s)g.xyz=(g.xyz-0.5)*2;return g;
+b1b3d8ec918fce9f float4 g=t;float y=x*s;if(x>s)g.xyz*=y;return g;
+c5597d4917c7ff6b float4 g=t;if(x>s)g.xyz=1-g.xyz*s;return g;
+4650cade067af4fc float4 g=t;if(x>s)g.xyz=lerp(g.xyz,c.xyz,x);return g;
+ac326686b1f4288b float4 g=t;float3 y=c.xyz*d.xyz;if(x>s)g.xyz=g.xyz*y+l;return g;
+3a2424b623cebe0f float4 g=t;if(s>0)g.xyz*=l;return g*c;
+52c2b71c259837f7 float4(x>s?u.xyz:t.xyz,c.w)
+ac91018f9b3f4f04 float4(s>0.5?u.xyz:t.xyz,t.w)
+dbb5cbdc5a0790be float4(x>s?t.xyz*u.xyz:t.xyz,t.w)
+818931ce08217e83 float4(t.x>0.5?u.xyz:0,t.w)
+bacab7355ec53818 float4(x>s?u.xyz:v.xyz,c.w)
+9002c7521bb6db7b float4(x>0.5?t.xyz:u.xyz,t.w)
+f85f6538e9adc00e float4(s>0.5?c.xyz:u.xyz,t.w)
+737433804200864f float4(dot(c.xyz,l)>s?u.xyz:t.xyz,t.w)
+1241f9ca833cf403 float4(x>s?t.xyz*c.xyz:t.xyz,t.w)
+7da639ab1e07dbde float4(x>0.5?c.xyz:d.xyz,t.w)
+35e5a78b4e2e9180 float4(x>0.5?c.xyz:u.xyz,t.w)
+d0c535f3476c4a13 float4(x*s>r?u.xyz:v.xyz,t.w)
+c6413ec06ad4bc6d float4(x>s?u.xyz:v.xyz,s)
+3c6dc4c60ab356e4 float4(x>s?u.xyz:v.xyz,w.w)
+7901e6a96a19c52f x>s?c:float4(0,0,0,1)
+2b1cb1277d914c2a x>s?float4(1,1,1,1):float4(0,0,0,1)
+659d3ea42e324921 x>s?float4(0.3,0.2,0.1,1):u
+a070a93b1f6ca184 x>s?float4(0.2,0.3,0.4,1):float4(0.5,0.6,0.7,1)
+9f9d2a0635c5c718 x>s?0:float4(1,1,1,1)
+84586466b55f6824 float4((x>s&&f.x<r)?c.xyz:1,1)
+26accb262c25a2e5 float4(x>s?float3(1,0,0):t.xyz,t.w)
+8024cfc803a3da4e (x>s&&f.x<r)?float4(0.3,0.5,0.2,1):t
+e75bab54e78e8be7 x>s?float4(1,0,0,1):u
+c134fef1d593bf35 x>s?float4(1,1,0,1):t
+55a0d2e212cafd0c float4(x>s?float3(1,1,1):float3(0,0,0),1)
+126294dc50bf5a45 x>s?float4(1,0,0,1):float4(0,0,1,1)
+4a1b9cb42c997e95 (x>s&&f.x<r)?float4(0,0,0,1):t
+f8010351d3f94cfb x>s?float4(0,1,0,1):float4(1,0,0,1)
+b76a5535885243b5 float4 g;if(t.x>s)g=u*f.y+d;else g=(t+v)*s+t;return g*c;
+2fd16ae0a8ae29ff (uv.x<r)?c:saturate((t*d.w+d)*x)
+f6b3942eb501df6a float4 g=a;if(dot(t.xyz,l)>s)g.xyz=(g.xyz*d.w+d.xyz)*0.5;return float4(g.xyz,1);
+abf52365713c5308 (t.x>s)?(u-0.5)*s+0.5:max((saturate(d*d.w)),d)
+498d45202bc36b1e (f.x>s)?1-(saturate(c*d.w)):1-t
+1b5a5d06156ac735 t*(x>0.5?1:(x+s)*r)
+fd0199c46395e3ce float4 g=((f.y<0.5)?1:saturate(a*u.w));return g*s;
+a53e45d7d8677f52 (c.w>s)?a*x:1-(max(v,c))
+b7300d84cd5fbb05 float4 g=t;if(t.w>0.5)g=saturate(g*u.w);return float4(g.xyz,1);
+adde1227e18ba877 float4 g=d;if(c.w>s)g.xyz=(g.xyz-0.5)*r+0.5;return g;
+1ebbfa8a005ab7af x>s?float4(0,0,0,1):float4(1,1,1,1)
+e9476d1977641cce (x>s)?u+c:(v*0.5)*x+t
+2261af5d5425da06 float4 g=u*f.x;if(f.x>s)g=u+(saturate(a*u.w));return g+d;
+efbb2469bf41b9c5 float4 g=t*a;if(t.x>s){g.xyz=g.xyz*0.5;g.w=sqrt((1-f.y));}return g*c;
+e191fcc2d62ee48a (x>s)?((lerp(c,t,r))-0.5)*f.x+0.5:v*r+(saturate(u*r))
+8050acd86380945e (x*x>r&&f.x*f.y<s)?t:0
+dc0647f492bfa1bd float g=x*t.w;if(f.x>s&&x*s>r)g=(c.w*0.5)-r;return float4(c.xyz*g,1);
+c9e9396bdd891f8f float4 g=t*a;if(s>0.5)g=(t-0.5)*d.w+0.5;return g+d;
+c9e09ad0b4a56133 (t.w>0.5)?d*c.w+(d*a):v
+2a5541188b4290e0 float g=s*c.w;if(t.x>s||x>s)g=lerp(s,r,f.x);return float4(c.xyz*g,1);
+127e5ef19284f0a0 (s>0.5)?(t*u)*c:lerp((u*f.y+c),t,c.w)
+b5606f4107eca4bb float4 g=d;if(f.x>s)g=saturate(g*x);return g*c;
+90bb2f3afc0a3311 (t.w>0.5)?d:t+a
+3aede1f618c25ca1 float g=((uv.x<r)?(x-0.5)*r+0.5:r-r);return c*g;
+7c86ac8a7904562c float3 g=((x>0)?dot(u.xyz,w.xyz)*u.xyz:(c.xyz*t.w+d.xyz)*t.w);return float4(g,1);
+0efe051498a45986 float4 g=((t.w>0.5)?(1-a)*(saturate(v*x)):(d*u)*s);return g;
+123bf90f806cc5cc float4 g=a*v;if(t.w>0.5&&s>0.5)g.xyz=t.xyz*d.w;return float4(g.xyz,1);
+44e9c94176471bd4 (f.x>s)?(1-u)*c.w+(max(t,t)):max(a,a)
+d60f41c1c055ccd8 float4 g=c;if(f.x<r)g.xyz=(d.xyz-c.xyz)*0.5;return float4(g.xyz,1);
+58ae48160efe38b1 float4 g=t;if(uv.x<r)g.xyz=(g.xyz-0.5)*d.w+0.5;return g+d;
+4f6fb1a79be9305e float4 g;if(x*s>r)g=lerp(a,t,s);else g=((d-t)-0.5)*c.w+0.5;return g*s;
+9eb5ed0f0beb71fd float4 g=c;if(x>0||uv.x<r)g.xyz=g.xyz-l;return g;
+9bda98424805fe64 float4 g=((dot(t.xyz,l)>s)?saturate(t*f.y):lerp(u,t,r));return g;
+d927c2cf338e9e76 (x>0||f.x>0)?u:v
+e4e27ed4413d167a float4 g=u;if(dot(t.xyz,l)>s)g.xyz=dot(t.xyz,d.xyz);return float4(g.xyz,1);
+aa245c3b8b41cccb float3 g=((uv.x<r)?lerp(c.xyz,c.xyz,f.x):u.xyz);return float4(g,1);
+8e15d90c52d104c2 float4 g=a;if(x>s)g=1-(g*0.5);return float4(g.xyz,1);
+a25fd3100ccfc1c2 float4 g=a;if(f.x<r)g.xyz=lerp(l,t.xyz,d.w);return g;
+f666a2608a32ec7f float4 g;if(f.y<0.5)g=1-(t+v);else g=v*d;return float4(g.xyz,1);
+c6dc67d6aedafefe (t.w>0.5&&dot(t.xyz,l)>r)?t:0
+4c65ce48a184198b float4 g=u*d;if(uv.x<r)g.xyz=saturate(g.xyz*f.x);return g*u;
+f687d03f02dbc6aa float3 g=w.xyz*x;if(x>s||s>0.5)g=d.xyz*w.xyz;return float4(g,1);
+3f47b062e7f4d585 float g=f.x;if(x*s>r&&x>s)g=t.w*(dot(w.xyz,l)*s);return float4(g,g,g,1);
+20087f237fd4fcea float4 g=c;if(x>s)g=(g+u*s)*d;return g;
+5b086670f3b8093e float4 g=u;if(x*s>r)g=(c-0.5)*t.w+0.5;return g+d;
+f816636c66de5385 float4 g=a;if(f.x<r)g=lerp(g,u,t.w);return g;
+999e7bfdc30eaa56 float g=x*u.w;if(t.w>0.5)g=f.y*0.5;return float4(g,g,g,1);
+dffbe98e2959caae (f.x>s&&f.x<r)?(lerp(u,v,s))*c.w+u:max((u*r),a)
+3bde7df1f736b959 float4 g=a*t;if(x>s)g.xyz=dot(u.xyz,u.xyz);return g;
+03e91af417cd20b2 float4 g=c;if(x>s)g=d*x;return g*c;
+6ad8c577dfc68eb3 float g=r;if(s>0.5)g=(g-0.5)*f.y+0.5;return float4(c.xyz*g,1);
+a7d8e2f46c7ff272 (x>0)?t-a:a*(max(u,v))
+0018d7efa171df56 float4 g=d*d;if(t.x>s||f.y<0.5)g=1-g;return g*s;
+86b3d0fe2a75abc7 x>s?saturate(c):v
+4d8b46ad7d93067d float g;if(t.x>s)g=dot(t.xyz,t.xyz)*s;else g=(t.w-r)*c.w;return float4(g,g,g,1);
+f3748055d6b0e266 float3 g=c.xyz;if(t.x>s&&f.x<r)g=g*f.x;return float4(g*c.xyz,1);
+a7229a5ca25c30e7 float4 g=d*t.w;if(f.x<r)g.w=pow(t.w,r);return g;
+ab4092a40aed262a (x>s)?1-(c+u):saturate((saturate(t*d.w))*d.w)
+6edcd35e4bebe705 float4 g=((x>s&&s>0.5)?((v*x+a)-0.5)*s+0.5:1-((c-0.5)*c.w+0.5));return g*s;
+2e343e5a4d7eaef4 float4 g=c;if(f.x<r||uv.x<r){g.xyz=(max(g.xyz,w.xyz))+g.xyz;g.w=x/r;}return g;
+07c89d02c2d808f4 (f.y<0.5&&c.w>s)?c*f.x:(d*0.5)*(max(t,d))
+4c237c5fd2a1ab31 float4 g=a;if(dot(t.xyz,l)>s&&s>0.5)g.xyz=g.xyz-c.xyz;return g*c;
+f3836d53271b67ec float g;if(x*s>r)g=c.w+t.w;else g=d.w*d.w+s;return float4(c.xyz*g,1);
+d9da837bc490f852 float4 g=((s>0.5)?saturate((v+u)*f.y):a*u.w);return g;
+3bcf7496842217c5 float4 g=((uv.x<r)?c-u:saturate(c*d.w));return float4(g.xyz,1);
+e6447a79b521a4d5 float4 g=c;if(x>s)g=(g+v)*u;return g*u;
+23efaf9328aea8cb float4 g=t;if(t.x>s||f.y<0.5)g=g*(lerp(g,v,s));return g*s;
+e695d3955e7f3a41 float4 g=v;if(f.y<0.5)g.xyz=1-c.xyz;return g*c;
+1e92635dfe011d49 float3 g=l*x;if(x>s)g=dot(g,u.xyz)*u.xyz;return float4(g,1);
+b7d06ca38327c4ef float4 g=((c.w>s&&t.x>s)?a*f.y+d:(v-d)*t.w+a);return g;
+6cb3b240cb7afe82 (x*s>r&&uv.x<r)?max((max(d,t)),v):u
+3d2b3c4dcfec1998 float4 g=t*v;if(t.x>s||uv.x<r)g=v*s;return g*c;
+cafdd9c8ece2f6cc float4 g=t;if(x>s)g.xyz=g.xyz*2-1;return g;
+0e6d8708404ce88d float4 g=d;if(dot(t.xyz,l)>s)g=saturate((saturate(g*c.w))*t.w);return g*s;
+a5017bb998565f3a (f.x<r)?saturate(v*t.w):c-t
+c751f1541affaf19 float4 g=((t.w>0.5)?(u*f.x+t)*f.x:c*t);return float4(g.xyz,1);
+3b7d656bf3112fea (x*s>r&&f.y<0.5)?lerp(a,d,f.y):(1-v)*0.5
+be170ed8b4c5dadf float4 g;if(s>0.5)g=saturate((saturate(d*r))*f.y);else g=(c-0.5)*d.w+0.5;return g;
+eceb9629bcb8b43c (f.x>s)?((d-0.5)*t.w+0.5)-u:d-a
+e1f1bdbf65b4dff0 float4 g=c;if(x>0)g=t*t.w+(max(g,d));return g;
+186b449651d9a7b1 float3 g=((f.x>s)?w.xyz*t.w:dot(w.xyz,d.xyz));return float4(g*c.xyz,1);
+0264bbdfff29e984 float4 g=t*c;if(t.x>s)g.xyz=dot(l,d.xyz);return g*u;
+78a7076ec41365bc float3 g;if(uv.x<r)g=(max(l,u.xyz))*d.w;else g=lerp(c.xyz,u.xyz,f.x);return float4(g,1);
+b85656cb6547bcd0 float4 g=t*c;return float4(g.xyz*w.w+w.xyz,g.w);
+3a5ff545f66c46ca float4 g=u;if(uv.x<r)g.xyz=saturate(w.xyz*f.x);return float4(g.xyz,1);
+4f398092e6f13647 float4 g;if(x>0&&c.w>s)g=1-(1-d);else g=v*0.5;return float4(g.xyz,1);
+1a66a1cbce58490d float3 g=d.xyz;if(uv.x<r||f.x>s)g=max(l,u.xyz);return float4(g,c.w);
+d540be12e094b32f float4 g=d*a;if(dot(t.xyz,l)>s||c.w>s)g.xyz=dot(d.xyz,w.xyz);return g*u;
+3d446b4c8c84f546 x>s?float4(0,0,0,1):c
+8110137f0fcbffe1 float4 g=d*u;if(x*s>r)g=lerp(g,a,x);return g*u;
+0088b26b1729854d float4 g=v;if(f.x<r||f.y<0.5)g=((lerp(c,t,u.w))-0.5)*s+0.5;return g;
+4ed07f897949d01d float4 g=a*v;if(s>0.5&&x>0)g=lerp(a,a,f.y);return g*u;
+58d298c021c4b851 (s>0.5)?lerp(t,a,c.w):lerp(d,c,u.w)
+e38d1f830127275b (f.x<r)?t+a:lerp(a,t,x)
+2d6f8c492b8afba9 (x>s&&f.x<r)?u:float4(0,0,0,1)
+50b739a1a7a9a095 x>s?t*u*c:0
+31cfc3c10536cd31 (f.x<r&&dot(t.xyz,l)>s)?t-a:c
+7bf1a2f419e9ef70 float4 g;if(dot(t.xyz,l)>s)g=c+u;else g=(v-0.5)*r+0.5;return g*s;
+3bb16703daea1393 (t.w>0.5||uv.x<r)?(c*0.5)*0.5:1-c
+973ff579373bbef7 (t.w>0.5)?((d-a)-0.5)*x+0.5:a*0.5
+c89747b6346e48c6 float g=s*c.w;if(t.w>0.5)g=dot(t.xyz,l)*g;return t*g;
+bb84fbea66f33b85 float4 g=d;if(x>0&&t.w>0.5)g.w=1-c.w;return g*c;
+81d1de3177a477a1 float g;if(f.y<0.5)g=f.x*x;else g=(r*0.5)*d.w;return float4(c.xyz*g,1);
+afebdb9ceaf0df56 float g;if(t.x>s||uv.x<r)g=x*0.5;else g=1-s;return float4(c.xyz*g,1);
