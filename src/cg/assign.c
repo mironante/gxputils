@@ -1280,6 +1280,27 @@ static int takes_texel_lane(const Web *w) {
     const Term *x = t->in[2].of->in[0].of;
     return (x->texel ? x->texel : x)->kind == TERM_SAMPLE;
 }
+/* Whether the step computes one lane from a varying that nothing else reads: the number takes the place of that. */
+static int takes_input(const Assign *a, const Step *x) {
+    const Web *w = x->web;
+    if (!w || w->bank != BANK_NONE || !w->listed || w->words != 1 || w->half || w->flag || w->parted || w->chained || x->op == MOP_SAMPLE || x->op == MOP_MOVE || x->when) return 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        const Web *of = x->in[k].web;
+        if (!x->in[k].used || !of || of->bank != BANK_PA || of->listed || of->half || of->result || !of->term || of->term->kind != TERM_INPUT) continue;
+        for (unsigned l = 0; l < 4; ++l) {
+            unsigned reads = 0;
+            if (!(lanes_read(x->in+k,of)>>l & 1)) continue;
+            for (uint32_t i = 0; i < a->steps->count; ++i) for (unsigned m = 0; m < 3; ++m) reads += lanes_read(a->steps->items[i].in+m,of)>>l & 1;
+            if (reads == 1) return 1;
+        }
+    }
+    return 0;
+}
+/* The last lane of a color that is converted right behind a discard takes what the other values leave. */
+static int is_early_alpha(const Web *w) {
+    const Term *t = w->term;
+    return w->half && !w->chained && t && t->kind == TERM_COPY && t->base == BASE_HALF && t->width == 1 && t->in[0].of->base == BASE_FLOAT && t->users.count == 1 && t->users.items[0]->kind == TERM_COPY && t->users.items[0]->color;
+}
 static uint32_t last_write(const Assign *a, const Web *w) {
     uint32_t last = 0;
     for (uint32_t i = 0; i < a->steps->count; ++i) if (a->steps->items[i].web == w) last = i;
@@ -1384,6 +1405,7 @@ static void place_webs(Registers *r) {
         Web *w = a->steps->items[i].web;
         if (!w || w->bank || w->listed) continue;
         w->listed = 1;
+        if (!a->secondary && is_early_alpha(w)) w->chained = 1;
         w->parted = (uint8_t)(!w->last && is_separable(a,w));
         *PUSH(a->cg,list) = w;
     }
@@ -1392,6 +1414,7 @@ static void place_webs(Registers *r) {
     if ((samples || a->p->cg->fragment) && !a->secondary) { /* every part on its own, the last one first */
         for (uint32_t i = list.count; i-- > 0;) if (!list.items[i]->parted && is_coordinate(a,list.items[i])) { place_lanes(r,list.items[i],0,list.items[i]->words); list.items[i]->chained = 2; }
         for (uint32_t i = 0; i < list.count; ++i) place_pair(r,list.items[i]);
+        for (uint32_t i = a->steps->count; samples && i-- > 0;) if (takes_input(a,a->steps->items+i) && first_write(a,a->steps->items[i].web,15) == i) place_lanes(r,a->steps->items[i].web,0,1);
         for (uint32_t i = a->steps->count; i-- > 0;) {
             Web *w = a->steps->items[i].web;
             unsigned mask = a->steps->items[i].mask;

@@ -1499,7 +1499,7 @@ static uint64_t *internal_live(const Encoder *e) {
 
 /* The wait for a result stands before its first use, moved up above the live
  * range of internal registers. It also completes every earlier request, so
- * requests with the same position share it. The counters alternate, from zero in every block. */
+ * requests with the same position share it. The counters alternate, from zero in every block and behind a discard. */
 static void add_waits(Encoder *e) {
     WordList *ws = &e->words;
     uint32_t n = ws->count, requests = 0;
@@ -1546,7 +1546,7 @@ static void add_waits(Encoder *e) {
             counter ^= 1;
         }
         if (i == n) break;
-        if (i && (ws->items[i].label || word_op(e,ws->items+i-1) == MOP_BRANCH)) { begin = i; counter = 0; }
+        if (i && (ws->items[i].label || word_op(e,ws->items+i-1) == MOP_BRANCH || word_op(e,ws->items+i-1) == MOP_KILL)) { begin = i; counter = 0; }
         Word *w = PUSH(e->cg,out);
         *w = ws->items[i];
         if (place[i]) {

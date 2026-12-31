@@ -155,6 +155,8 @@ struct Term {
     uint8_t weighs;     /* registers of a uniform value when the main program is ordered, see note_weights */
     uint32_t readers;   /* operations of both programs that read this value, see note_weights */
     Term *old_product;  /* the product of others that this sum computes again */
+    uint8_t numbered;   /* the operations below it have their numbers, see note_needs. The searches there leave no other mark in place */
+    uint32_t need;      /* the operation that reads it first when the program is evaluated, counted from one */
     uint32_t rank;      /* one more than the place among the values that the main program reads from the secondary one */
     uint8_t stored;     /* computed into unified registers and then read like a variable */
     uint8_t summed;     /* a dot product that was a sum of products */
