@@ -254,6 +254,24 @@ def sources():
                                        "uniform float4 a) : COLOR { return tex2D(s,uv)*a; }"),
         ("texcoord_color", "fragment", "uniform sampler2D s : TEXUNIT0; float4 main(float4 c : COLOR0, float2 uv : TEXCOORD0) "
                                        ": COLOR { return tex2D(s,uv); }"),
+        # Colors that take their lanes from several variables of halves.
+        ("half_alpha", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.rgb,d.a); }"),
+        ("half_front", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.r,d.gba); }"),
+        ("half_texel_alpha", "fragment", "uniform sampler2D s; half4 main(half3 n : COLOR0, float2 uv : TEXCOORD0) : COLOR "
+                                         "{ half4 h=tex2D(s,uv); return half4(n,h.a); }"),
+        ("half_texel_lane", "fragment", "uniform sampler2D s; half4 main(half3 n : COLOR0, float2 uv : TEXCOORD0) : COLOR "
+                                        "{ half4 h=tex2D(s,uv); return half4(n,h.r); }"),
+        ("half_words", "fragment", "uniform sampler2D s; half4 main(half3 n : COLOR0, float2 uv : TEXCOORD0) : COLOR "
+                                   "{ half4 h=tex2D(s,uv); return half4(n.xy,h.zw); }"),
+        # What a discard reads stays in its register, and the color is put together behind it.
+        *((f"alpha_test{i}", "fragment", "uniform sampler2D s, t; float4 main(float2 uv : TEXCOORD0, float2 q : TEXCOORD1, "
+           "float4 c : COLOR0, float x : TEXCOORD2, uniform float a, uniform float b) : COLOR "
+           f"{{ float4 g=tex2D(s,uv), w=tex2D(t,q); if ({test}) discard; return {color}; }}") for i, (test, color) in enumerate((
+               ("g.a<0.5", "float4(g.rgb,1)"), ("g.a<0.5", "float4(g.gba,0)"), ("g.a<0.5", "float4(g.rgb,g.a*a)"),
+               ("g.a<0.5", "float4(g.rgb,(g.a-b)*a)"), ("g.a<0.5", "float4(c.rgb,g.a*a)"), ("c.a<0.5", "float4(c.rgb,c.a*x)"),
+               ("x<0.5", "float4(g.rgb,x)"), ("x<0.5", "float4(g.rgb,sqrt(x)*a)"), ("x<0.5", "float4(g.rgb,w.a)"),
+               ("x<0.5", "float4(g.rgb,w.a*a)"), ("w.a<0.5", "float4(g.rgb,g.a*x)"), ("w.a<g.a", "w*g.a"),
+               ("max(q.x,q.y)>0", "c"), ("min(q.x-a,q.y-b)<0", "g"), ("max(c.y,x)<0", "g*c")))),
     ):
         yield name, stage, text
     # Globals declared const are uniforms, and a shader may change its copy of one.
