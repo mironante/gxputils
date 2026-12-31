@@ -241,7 +241,7 @@ For a natural loop, the header dominates its back-edge sources (latches). The an
 Run `gxp_optimize_ssa(&graph, reads, read_count)` after `gxp_ssa_reads`. Supply the same outgoing read requests. The optimizer rewrites edges and requested IDs in place, retaining node indices. The caller may seed finite F32 literal inputs with `known` and `constant`. Rebuild C and C++ clients with the updated `GxpSsaNode` layout.
 
 - Follow the rewritten read IDs and emit nodes with `live` set. Known values are leaves even when their original operand edges remain in the buffer. The pass keeps side effects live, including branches and opaque operations. An empty read list requests only those effects and their dependencies.
-- The pass forwards unmodified same-format moves and packs, plus OR with an immediate zero. It revisits joins after forwarding and simplifies identical select arms, single-source phis and phis with bit-identical constants.
+- The pass forwards unmodified same-format moves and packs, plus OR with an immediate zero, which also copies a hardware constant as a word. It revisits joins after forwarding and simplifies identical select arms, single-source phis and phis with bit-identical constants.
 - Scalar F32 moves, additions and multiplications can fold when all inputs are known. The pass checks that the double result round-trips through float and skips non-finite values and nonzero subnormal results. It leaves half conversions, modified operands and fused operations explicit.
 - The CLI runs this pass for structured source generation. `gxputils ssa` remains the original register graph. The separate linear expression pass still uses `gxp_simplify_values`.
 

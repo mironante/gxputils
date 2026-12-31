@@ -217,7 +217,7 @@ All intermediate data lies in the memory of the caller, so the core still makes 
 | Area | Supported | Rejected |
 | --- | --- | --- |
 | Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions | Uniform structs and buffers, uniform arrays with computed indices, integer results in colors |
-| Control flow | Loops with constant counts, selections, `if` around one assignment of one operation, early `return`, `discard`, `clip` | Loops on uniforms, longer bodies, `&&` and `\|\|` in conditions |
+| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, lookups and further conditions inside the body of an `if`, conditions that join a `bool` uniform with others |
 | Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs | `tex2Dproj`, gradients, computed `half` coordinates, shadow compares, vertex textures |
 | Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS` | `DEPTH` outputs |
 
@@ -236,11 +236,21 @@ A variable that is read before it is written holds zero. The SDK reads whatever 
 
 The stages follow the file names: `lexer.c` and `parser.c` read the source, `lower.c` and `intrinsics.c` build one graph of single lanes, `rewrite.c` applies the fast-math rewrites, `select.c` and `encode.c` choose instructions and their order, `assign.c` assigns registers and `container.c` writes the file.
 
+### Selections and branches
+
+The SDK has three ways to choose between values, and the compiler picks them by the same rules:
+
+- `VMOVC` selects between two values that are both there.
+- When one value takes a single operation, that operation runs over the other value with a predicate. `if (x > s) g += u*k` is one predicated multiply-add, even if `u*k` could be computed once in the secondary program.
+- A value that takes two operations or more is computed behind a branch. Values that both sides read come before it, and values that only one side needs move into it.
+
+`a && b` becomes two tests, the second one with the predicate of the first. `a || b` uses the inverted predicate. A test comes first when that frees the varying it reads. If a later operation loads the same variable into an internal register, the test reads that copy.
+
 ### Recorded expressions
 
-The `expressions` test compiles 8,625 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 9,172 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84, and with selections between vectors about half. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 56, and with selections between vectors about half. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
