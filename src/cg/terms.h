@@ -168,6 +168,9 @@ struct Term {
     uint8_t halved;     /* an approved multiply-add of leaves, see select.c */
     uint8_t turned, shaped;
     uint8_t inside;     /* a join that stays in an internal register */
+    uint8_t starts;     /* a test that is the first part of a condition */
+    uint8_t branches;   /* a test in front of a branch */
+    uint8_t loads;      /* of such a join: one more than the operand of its operation on three lanes that is loaded into it with the last lane */
     uint8_t outside;    /* a join that never is internal */
     uint8_t own;        /* not computed into the join that reads it */
     uint8_t through;
