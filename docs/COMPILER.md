@@ -263,6 +263,14 @@ The results of a statement and of the one around it share their registers:
 - In `if (a) c *= d; else if (b) c *= u;` the first product is computed in front of the branch, in registers of its own, and its side only copies it.
 - A branch that leads to another branch goes to the target of that one.
 
+Vectors are put together where their first lanes are:
+
+- In `c.w = dot(c.xyz, l);` the dot product is written into the register that has the other lanes, when an operation has computed them. The third lane of a normal map takes the same way.
+- `uv + float2(a * b, 0)` is `float2(a, 0) * float2(b, 0) + uv`. The secondary program puts the uniform beside its constant. In `float2(0, a * b)` the constant is copied and the product computed beside it.
+- A dot product of two vectors with constants copies the second one.
+
+When the three internal registers are not enough, a copy of a variable gives its register back and later operations read the variable. A computed number is copied to a unified register. If that does not help, the vector that is needed longest lies in unified registers in the next attempt.
+
 The compiler follows every path through the branches at the end. It refuses a program when an operation would read a register that another one has replaced, a value that is computed later, or a predicate that belongs to another condition. When predicated operations are the reason, it first compiles the program once more without them.
 
 A lookup that the source makes only for one value stays behind the branch:
@@ -279,9 +287,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 13,826 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 14,843 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In random materials with light, fog and several lookups it is about 32, and 98 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
