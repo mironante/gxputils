@@ -217,7 +217,7 @@ All intermediate data lies in the memory of the caller, so the core still makes 
 | Area | Supported | Rejected |
 | --- | --- | --- |
 | Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions | Uniform structs and buffers, uniform arrays with computed indices, integer results in colors |
-| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic and lookups, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, further conditions inside the body of an `if`, two conditions that need a predicate at the same time |
+| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic and lookups, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, some forms of an `if` inside of another one, two conditions that need a predicate at the same time |
 | Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs. Behind a varying condition only plain `tex2D` | `tex2Dproj`, `tex2D` with explicit gradients, computed `half` coordinates, shadow compares, vertex textures |
 | Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS` | `DEPTH` outputs |
 
@@ -256,6 +256,15 @@ A statement that moves lanes under a condition depends on the first lane:
 
 Behind a selection, an operation on some lanes such as `c.a *= s` changes only these lanes in the register of the selected value.
 
+The results of a statement and of the one around it share their registers:
+
+- `if (x > s) { if (r > 0) c *= d; }` changes `c` where it is. The branch leads around the inner test and its predicated operation.
+- When the block still reads the variable, or when the inner statement starts from another variable, the result gets other registers. The other side of the outer statement then copies its value there.
+- In `if (a) c *= d; else if (b) c *= u;` the first product is computed in front of the branch, in registers of its own, and its side only copies it.
+- A branch that leads to another branch goes to the target of that one.
+
+The compiler follows every path through the branches at the end. It refuses a program when an operation would read a register that another one has replaced, a value that is computed later, or a predicate that belongs to another condition. When predicated operations are the reason, it first compiles the program once more without them.
+
 A lookup that the source makes only for one value stays behind the branch:
 
 - With a uniform condition all pixels of a quad take the same way, and the program reads the texture as usual.
@@ -270,9 +279,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 11,934 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 13,826 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
