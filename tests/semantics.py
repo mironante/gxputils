@@ -508,6 +508,19 @@ def sources():
         ("chosen_sum", "g=x>r?c*c+d.wwww:d; if (r>0) g=c; if (c.w<g.x) g=d;"),
         ("blended", "g=float4(c.xyz*d.xyz,1); g=lerp(g,u,s);"), ("blended_normal", "g=lerp(float4(normalize(c.xyz),0.5),u,2);"),
         ("power_dot", "g=pow(abs(d),0.5); g=c.xxxx*dot(g.xyz,c.yzw);"), ("own_lane", "g=d; if (r>0) g=c*g.xxxx+g;"),
+        # Vectors whose last lane comes from the others, and vectors with constants or lanes in another order.
+        ("last_lane", "g=c*u; g.w=dot(g.xyz,l);"), ("last_greatest", "g.xyz=c.xyz*u.xyz; g.w=max(g.x,max(g.y,g.z));"),
+        ("normal_map", "float3 n; n.xy=tex2D(T,uv).xy*2-1; n.z=sqrt(saturate(1-dot(n.xy,n.xy))); g=c*dot(n,l);"),
+        ("normal_flat", "float3 n=float3(tex2D(T,uv).xy*2-1,1); g=c*saturate(dot(normalize(n),l));"),
+        ("distance", "float2 k=abs(uv-0.5); g=c*(1-dot(k,k));"), ("constant_factors", "float3 k=float3(c.xy*2-1,1); g=d*dot(k,k);"),
+        ("other_order", "float3 k=c.xyz*2-1; g=float4(k.zxy,x);"), ("picked_lanes", "g=float4(normalize(c.xyw),1);"),
+        ("wave", "g=tex2D(T,uv+float2(sin(s+uv.y*8),0)*r);"), ("offset", "g=tex2D(T,uv+float2(x*s,0));"),
+        ("offset_second", "g=tex2D(T,uv+float2(0,x*s));"), ("offset_product", "g=tex2D(T,uv*2+float2(x*s,0));"),
+        # More values than there are internal registers.
+        ("fog", "g=tex2D(T,uv); g.xyz=lerp(g.xyz,l,saturate(x)); g*=s;"), ("light_map", "g.xyz*=x; g.xyz*=tex2D(T,uv).xyz*2;"),
+        ("fog_light", "g=tex2D(T,uv); g.xyz*=max(0,dot(c.xyz,l))+r; g.xyz=lerp(g.xyz,u.xyz,saturate(x)); g*=s;"),
+        ("material", "float3 h=normalize(l+normalize(d.xyz)); g.xyz+=pow(saturate(dot(c.xyz,h)),16); g.xyz+=u.xyz*pow(1-saturate(dot(c.xyz,normalize(d.wzy))),3);"),
+        ("tone", "g=tex2D(T,uv)*c; g.xyz=lerp(g.xyz,l,saturate(x)); g.xyz=g.xyz/(abs(g.xyz)+1);"),
         # Values that are read again and again. A search that follows every way would not come to an end.
         ("long", "g=g*u+max(g,d); g*=0.5; "*14),
         ("long_block", "if (x>s) { " + "g=lerp(g,g*u,x); "*14 + "}"),
