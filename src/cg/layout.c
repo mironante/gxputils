@@ -728,6 +728,7 @@ static void copy_tested(Program *p) {
         const Step *s = p->main.items+i/3;
         Read *r = p->main.items[i/3].in+i%3;
         int filled = i%3 < 2 && s->term && s->term->sparse == 4; /* a scalar operation that gives a constant as well */
+        if (filled && !(i%3) && s->term->replicated) continue; /* the first source selects any lane */
         if (!filled && !(i%3 && s->op == MOP_CHOOSE) && !(i%3 == 1 && s->op == MOP_TEST)) continue;
         if (s->op == MOP_CHOOSE) { /* one lane may be odd when the other value has no register or is odd as well */
             const Read *other = s->in+3-i%3;

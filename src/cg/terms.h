@@ -93,6 +93,15 @@ struct Term {
     uint8_t spread;     /* a copy of one uniform lane to all lanes that may stay in the register of that lane */
     uint8_t folded;     /* the test includes a sum or product, whose literals come from the pool */
     uint32_t turn;      /* one more than the number of the first test that needs this value */
+    uint8_t doubles;    /* a product that a sum computes again while others still read it */
+    uint8_t settled;    /* a texel whose coordinate only became a plain varying when its sum was folded */
+    uint8_t rewrites;   /* a copy of lanes to their own places that is kept */
+    uint8_t flips;      /* lanes of a row of ones that are negated behind the copy */
+    uint8_t replicated; /* a lane that a color repeats and its constant, whose operands repeat their lanes unless they are xyz1 */
+    uint8_t weighs;     /* registers of a uniform value when the main program is ordered, see note_weights */
+    uint32_t readers;   /* operations of both programs that read this value, see note_weights */
+    Term *old_product;  /* the product of others that this sum computes again */
+    uint32_t rank;      /* one more than the place among the values that the main program reads from the secondary one */
     uint8_t stored;     /* computed into unified registers and then read like a variable */
     uint8_t summed;     /* a dot product that was a sum of products */
     uint8_t widens;     /* a texel of halves that an operation on floats reads */
@@ -423,6 +432,8 @@ static inline int term_is_block(const Program *p, uint32_t place) { return place
 /* Whether the computation of a lane reads the value x, or a lane behind it when `below` is set. */
 int term_knows(const Term *t, unsigned lane, const Ref *x, int below);
 Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place);
+/* A row of ones in which the lanes of the mask are minus one. */
+Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place);
 Ref term_literal(Program *p, unsigned base, uint32_t bits);
 Term *term_constants(Program *p, unsigned base, const uint32_t *bits, unsigned width);
 /* The value of a literal lane or constant selector. Returns 0 for other lanes. */

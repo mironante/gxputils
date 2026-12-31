@@ -34,7 +34,7 @@ typedef enum {
     MOP_LOAD, MOP_STORE
 } MachineOp;
 
-typedef enum { TEST_COMPARE, TEST_ADD, TEST_MUL, TEST_AND } TestKind;
+typedef enum { TEST_COMPARE, TEST_ADD, TEST_MUL, TEST_AND, TEST_MIN, TEST_MAX } TestKind;
 
 /* Predicates in the order of the wide field. */
 enum { WHEN_ALWAYS, WHEN_P0, WHEN_P1, WHEN_P2, WHEN_P3, WHEN_NOT_P0, WHEN_NOT_P1 };

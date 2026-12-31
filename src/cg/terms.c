@@ -62,6 +62,22 @@ Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const 
     return t;
 }
 
+Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place) {
+    for (uint32_t i = p->terms.count; i-- > 0;) {
+        Term *t = p->terms.items[i];
+        if (t->kind == TERM_COPY && t->flips == mask && t->width == width) return t;
+    }
+    Ref one = term_literal(p,BASE_FLOAT,0x3f800000u), lane[4] = {one,one,one,one};
+    Term *t = add_term(p,TERM_COPY,BASE_FLOAT,width);
+    t->count = 1;
+    t->place = place;
+    t->in[0] = term_use(p,lane,width);
+    t->flips = (uint8_t)mask;
+    if (width < 3) t->stored = t->split = 1;
+    t->moves = 1;
+    return t;
+}
+
 Term *term_sample(Program *p, const Term *like, const Use *in, unsigned count) {
     for (uint32_t i = p->terms.count; i-- > 0;) {
         Term *t = p->terms.items[i];

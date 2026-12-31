@@ -312,7 +312,14 @@ static int encode_mad(const Encoder *e, const Instruction *i, uint64_t *w) {
     if (i->to != FORMAT_F32 || when == 255 || (three && mask > 7)) return 0;
     if ((!one && s[1].bank != BANK_INTERNAL) || (!zero && s[2].bank != BANK_INTERNAL)) return 0;
     *w = AT(3,59) | AT(when,56) | BIT(53) | AT(!three,52) | AT(3,47) | AT(mask,39);
-    if (!destination(e,&i->dst,6,1,22,w) || !operand(e,s,mask,0,6,table,entries,size,&c,lane)) return 0;
+    unsigned number = 0;
+    while (number < 3 && !(mask>>number & 1)) ++number;
+    number = three && s[0].bank == BANK_CONSTANT && (is_filled(s,mask,0x3f800000u) || is_filled(s,mask,0)) ? s[0].lane[number] : LANE_NONE;
+    if (!destination(e,&i->dst,6,1,22,w)) return 0;
+    if (number == LANE_0 || number == LANE_1) { /* a selector names the constant without a register */
+        c = (Code){1,2,0};
+        memset(lane,(int)number,4);
+    } else if (!operand(e,s,mask,0,6,table,entries,size,&c,lane)) return 0;
     for (unsigned k = 0; k < 3; ++k) {
         if (k || s[0].bank != BANK_CONSTANT) memcpy(lane,s[k].lane,4);
         if (three) lane[3] = LANE_NONE;
@@ -543,7 +550,7 @@ static int encode_test(const Encoder *e, const Instruction *i, uint64_t *w) {
     if (a->absolute || b->absolute || b->negative) return 0;
     *w = AT(lanes ? 15 : 9,59) | AT(i->when,56) | AT(r[0],42) | AT(r[1],40) | AT(r[2],39) | AT(a->negative,50);
     if (i->detail == TEST_AND) *w |= AT(3,18);
-    else if (real) *w |= AT(i->detail == TEST_COMPARE ? 14 : i->detail == TEST_ADD ? 2 : 13,14) | AT(!half,47);
+    else if (real) *w |= AT(i->detail == TEST_COMPARE ? 14 : i->detail == TEST_ADD ? 2 : i->detail == TEST_MIN ? 9 : i->detail == TEST_MAX ? 10 : 13,14) | AT(!half,47);
     else if (integer) *w |= AT(1,18) | AT(14,14);
     else if (i->from == FORMAT_U8) *w |= AT(2,18) | AT(8,14);
     else return 0;
