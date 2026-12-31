@@ -263,6 +263,14 @@ Non-dependent texture queries produce one `tex2D` before the primary body. A dep
 
 SDK 3.5 waits for a dependent read with the word `f920000000000000`. Bit 32 selects the counter, DRC0 or DRC1, of the preceding sample or load. Bit 43 is NoSched. The listing prints `SMP_SPEC` directly after a sample on the same counter in the primary program and `WDF` elsewhere, for example after LDA. The formatter treats a wait after a sample as part of its sequence and rejects branches into the second word.
 
+### Derivatives behind a branch
+
+VDSX and VDSY compare a value with the neighbouring pixels of its quad. The decompiler prints them as `ddx` and `ddy`, or `dFdx` and `dFdy` in GLSL, and a sample with `lod=grad` as `tex2D` with two gradients or `textureGrad`. The gradients lie in four consecutive registers, X first.
+
+SDK 3.5 sets a bit in the word in front of a derivative that depends on a condition: bit 52 of an arithmetic word or a test, bit 55 of a branch or NOP. It does the same in front of a sample with an implicit level when the pixels of a quad may have taken different ways before. A NOP carries the bit when the word in front is the target of a branch. The meaning is inferred from compiled files and has not been tested on hardware.
+
+SMLSI applies to the words behind it in the stream. When a branch leads to a repeated word that needs other steps, it has to lead to the SMLSI in front of it.
+
 This path accepts float and half shaders with resolved inputs, supported arithmetic, conversions and floating-point VTST predicates of a sum, difference, product, minimum or maximum. It rejects unknown live values, unsupported side effects, unbounded regions with no static exit, irreducible cycles and nonlocal transfers. The formatter bounds instruction count, SSA storage and nesting depth. `values` still shows the linear analysis. `pseudocode` displays structured Cg on success and falls back to the partial listing on failure.
 
 Run `ctest --preset desktop -R "regions|structured" --output-on-failure` after building. The [region tests](../tests/regions.c) independently check dominance by removing each block and recomputing reachability. The [source tests](../tests/structured.py) exercise branch arms, separate exits, predication and loops. With `GXP_PSP2CGC` configured they also compile an original Cg loop, reconstruct it, export GLSL and SPIR-V and recompile the Cg. This checks compiler acceptance and GXP structure. Execution and binary identity require separate checks.

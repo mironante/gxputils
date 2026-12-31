@@ -217,8 +217,8 @@ All intermediate data lies in the memory of the caller, so the core still makes 
 | Area | Supported | Rejected |
 | --- | --- | --- |
 | Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions | Uniform structs and buffers, uniform arrays with computed indices, integer results in colors |
-| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, lookups and further conditions inside the body of an `if`, conditions that join a `bool` uniform with others |
-| Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs | `tex2Dproj`, gradients, computed `half` coordinates, shadow compares, vertex textures |
+| Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic and lookups, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, further conditions inside the body of an `if`, two conditions that need a predicate at the same time, conditions that join a `bool` uniform with others |
+| Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs. Behind a varying condition only plain `tex2D` | `tex2Dproj`, `tex2D` with explicit gradients, computed `half` coordinates, shadow compares, vertex textures |
 | Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS` | `DEPTH` outputs |
 
 A rejected source returns an error and never a partly written file. The CLI combines the compilers:
@@ -246,11 +246,19 @@ The SDK has three ways to choose between values, and the compiler picks them by 
 
 `a && b` becomes two tests, the second one with the predicate of the first. `a || b` uses the inverted predicate. A test comes first when that frees the varying it reads. If a later operation loads the same variable into an internal register, the test reads that copy.
 
+A lookup that the source makes only for one value stays behind the branch:
+
+- With a uniform condition all pixels of a quad take the same way, and the program reads the texture as usual.
+- With a varying condition the hardware cannot derive the level from neighbouring pixels. The program computes `ddy` and `ddx` of the coordinate and reads the texture with these gradients. As in SDK files, the branch around such a block is written twice, the first one leading to the second, and [bit 52 or 55](USSE.md#derivatives-behind-a-branch) is set in the word before each derivative.
+- A coordinate made of varyings and constants alone is computed once in front of the branch. One that reads a uniform is computed in every block that needs it.
+
+When several statements change one value, a later one works in the registers of the earlier block. It works on a copy when something behind it still reads the variable that was there, or when an operation loads the result.
+
 ### Recorded expressions
 
-The `expressions` test compiles 9,172 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 10,634 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 56, and with selections between vectors about half. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 10. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 

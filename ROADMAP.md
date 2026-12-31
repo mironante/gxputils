@@ -25,14 +25,19 @@ The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` fo
 - [ ] Colors made of uniform rows, varyings and constants with several computed lanes.
 - [x] `if` and `else` around arithmetic, `&&` and `||` in conditions, and conditions on `bool` and `int` uniforms.
 - [x] An alpha that a uniform flag or a threshold selects, such as `float4(t.rgb*u.rgb, s>0 ? t.a : 1)`.
-- [ ] Lookups inside `if` bodies, ladders of `else if`, nested conditions, and conditions that join a `bool` uniform with others.
+- [x] Lookups inside `if` bodies and in the values of `?:`, with uniform and varying conditions, and early returns of them.
+- [ ] Several statements that change one value one after the other. Random programs keep their meaning, but most files still differ from the SDK.
+- [ ] Two conditions that need a predicate at the same time. The SDK keeps the second one in `p1`, the general compiler refuses them.
+- [ ] Changed blocks whose base is a constant or a uniform, and products of three lanes and of the last one inside a block.
+- [ ] Ladders of `else if`, nested conditions, and conditions that join a `bool` uniform with others.
 - [ ] Overlay blending and other selections that decide for each lane.
 - [x] Functions in the last lane of a color, saturated sums and swizzled products.
 - [x] Colors behind a discard: texels that a test has read, the order of texture queries, and `min` or `max` against zero.
 - [ ] Colors behind a discard that read a computed value of the test again, and lanes that a constructor puts in another order, such as `float4((c*d).zyx, 1)`.
 - [ ] Loops on uniforms, which are listed with the Vita integration items below.
 - [ ] Selections, branches and trigonometric functions in vertex programs. They have not been compared systematically.
-- [ ] Decompile tests of `bool` and `int` uniforms, cube lookups, gradients, 1D lookups and the remaining dual-issue forms of SDK files.
+- [x] Decompile derivatives and lookups with gradients.
+- [ ] Decompile tests of `bool` and `int` uniforms, cube lookups, 1D lookups and the remaining dual-issue forms of SDK files.
 
 Look for new gaps with random expressions, check their meaning first and compare files second. Record matching forms with `tools/compare_expressions.py --add` and add a case to `tests/semantics.py` for each wrong result.
 
@@ -161,10 +166,10 @@ Look for new gaps with random expressions, check their meaning first and compare
 - [x] Match 77 [standalone SDK binaries](docs/COMPILER.md#standalone-sdk-comparisons) for RGBA arithmetic, early returns, matrix chains, direct texture queries and weighted sums with up to 14 inputs.
 - [x] Match 2,193 of 2,253 [generated cases](docs/COMPILER.md#generated-schedule-cases) for operand order, swizzles, constructors, constants, attribute and varying layouts, texture arithmetic, comparisons, nested branches and loops.
 - [x] Check the meaning of compiled and decompiled shaders with an [interpreter](tests/semantics.py), including one texture call per sampled coordinate in Cg and GLSL.
-- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 9,172 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
+- [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 10,634 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
 - [x] Reconstruct dependent texture reads and selections of half values from SDK files in Cg and GLSL.
 - [ ] Match the remaining [generated cases](docs/COMPILER.md#generated-schedule-cases): vertex programs that pack several attributes, half selections in branches and nested conditions.
-- [ ] Extend the general compiler to lookups and conditions inside `if` bodies, loops on uniforms, projected lookups, depth outputs, uniform structs and computed indices.
+- [ ] Extend the general compiler to conditions inside `if` bodies, loops on uniforms, projected lookups, depth outputs, uniform structs and computed indices.
 - [ ] Match SDK schedules for normalized lighting, color space conversion and skinning shaders.
 - [ ] Check the three-highlight schedule on physical Vita hardware.
 - [x] Confirm that 01.50 renders on physical Vita.
