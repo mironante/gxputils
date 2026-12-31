@@ -269,6 +269,16 @@ Vectors are put together where their first lanes are:
 - `uv + float2(a * b, 0)` is `float2(a, 0) * float2(b, 0) + uv`. The secondary program puts the uniform beside its constant. In `float2(0, a * b)` the constant is copied and the product computed beside it.
 - A dot product of two vectors with constants copies the second one.
 
+Values that several operations read are computed in the order in which the final operation needs them. A lookup with a computed coordinate follows the same order, except that a value which reads a uniform together with other operations comes behind it.
+
+Behind a discard:
+
+- A lane of a computed lookup is copied to an internal register for the test, one of a lookup on a varying to a unified register.
+- The alpha of the color is converted right behind the test when another operation or lookup follows. It takes the register that the other values leave.
+- The counters of lookups start again from zero.
+
+Values in half precision lie in unified registers, unless their operation is issued together with a load. A load moves up by five instructions at most, so `normalize(tex2D(n, uv).xyz * 2 - 1)` lies in an internal register or not depending on the number of operations up to the next use of a loaded variable. The compiler notes such operations when it pairs instructions and starts again with them as floats.
+
 When the three internal registers are not enough, a copy of a variable gives its register back and later operations read the variable. A computed number is copied to a unified register. If that does not help, the vector that is needed longest lies in unified registers in the next attempt.
 
 The compiler follows every path through the branches at the end. It refuses a program when an operation would read a register that another one has replaced, a value that is computed later, or a predicate that belongs to another condition. When predicated operations are the reason, it first compiles the program once more without them.
@@ -287,9 +297,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 14,843 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 15,817 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In random materials with light, fog and several lookups it is about 32, and 98 compile. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In random materials with light, fog and several lookups it is about 35, and 98 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
