@@ -9,7 +9,7 @@
 namespace cg {
 namespace {
 std::string type(unsigned storage, unsigned n) {
-    std::string name = storage == 1 ? "half" : "float";
+    std::string name = storage == 1 ? "half" : storage == 4 ? "int" : storage == 7 ? "bool" : "float";
     return n == 1 ? name : name + std::to_string(n);
 }
 
@@ -149,7 +149,8 @@ bool Interface::prepare(const GxpProgram& program, const std::vector<GxpValue>& 
             if (!samplers.emplace(b.resource, i).second) return fail("ambiguous sampler unit");
             if (dependent.contains(b.resource)) widths[i] = 1;
         } else if (widths[i]) {
-            if (b.type > 1 || !p.array_size || p.array_size > 256 || widths[i] > b.components)
+            const bool word = (b.type == 4 || b.type == 7) && b.components == 1 && p.array_size == 1 && p.category == GXP_CATEGORY_UNIFORM;
+            if ((b.type > 1 && !word) || !p.array_size || p.array_size > 256 || widths[i] > b.components)
                 return fail("unsupported parameter layout for " + names[i]);
             if (attribute) {
                 if (!vertex || p.array_size != 1) return fail("unsupported attribute " + names[i]);

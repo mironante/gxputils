@@ -74,8 +74,81 @@ struct Shader {
         require(j < n.count, "missing SSA operand");
         return edges.at(n.first+j);
     }
+    // Registers with an integer, or with a condition as a word that is one or zero.
+    enum class Word : uint8_t { none, flag, integer };
+    std::vector<Word> words;
+    Word word(const GxpSsaNode& n) const {
+        size_t id = size_t(&n - nodes.data()) + 1;
+        return id < words.size() ? words[id] : Word::none;
+    }
+    // Tests of a stream that compare integers or bytes: group 1 or 2.
+    static unsigned test_group(const GxpInstruction& in) {
+        if (in.status != GXP_USSE_DECODED || in.operation_count != 1 || in.operations[0].opcode != GXP_OP_VTST) return 0;
+        const auto& op = in.operations[0];
+        for (unsigned j = 0; j < op.source_count; ++j) if (op.sources[j].bank == GXP_BANK_IMMEDIATE) return 0;
+        const auto& t = op.details.test;
+        return (t.group == 1 && t.alu == 14) || (t.group == 2 && t.alu == 8) ? t.group : 0;
+    }
+    static bool compares_words(GxpBytes bytes, GxpStream which) {
+        for (uint32_t pc = 0; pc < bytes.size / 8; ++pc) {
+            GxpInstruction in;
+            if (gxp_decode(bytes,which,pc,&in) == GXP_SUCCESS && test_group(in)) return true;
+        }
+        return false;
+    }
+    void mark_words() {
+        words.assign(nodes.size()+1,Word::none);
+        bool changed = false;
+        auto mark = [&](uint32_t id, Word w) {
+            const auto& n = node(id);
+            if (n.bank == GXP_BANK_PREDICATE || n.format == GXP_FMT_F16 || words[id] == w) return;
+            require(words[id] == Word::none, "a word with two types");
+            words[id] = w;
+            changed = true;
+        };
+        for (uint32_t id = 1; id <= nodes.size(); ++id) {
+            const auto& n = node(id);
+            if (!n.live || n.kind != GXP_SSA_DEF) continue;
+            if (n.operation == GXP_IR_TEST) {
+                GxpInstruction in;
+                if (gxp_decode(code,stream,n.pc,&in) != GXP_SUCCESS) continue;
+                if (unsigned group = test_group(in))
+                    for (unsigned j = 0; j < n.count; ++j) mark(edge(n,j).value,group == 1 ? Word::integer : Word::flag);
+            } else if ((n.operation == GXP_IR_AND || n.operation == GXP_IR_OR) && n.count == 2) {
+                mark(id,Word::flag);
+                for (unsigned j = 0; j < 2; ++j) mark(edge(n,j).value,Word::flag);
+            }
+        }
+        while (changed) {
+            changed = false;
+            for (uint32_t id = 1; id <= nodes.size(); ++id) {
+                const auto& n = node(id);
+                const bool copy = n.kind == GXP_SSA_DEF && n.operation == GXP_IR_OR && n.count == 1;
+                if (!n.live || !(copy || n.kind == GXP_SSA_PHI || n.kind == GXP_SSA_SELECT)) continue;
+                for (unsigned j = n.kind == GXP_SSA_SELECT; j < n.count; ++j) {
+                    const uint32_t from = edge(n,j).value;
+                    if (words[id] != Word::none) mark(from,words[id]);
+                    else if (words[from] != Word::none) mark(id,words[from]);
+                }
+            }
+        }
+    }
+    // The uniform or literal that a word starts with.
+    string word_name(const GxpSsaNode& n, Word w) const {
+        for (const auto& b : iface.bindings) {
+            if (b.bank != n.bank || b.first != n.number) continue;
+            if (b.kind == GXP_BIND_LITERAL) {
+                if (w == Word::integer) return to_string(int32_t(b.literal_bits));
+                require(b.literal_bits < 2, "unsupported condition word");
+                return b.literal_bits ? "true" : "false";
+            }
+            if (b.kind == GXP_BIND_PARAMETER && b.type == (w == Word::flag ? 7 : 4)) return b.parameter.name;
+        }
+        throw std::runtime_error("unbound word");
+    }
     string type(const GxpSsaNode& n) const {
         if (n.bank == GXP_BANK_PREDICATE || (n.operation == GXP_IR_TEST_MASK && n.format == GXP_FMT_U8)) return "bool";
+        if (word(n) != Word::none) return word(n) == Word::flag ? "bool" : "int";
         require(n.format == GXP_FMT_F16 || n.format == GXP_FMT_F32, "unsupported SSA scalar type");
         return n.format == GXP_FMT_F16 ? "half" : "float";
     }
@@ -194,6 +267,17 @@ struct Shader {
                 fields.push_back(v);
             }
         }
+        if (compares_words(program.primary,GXP_PRIMARY)) // uniforms that are no real numbers
+            for (size_t i = 0; i < bindings.size(); ++i) {
+                const auto& b = bindings[i];
+                if (b.kind != GXP_BIND_PARAMETER || b.parameter.category != GXP_CATEGORY_UNIFORM || (b.type != 4 && b.type != 7) ||
+                    b.components != 1 || b.parameter.array_size != 1) continue;
+                GxpValue v{};
+                v.kind = GXP_VALUE_INPUT;
+                v.binding = uint32_t(i);
+                v.format = GXP_FMT_U32;
+                fields.push_back(v);
+            }
         for (auto i : terminals()) {
             for (const auto& v : fields) if (v.kind == GXP_VALUE_OUTPUT) {
                 const auto& binding = bindings.at(v.binding);
@@ -212,7 +296,7 @@ struct Shader {
         std::map<unsigned,string> queries;
         for (const auto& b : iface.bindings)
             if (b.kind == GXP_BIND_PARAMETER) identifiers.insert(b.parameter.name);
-        for (const auto& v : fields) if (v.kind == GXP_VALUE_INPUT) {
+        for (const auto& v : fields) if (v.kind == GXP_VALUE_INPUT && v.format != GXP_FMT_U32) {
             const auto& b = iface.bindings.at(v.binding);
             bool half = v.format == GXP_FMT_F16;
             unsigned stride = half ? (b.components + 1) / 2 : b.components;
@@ -309,15 +393,26 @@ struct Shader {
             if (b.kind == GXP_BIND_PARAMETER) identifiers.insert(b.parameter.name);
             else if (b.kind == GXP_BIND_INPUT) identifiers.insert(varying_name(b));
         }
+        mark_words();
         if (stream == GXP_PRIMARY && program.secondary.size) link_setup(bindings);
         uses.resize(nodes.size()+1);
         names.resize(nodes.size()+1);
         for (auto& n : nodes) {
             // The SDK uses OR with an immediate zero to copy a float word.
             // Resolve the storage type from the reflected input.
-            if (n.kind != GXP_SSA_INPUT || n.format != GXP_FMT_U32) continue;
+            if (n.kind != GXP_SSA_INPUT || n.format != GXP_FMT_U32 || word(n) != Word::none) continue;
             if (inputs.contains({n.bank,n.number,0})) n.format = GXP_FMT_F32;
             else if (stream == GXP_SECONDARY || !program.secondary.size) bind_copied_literal(bindings,n);
+        }
+        for (bool changed = true; changed;) { // a predicated copy of a word holds a float when its operands do
+            changed = false;
+            for (auto& n : nodes) {
+                const bool copy = n.kind == GXP_SSA_DEF && n.operation == GXP_IR_OR && n.count == 1;
+                if (!n.live || n.format != GXP_FMT_U32 || word(n) != Word::none || !(copy || n.kind == GXP_SSA_SELECT)) continue;
+                bool real = true;
+                for (unsigned j = n.kind == GXP_SSA_SELECT; j < n.count; ++j) real = real && node(edge(n,j).value).format == GXP_FMT_F32;
+                if (real) { n.format = GXP_FMT_F32; changed = true; }
+            }
         }
         for (const auto& r : roots) {
             require(node(r.value).format == r.reg.format, "output storage mismatch");
@@ -326,6 +421,10 @@ struct Shader {
         for (uint32_t id = 1; id <= nodes.size(); ++id) {
             const auto& n = node(id);
             if (!n.live) continue;
+            if (n.kind == GXP_SSA_INPUT && word(n) != Word::none) {
+                names[id] = word_name(n,word(n));
+                continue;
+            }
             if (n.known) {
                 std::ostringstream literal;
                 literal << std::setprecision(std::numeric_limits<float>::max_digits10) << n.constant;
@@ -336,6 +435,7 @@ struct Shader {
             for (unsigned j = 0; j < n.count; ++j) ++uses[edge(n,j).value];
             if (n.kind == GXP_SSA_INPUT) {
                 auto it = inputs.find({n.bank,n.number,n.component});
+                if (it == inputs.end() && is_replaced(id)) { names[id] = "0.0"; continue; }
                 require(it != inputs.end(),"unbound SSA input " + to_string(id));
                 names[id] = it->second;
             } else if (n.kind != GXP_SSA_EFFECT) {
@@ -352,6 +452,20 @@ struct Shader {
         }
     }
 
+    // A temporary register that nothing has written. The SDK copies such a lane together with others
+    // and replaces it under the condition in which it is read, so its value does not matter.
+    bool is_replaced(uint32_t id) const {
+        const auto& n = node(id);
+        if (n.bank != GXP_BANK_TEMP || n.format != GXP_FMT_F32) return false;
+        for (const auto& r : roots) if (r.value == id) return false;
+        for (const auto& user : nodes) {
+            if (!user.live) continue;
+            for (unsigned j = 0; j < user.count; ++j)
+                if (edge(user,j).value == id && (user.kind != GXP_SSA_SELECT || j != 2)) return false;
+        }
+        return true;
+    }
+
     void link_setup(const std::vector<GxpBinding>& bindings) {
         // Query the secondary exit only for SA lanes consumed by the primary
         // graph. Neither temporary registers nor predicates cross the boundary.
@@ -365,7 +479,7 @@ struct Shader {
             if (b.kind == GXP_BIND_SAMPLER_WORD || (b.kind == GXP_BIND_PARAMETER && b.parameter.category == GXP_CATEGORY_SAMPLER))
                 setup.iface.bindings.push_back(b);
         for (const auto& n : nodes) {
-            if (!n.live || n.kind != GXP_SSA_INPUT || n.bank != GXP_BANK_SECONDARY) continue;
+            if (!n.live || n.kind != GXP_SSA_INPUT || n.bank != GXP_BANK_SECONDARY || word(n) != Word::none) continue;
             GxpSsaRead r{};
             r.reg.bank = n.bank;
             r.reg.value = n.number;
@@ -383,6 +497,9 @@ struct Shader {
         for (const auto& n : setup.nodes)
             if ((n.kind == GXP_SSA_DEF || n.kind == GXP_SSA_SELECT) && n.bank == GXP_BANK_SECONDARY)
                 written.insert(n.number);
+        for (const auto& n : nodes)
+            require(!n.live || n.kind != GXP_SSA_INPUT || n.bank != GXP_BANK_SECONDARY || word(n) == Word::none || !written.contains(n.number),
+                    "unsupported secondary word");
         setup.prepare_body();
         for (size_t i = 0; i < lanes.size(); ++i) {
             const auto& r = setup.roots[i];
@@ -406,6 +523,20 @@ struct Shader {
         if (n.kind == GXP_SSA_SELECT)
             return guard(n) + " ? " + arg(n,1) + " : " + arg(n,2);
         require(!op.scale && !op.saturate, "unsupported scaled or saturated operation");
+        if (n.count && (word(n) != Word::none || word(node(edge(n,0).value)) != Word::none)) {
+            if (n.count == 1) return arg(n,0);
+            require(n.count == 2, "unsupported word operation");
+            if (op.kind == GXP_IR_AND || op.kind == GXP_IR_OR) return arg(n,0) + (op.kind == GXP_IR_AND ? " && " : " || ") + arg(n,1);
+            require(op.kind == GXP_IR_TEST && !op.details.test.write_back && op.details.test.sign < 3 && op.details.test.zero < 3 &&
+                    (op.details.test.sign || op.details.test.zero), "unsupported predicate test");
+            if (word(node(edge(n,0).value)) == Word::flag) {
+                require(!op.details.test.sign && arg(n,1) == "false", "unsupported condition word");
+                return op.details.test.zero == 2 ? arg(n,0) : "!" + arg(n,0);
+            }
+            static constexpr const char* relation[3][3] = {{"","==","!="},{"<","<=","<"},{">",">=",">"}};
+            return arg(n,0) + " " + relation[op.details.test.sign][op.details.test.zero] + " " + arg(n,1);
+        }
+        if (op.kind == GXP_IR_OR && n.count == 1 && n.format == GXP_FMT_F32) return arg(n,0);
         unsigned used = 0;
         auto src = [&](unsigned j, unsigned lane, bool negate = true) {
             const auto& s = op.sources[j];
