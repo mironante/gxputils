@@ -161,9 +161,12 @@ static void sources(Builder *b, uint32_t id, const GxpIrOperation *op, unsigned 
             }
             if (src->bank == GXP_BANK_IMMEDIATE || src->bank == GXP_BANK_NONE) continue;
             GxpSsaNode key = location(block, *src, index);
-            if (src->bank == GXP_BANK_CONSTANT && gxp_constant(src, index, &key.constant)) {
+            GxpOperand word = *src; /* an integer copy takes the bits of a float */
+            if (word.format == GXP_FMT_U32) word.format = GXP_FMT_F32;
+            if (src->bank == GXP_BANK_CONSTANT && gxp_constant(&word, index, &key.constant)) {
                 /* Hardware constants never change, so they need no lookup. */
                 key.known = 1;
+                key.format = word.format;
                 edge(b, id, append(b, key), UINT32_MAX, slot, index);
                 continue;
             }
