@@ -454,6 +454,8 @@ static inline int term_is_block(const Program *p, uint32_t place) { return place
 /* Whether the computation of a lane reads the value x, or a lane behind it when `below` is set. */
 int term_knows(const Term *t, unsigned lane, const Ref *x, int below);
 Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place);
+/* The same for a comparison that depends on the one in front of it as `when` says. */
+Term *term_test(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place, unsigned when);
 /* A row of ones in which the lanes of the mask are minus one. */
 Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place);
 Ref term_literal(Program *p, unsigned base, uint32_t bits);

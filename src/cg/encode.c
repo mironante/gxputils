@@ -1284,7 +1284,7 @@ static unsigned gather(const Encoder *e, Word *w, uint32_t count) {
 }
 
 /* Merges the words of one basic block. The increments are the default ones at
- * both of its ends when more code follows. saved counts the words won so far. */
+ * both of its ends when more code follows. saved counts the words won in the block. */
 static void merge_block(Encoder *e, Word *w, uint32_t count, WordList *out, int *saved, int more) {
     Increments state = default_increments;
     uint32_t last = NO_BLOCK; /* behind the last word that depends on the increments */
@@ -1369,14 +1369,18 @@ retry:
 static void merge(Encoder *e) {
     WordList in = e->words, out = {0};
     uint32_t start = 0;
-    int saved = 0;
     for (uint32_t i = 0; i <= in.count; ++i) {
         int leaves = i < in.count && word_op(e,in.items+i) == MOP_BRANCH;
         if (i < in.count && !in.items[i].label && !leaves) continue;
         if (i > start) {
             WordList block = {in.items+start,i-start};
+            uint32_t first = out.count;
+            uint8_t label = block.items->label;
+            int saved = 0;
             mark_dual(e,&block);
             merge_block(e,block.items,block.count,&out,&saved,i < in.count);
+            for (uint32_t k = first; k < out.count; ++k) out.items[k].label = 0;
+            out.items[first].label = label; /* also when the increments are set in front of it */
         }
         start = i;
         if (leaves) { *PUSH(e->cg,out) = in.items[i]; start = i+1; }

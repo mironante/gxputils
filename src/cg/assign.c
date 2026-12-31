@@ -1473,6 +1473,7 @@ static void write_stream(Assign *a, Instructions *out) {
     if (a->p->cg->fragment) fill_exponents(a->steps);
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         int paired = a->steps->items[i].dual || (i && a->steps->items[i-1].dual);
+        if (a->steps->items[i].op == MOP_OR && a->steps->items[i].in[0].web && is_inside(a->steps->items[i].in[0].web)) a->steps->items[i].op = MOP_MOVE; /* it cannot select a lane */
         if (a->steps->items[i].op == MOP_OR && !a->steps->items[i].in[0].web && !a->steps->items[i].in[0].immediate) cg_fail(a->cg,NULL,"a copy of a constant is not supported here");
         const Step *move = a->steps->items+i;
         if (move->op == MOP_LABEL) {
@@ -1632,6 +1633,14 @@ static void join_input_pairs(Assign *a) {
 static void check_lookups(const Assign *a) {
     const Steps *s = a->steps;
     uint32_t samples = 0;
+    for (uint32_t i = 0; i < s->count; ++i) for (unsigned k = 0; k < 3; ++k) { /* only an internal register holds a mask of four lanes */
+        const Read *r = s->items[i].in+k;
+        if (!r->used || !r->web || is_inside(r->web) || !(read_mask(r) & 12)) continue;
+        for (uint32_t n = 0; n < s->count; ++n) {
+            const Step *x = s->items+n;
+            if (x->web == r->web && x->term && term_is_mask(x->term) && x->op != MOP_MOVE && x->op != MOP_PACK && x->op != MOP_OR) cg_fail(a->cg,NULL,"a condition with four lanes is not supported across a lookup");
+        }
+    }
     for (uint32_t i = 0; i < s->count; ++i) samples += (uint32_t)ends_block(s->items+i);
     if (!samples) return;
     for (uint32_t i = 0; i < s->count; ++i) for (unsigned k = 0; k < 3; ++k) {

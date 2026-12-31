@@ -148,7 +148,7 @@ static Item *part(Rewrite *r, unsigned op, Item *a, Item *b, const Item *place) 
 
 static uint32_t mix(uint32_t h, uintptr_t v) { return (h^(uint32_t)(v ^ v>>7))*16777619u; }
 static int same_node(const Item *a, const Item *b, int exact) {
-    if (a->op != b->op || a->width != b->width || a->count != b->count || a->leaf != b->leaf || a->base != b->base || a->body != b->body || a->difference != b->difference) return 0;
+    if (a->op != b->op || a->width != b->width || a->count != b->count || a->leaf != b->leaf || a->base != b->base || a->body != b->body || a->difference != b->difference || a->when != b->when) return 0;
     if (a->op == ITEM_NUMBER) return !memcmp(a->bits,b->bits,a->width*sizeof *a->bits);
     if (a->flips != b->flips) return 0;
     if (a->op == ITEM_SWIZZLE && (memcmp(a->lane,b->lane,a->width) || a->torn != b->torn)) return 0;
@@ -1854,7 +1854,7 @@ static Use operand(Rewrite *r, Item *x, unsigned width) {
     return u;
 }
 static Use made(Rewrite *r, const Item *x, TermKind kind, const Use *in, unsigned count) {
-    Term *t = term_make(r->p,kind,x->base,kind == TERM_DOT ? x->in[0]->width : x->width,in,count,x->place);
+    Term *t = term_test(r->p,kind,x->base,kind == TERM_DOT ? x->in[0]->width : x->width,in,count,x->place,x->when);
     t->wide = x->wide;
     t->taken = x->taken;
     if (x->merged || x->alone) t->unfused = 1;
@@ -1867,7 +1867,6 @@ static Use made(Rewrite *r, const Item *x, TermKind kind, const Use *in, unsigne
     t->body = x->body;
     t->both = x->both;
     t->returned = x->returned;
-    t->when = x->when;
     return whole(t);
 }
 static int has_constant_lane(const Item *x) {
