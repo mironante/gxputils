@@ -269,7 +269,11 @@ Vectors are put together where their first lanes are:
 - `uv + float2(a * b, 0)` is `float2(a, 0) * float2(b, 0) + uv`. The secondary program puts the uniform beside its constant. In `float2(0, a * b)` the constant is copied and the product computed beside it.
 - A dot product of two vectors with constants copies the second one.
 
-Values that several operations read are computed in the order in which the final operation needs them. A lookup with a computed coordinate follows the same order, except that a value which reads a uniform together with other operations comes behind it.
+Values that several operations read are computed before the final operation. The one that needs more registers comes first, then the one with the longer way to the end of the program. A product and a multiply-add come in the order in which the final operation needs them. A lookup with a computed coordinate follows the same order, except that a value which reads a uniform together with other operations comes behind it. A product such as `texture * tint`, of which only the alpha stays in the color, is not computed ahead when the last operation reads it.
+
+The program reads its textures in the order in which it evaluates their texels. A texel of floats that an operation reads where it lies counts at the place of that operand.
+
+When a color and its alpha are both products, they become one operation on four lanes before uniforms are collected: `c.rgb *= light * d; c.a *= alpha` is `c * float4(light * d, alpha)` for a computed `c`.
 
 Behind a discard:
 
@@ -277,11 +281,11 @@ Behind a discard:
 - The alpha of the color is converted right behind the test when another operation or lookup follows. It takes the register that the other values leave.
 - The counters of lookups start again from zero.
 
-Values in half precision lie in unified registers, unless their operation is issued together with a load. A load moves up by five instructions at most, so `normalize(tex2D(n, uv).xyz * 2 - 1)` lies in an internal register or not depending on the number of operations up to the next use of a loaded variable. The compiler notes such operations when it pairs instructions and starts again with them as floats.
+Values in half precision lie in unified registers, unless their operation is issued together with a load. A load moves up by five instructions at most, so `normalize(tex2D(n, uv).xyz * 2 - 1)` lies in an internal register or not depending on the number of operations up to the next use of a loaded variable. The compiler notes such operations when it pairs instructions and starts again with them as floats. The same holds for the dot product with such a vector, for the reciprocal of its length beside a product of the color, and for the product with that reciprocal beside the one of the next vector. When the internal registers are not enough for that, the values stay halves.
 
 Two clamps with the same bound, such as `max(a, 0)` and `max(b, 0)`, become one operation on two lanes when at most four other operations stand between them in the order of evaluation and at most three more need the first one. The pair stands where the second one did. A varying beside a computed number is copied into the first lane. The two numbers lie in unified registers, or in an internal one when a dot product of halves gives one of them.
 
-When the three internal registers are not enough, a copy of a variable gives its register back and later operations read the variable. A computed number is copied to a unified register. If that does not help, the vector that is needed longest lies in unified registers in the next attempt.
+When the three internal registers are not enough, a copy of a variable gives its register back and later operations read the variable. The copy of a varying gives way even to the length of a vector. A computed number is copied to a unified register. If that does not help, the vector that is needed longest lies in unified registers in the next attempt.
 
 The compiler follows every path through the branches at the end. It refuses a program when an operation would read a register that another one has replaced, a value that is computed later, or a predicate that belongs to another condition. When predicated operations are the reason, it first compiles the program once more without them.
 
@@ -299,9 +303,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 16,613 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 18,000 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In random materials with light, fog and several lookups it is about 37, and 99 compile. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 43, and 99 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
