@@ -469,6 +469,52 @@ def sources():
         ("moved_spread", "if (x>s) g.xyz=s;"), ("moved_spread_input", "if (on) g.xyz=x;"), ("moved_swapped", "if (x>s) g=g.zyxw;"),
         ("altered_alpha", "if (x>s) g=u; g.w*=s;"), ("altered_rgb", "if (x>s) g=u; g.xyz+=l;"), ("altered_flag", "if (on) g*=u; g.xy*=x;"),
         ("altered_block", "if (x>s) g=tex2D(T,uv); g.w*=s;"), ("altered_moved", "if (x>s) g.xyz=l; g.w*=x;"),
+        # Statements inside of others.
+        ("nested", "if (x>s) { if (r>0) g*=d; }"), ("nested_first", "if (x>s) { g*=u; if (r>0) g*=d; }"),
+        ("nested_last", "if (x>s) { if (r>0) g*=d; g*=u; }"), ("nested_two", "if (x>s) { if (r>0) g*=d; if (s>0) g*=u; }"),
+        ("nested_other", "if (x>s) { g=d; if (r>0) g*=u; }"), ("nested_read", "if (x>s) { g=c*d; if (r>0) g+=c; }"),
+        ("nested_both", "if (x>s) { if (r>0) g*=d; else g*=u; }"), ("nested_row", "if (x>s) { if (r>0) g+=d; else g=u; }"),
+        ("nested_block", "if (x>s) { if (r>0) g=g*d+u*x; }"), ("nested_texel", "if (s>0) { if (r>0) g*=tex2D(T,uv); }"),
+        ("nested_selection", "if (x>r) { if (x<s) g=d; }"), ("nested_behind", "if (x>r) { if (on) g=d; } if (r>0) g*=d;"),
+        ("nested_value", "g=c*d; if (x>s) { if (d.x>s) g=g*d+u*x; else g=g*u+d; }"),
+        ("nested_changed", "g=c*d; if (x>s) { g=g*u+d; if (mode==1) g=g*d+u*x; }"),
+        ("nested_lane", "g=c*d; if (x>s) { g.w*=s; if (d.x>s) g=g*d+u*x; }"),
+        ("ladder", "if (x>s) g*=d; else if (r>0) g*=u;"), ("ladder_other", "if (x>s) g*=d; else if (r>0) g*=u; else g+=d;"),
+        ("ladder_long", "if (mode==1) g*=d; else if (mode==2) g*=u; else if (mode==3) g+=u;"),
+        ("ladder_block", "if (x>s) g=g*d+u*x; else if (r>0) g*=u;"), ("ladder_texel", "if (c.w>0.5) g=tex2D(T,uv); else if (x>0) { g.w*=s; g+=u; }"),
+        ("ladder_rows", "g=c*d; if (r>0) { if (s>r) { g=u; g.xyz*=x; } } else if (c.w>0.5) g=1;"),
+        ("ladder_nested", "g=tex2D(T,uv)*c; if (g.w<s) { if (r>0) { g+=u; g.w=x; } g.w*=s; } else if (d.x>s) g=d;"),
+        ("ladder_again", "g=c*u; if (x<s) { if (d.x>s) g=d; } else if (r>0) g=g*u+d; if (r>0) g*=d;"),
+        ("nested_twice", "if (s>r) { g.w*=s; if (x>s) g.xyz=d.xyz; } g.w*=s;"),
+        ("numbers", "g=tex2D(T,uv)*tex2D(T,uv+u.xy); if (s>0.5) g=float4(0,0.5,0,0.3);"),
+        ("numbers_last", "g=tex2D(T,uv)*tex2D(T,uv+u.xy); if (x>s) g=float4(0,0,0,1);"),
+        ("ladder_lookup", "if (x<s) { g=tex2D(T,uv); if (s>r) g.w*=s; else g.w=0; } else if (g.w<s) g=1;"),
+        # Rows of uniforms beside blocks, factors in another order of lanes, and lanes that a block replaces before it reads them.
+        ("row_texel", "g=u; if (d.x>s) g.xyz=l; else g=tex2D(T,uv);"), ("row_selected", "g=x>s?float4(u.xyz,s):tex2D(T,uv);"),
+        ("row_uniform", "g=u; if (s>r) g.xyz=l; else g=tex2D(T,uv);"), ("turned_factor", "g=tex2D(T,uv); if (r>0) g*=c.zyxw;"),
+        ("turned_product", "g=c.zyxw; if (c.x>c.y) g*=u*s;"), ("replaced_lane", "g=mode==1?float4(c.xyz+l,d.x):d;"),
+        ("replaced_product", "g=x>s||r>0?float4(u.xyz,c.x*d.x):c;"),
+        ("changed_row", "g=float4(u.xyz,r); if (c.w>0.5) g*=u;"), ("changed_sum", "g=float4(l*s,r); if (mode==1) g+=c*u;"),
+        # Constants for some lanes, whose value is read in an order of its own.
+        ("doubled", "g.xy*=2; g=g.xxxx+c;"), ("doubled_product", "g.xy*=2; g=g.xxxx*d;"), ("doubled_only", "g.xyz*=2; g=max(g.xxxx,u);"),
+        ("ordered", "g=max(g,d.yzwx); if (g.w<d.x) g.x=g.x*0.5+l.x; g=g.xxxx+u;"),
+        ("ordered_sum", "g=u.yzwx*d.xxxx+c.yzwx; g=d*(g.w*g.y+u.x);"),
+        # A dot product of lanes that a statement has changed.
+        ("dot", "if (x>s) g*=d; g.w=dot(g.xyz,l);"), ("dot_square", "g=d; if (on) g=c; g.w=dot(g.xyz,g.xyz);"),
+        ("dot_block", "g=d; if (on) g=c; if (on) g=float4(normalize(g.xyz),r);"),
+        ("coordinate", "if (d.x>s) { g=g*d+u; g=g*g+u; } g=float4(normalize(g.xyz),x); g=tex2D(T,g.xy);"),
+        ("kept_value", "float4 h=d*s; g=h+h; if (on) h=max(d,u); g+=h;"),
+        ("turned_addend", "g=c*d+u; if (mode==1) g=u.wzyx; if (c.w<g.x) g=tex2D(T,uv)*g;"),
+        ("chosen_sum", "g=x>r?c*c+d.wwww:d; if (r>0) g=c; if (c.w<g.x) g=d;"),
+        ("blended", "g=float4(c.xyz*d.xyz,1); g=lerp(g,u,s);"), ("blended_normal", "g=lerp(float4(normalize(c.xyz),0.5),u,2);"),
+        ("power_dot", "g=pow(abs(d),0.5); g=c.xxxx*dot(g.xyz,c.yzw);"), ("own_lane", "g=d; if (r>0) g=c*g.xxxx+g;"),
+        # Values that are read again and again. A search that follows every way would not come to an end.
+        ("long", "g=g*u+max(g,d); g*=0.5; "*14),
+        ("long_block", "if (x>s) { " + "g=lerp(g,g*u,x); "*14 + "}"),
+        ("long_nested", "if (x>s) { if (r>0) { " + "g=lerp(g,g*u,x); "*14 + "} }"),
+        ("long_steps", "".join(f"if (x>{i}*s) g.w*=0.75; if (r>{i}) g*=d; " for i in range(12))),
+        ("long_ladder", " else ".join(f"if (x>{i}*s) {{ g*=d; g+=u*{i}.5; }}" for i in range(16))),
+        ("long_pairs", "".join(f"if (x>{i}*s) {{ if (r>{i}) g*=d; }} " for i in range(16))),
     ):
         yield f"lanes_{name}", "fragment", (
             "float4 main(float2 uv : TEXCOORD0, float4 c : COLOR0, float4 d : COLOR1, float x : TEXCOORD1, uniform float4 u, "
@@ -478,6 +524,7 @@ def sources():
         ("values", "x>0?c:d"), ("uniforms", "x>s?u:v"), ("lane", "p.y>0?u:v"), ("product", "s>0?c*u:c"),
         ("other", "x>0?c*u:d"), ("less", "x<=s?d+u:d"), ("lanes", "c<d?c:d"), ("constant", "x>0?c:0"),
         ("scaled", "(x>s?c*u:c)*v"), ("read_again", "(x>s?c*u:c)+c"), ("light", "dot(n,l)>0?u*dot(n,l):v"),
+        ("power", "pow(abs(float4(d.xyz*x+l,0.5)),c.w)"),
     ):
         yield f"selected_{name}", "vertex", (
             "void main(float3 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, float4 d : TEXCOORD0, float x : TEXCOORD1, "
