@@ -8,6 +8,10 @@
  * instructions. An operand names one term, selects its lanes and may take
  * constants for some of them. */
 
+/* A block with derivatives has a second branch in front of it. When both values have such a block, the first one leaves with a
+ * false predicate, and the way around it with a true one. */
+typedef enum { RELAY_JUMP, RELAY_LABEL, RELAY_LAST, RELAY_FALSE, RELAY_TRUE, RELAY_LEAVE, RELAY_MIDDLE, RELAYS } Relay;
+
 typedef enum {
     TERM_INPUT, TERM_UNIFORM, TERM_LITERAL, TERM_QUERY, /* leaves: a varying, a row of a uniform, constants, a texel of an iterator */
     TERM_SAMPLE,    /* a texel that the program reads: the coordinate and the level or bias */
@@ -27,6 +31,8 @@ typedef enum {
     TERM_MASK_EQ, TERM_MASK_NE, TERM_MASK_LT, TERM_MASK_LE, TERM_MASK_GT, TERM_MASK_GE, /* not zero when the first operand has this relation to the second.
                      * A third one is the mask of the part of the condition that is tested before it, and `when` tells what that has to be */
     TERM_JUMP, TERM_LABEL, /* leaves the program for a label under the condition `when`, and that place */
+    TERM_SLOPES,    /* the derivatives of a coordinate along both axes, two lanes each */
+    TERM_SET,       /* gives the predicate a constant value, true when the relation is REL_EQ */
     TERM_KINDS
 } TermKind;
 
@@ -54,6 +60,8 @@ typedef struct {
 struct Term {
     uint8_t kind, base, width, count;
     uint8_t lanes;      /* multiplied by a dot product, or of the coordinate of a texel */
+    uint8_t falling;   /* 1 for lanes that are written beside those of a texel, 2 if the last ones come first */
+    uint32_t part;     /* of a lookup in a value of a selection or behind a branch: where it stands, 0 for others */
     uint8_t lookup;     /* of a texel, whose leaf is the uniform with the sampler */
     uint8_t relation, compared, when, kills; /* of a test, see Test. compared is a TestKind */
     uint8_t tested;     /* a test needs it, so it is there before the discard */
@@ -99,6 +107,10 @@ struct Term {
     uint8_t doubles;    /* a product that a sum computes again while others still read it */
     Term *jump, *exit;  /* of a guarded value: what leaps over its operations, and where. The latter also of the jump itself */
     Term *leave, *other;    /* when both values have a block: the jump behind the first one and the place of the second one */
+    Term **relays;      /* what stands around blocks with derivatives, see Relay */
+    uint8_t sync;       /* of a jump, as in Instruction */
+    uint8_t picked;     /* lanes of a lookup that the source selects from a variable */
+    uint8_t steep;      /* a lookup that needs derivatives, because more than uniforms decide about it */
     uint8_t settled;    /* a texel whose coordinate only became a plain varying when its sum was folded */
     uint8_t rewrites;   /* a copy of lanes to their own places that is kept */
     uint8_t flips;      /* lanes of a row of ones that are negated behind the copy */
@@ -321,6 +333,7 @@ typedef struct {
     uint8_t mask;           /* lanes of the web that are written */
     uint8_t predicate;      /* that a test sets */
     uint8_t edge;           /* a copy between inputs and outputs, which no other instruction joins */
+    uint8_t sync;           /* as in Instruction */
     uint8_t kept;           /* copies a value to its output, nothing if it is there already */
     uint8_t row;            /* place in the vector */
     uint16_t vector;        /* one more than the output whose part it computes */

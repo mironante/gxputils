@@ -491,19 +491,72 @@ static int reads_texel(const Term *t, const Term *x) {
     for (unsigned k = 0; k < t->count; ++k) if (reads_texel(t->in[k].of,x)) return 1;
     return 0;
 }
-/* The program finds the words of a sampler behind the uniforms, those of a texture whose coordinate is computed from the texel first. */
-static void place_sampler(Program *p, const Steps *s, uint32_t at) {
-    const Term *t = s->items[at].term;
-    Web *w = s->items[at].in[1].web;
-    if (w->placed) return;
-    w->placed = 1;
-    for (uint32_t i = at+1; i < s->count; ++i) {
-        const Term *user = s->items[i].term;
-        if (s->items[i].op == MOP_SAMPLE && user->in[0].of->kind != TERM_SAMPLE && reads_texel(user->in[0].of,t)) place_sampler(p,s,i);
+/* Whether t is only read for the coordinate of a lookup. */
+static int is_only_for(const Term *t, const Term *coordinate, const Term *lookup) {
+    for (uint32_t i = 0; i < t->users.count; ++i) {
+        const Term *user = t->users.items[i];
+        if (user != lookup && (!reads_texel(coordinate,user) || !is_only_for(user,coordinate,lookup))) return 0;
     }
-    w->index = (uint16_t)(p->uniform_words+p->reserved_words+p->sampler_words);
-    p->sampler_words += 4;
-    *PUSH(p->cg,p->samplers) = p->uniform_register[w->sampler-1];
+    return 1;
+}
+/* The lookups in the order in which the program finds the words of their samplers: one whose coordinate is computed from a texel
+ * comes in front of that, and the first value of a selection in front of the other one. */
+typedef struct { const Step *at; int seen; } Find;
+typedef LIST(Find) Finds;
+static void find_lookup(Program *p, Finds *all, uint32_t at, Finds *out) {
+    const Term *t = all->items[at].at->term;
+    if (all->items[at].seen) return;
+    all->items[at].seen = 1;
+    for (uint32_t i = at+1; i < all->count; ++i) {
+        const Term *user = all->items[i].at->term;
+        const Use *u = user->in;
+        int direct = u->of->kind == TERM_SAMPLE && !u->negative && !u->absolute;
+        for (unsigned l = 0; l < user->lanes && direct; ++l) direct = u->lane[l] == l;
+        if (!direct && reads_texel(u->of,t) && is_only_for(t,u->of,user)) find_lookup(p,all,i,out);
+    }
+    *PUSH(p->cg,*out) = all->items[at];
+}
+/* Where the source reads a texture first, among the lookups of iterators only or among all of them. */
+static uint32_t first_place(const Program *p, const Finds *all, const Web *w, int iterated) {
+    uint32_t place = UINT32_MAX;
+    for (uint32_t i = 0; i < p->queries.count; ++i) if (p->queries.items[i].term && p->queries.items[i].sampler+1u == w->sampler && p->queries.items[i].term->place < place) place = p->queries.items[i].term->place;
+    for (uint32_t i = 0; i < all->count && !iterated; ++i) if (all->items[i].at->in[1].web == w && all->items[i].at->term->place < place) place = all->items[i].at->term->place;
+    return place;
+}
+/* Samplers with more lookups come first. */
+static void place_words(Program *p) {
+    const Steps *streams[2] = {&p->early,&p->main};
+    Finds all = {0}, out = {0};
+    for (unsigned n = 0; n < 2; ++n) for (uint32_t k = 0; k < streams[n]->count; ++k) if (streams[n]->items[k].op == MOP_SAMPLE) *PUSH(p->cg,all) = (Find){streams[n]->items+k,0};
+    for (uint32_t i = 1; i < all.count; ++i) for (uint32_t k = i; k > 0; --k) {
+        const Term *x = all.items[k-1].at->term, *y = all.items[k].at->term;
+        if (!x->part || !y->part || x->part == y->part || x->place < y->place) break;
+        Find f = all.items[k];
+        all.items[k] = all.items[k-1];
+        all.items[k-1] = f;
+    }
+    for (uint32_t i = 0; i < all.count; ++i) find_lookup(p,&all,i,&out);
+    for (;;) {
+        Web *best = NULL;
+        unsigned most = 0;
+        for (uint32_t i = 0; i < out.count; ++i) {
+            Web *w = out.items[i].at->in[1].web;
+            unsigned n = 0;
+            for (uint32_t k = 0; k < out.count; ++k) n += out.items[k].at->in[1].web == w;
+            if (!w->placed && n > most) { best = w; most = n; }
+        }
+        for (uint32_t i = 0; i < out.count && best; ++i) { /* one of the same number that an iterator has read before */
+            Web *w = out.items[i].at->in[1].web;
+            unsigned n = 0;
+            for (uint32_t k = 0; k < out.count; ++k) n += out.items[k].at->in[1].web == w;
+            if (!w->placed && n == most && first_place(p,&out,w,1) < first_place(p,&out,best,0)) best = w;
+        }
+        if (!best) return;
+        best->placed = 1;
+        best->index = (uint16_t)(p->uniform_words+p->reserved_words+p->sampler_words);
+        p->sampler_words += 4;
+        *PUSH(p->cg,p->samplers) = p->uniform_register[best->sampler-1];
+    }
 }
 /* The textures that are read take the lowest units. */
 static void place_samplers(Program *p) {
@@ -538,7 +591,7 @@ static void place_samplers(Program *p) {
         r->flags |= mask<<16 | (cube ? 0x10u<<24 : 0);
         r->resource = (int32_t)unit++;
     }
-    for (unsigned n = 0; n < 2; ++n) for (uint32_t k = 0; k < streams[n]->count; ++k) if (streams[n]->items[k].op == MOP_SAMPLE) place_sampler(p,streams[n],k);
+    place_words(p);
 }
 
 /* Programs ----------------------------------------------------------------- */

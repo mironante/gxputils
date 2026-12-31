@@ -42,6 +42,8 @@ typedef struct {
     uint16_t block;
     uint16_t begun;                 /* the nodes that existed when the first operand had been read, 0 if nobody asks */
     uint32_t statement;             /* the number of the statement that computes it */
+    uint16_t arm;                   /* the part of the program that computes it, see Lower */
+    uint8_t chosen;                 /* computed for one value of a selection only: 1 when uniforms decide, 2 for other conditions */
     uint32_t value;
     uint32_t offset, stride;        /* of OP_INDEXED, in lanes of the uniform */
     Operand *in;
@@ -83,16 +85,22 @@ typedef struct { uint32_t at; uint16_t block; Lane lane; } Look; /* components o
 typedef struct {
     LIST(Node) nodes;
     LIST(Look) looks;
+    LIST(Lane) picks;   /* single components of variables that hold a texel */
     LIST(Copy) copies;
     LIST(Block) blocks;
     LIST(Interface) inputs;
     LIST(Output) outputs;
     LIST(Uniform) uniforms;
+    LIST(uint16_t) arms;    /* the part around each value of a selection or body of a statement, one more than its number */
     uint16_t finish;    /* where several return statements of a color meet, otherwise NO_BLOCK */
 } Graph;
 
 /* Lowers the entry function. All calls are expanded. */
 void cg_lower(Cg *cg, Graph *graph, const char *entry);
+/* Whether only uniforms and constants decide about a value. */
+int cg_is_steady(const Graph *g, Lane l, unsigned depth);
+/* Whether part a of the program is b or lies around it. */
+int cg_surrounds(const Graph *g, unsigned a, unsigned b);
 /* The definition of a lane. */
 static inline const Node *cg_node(const Graph *g, Lane l) { return g->nodes.items+l.node; }
 static inline int cg_same(Lane a, Lane b) {

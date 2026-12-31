@@ -48,6 +48,7 @@ struct Item {
     uint32_t body;
     uint32_t late;          /* LATE for the bodies of library functions */
     uint32_t id, sub;       /* order of the source */
+    uint16_t arm;           /* the part of the program that has read it first */
     uint32_t place;
     uint32_t bits[4];       /* of a number */
     Item *in[4];
@@ -58,6 +59,7 @@ struct Item {
     Use value;              /* the term it became */
 };
 typedef LIST(Item *) Items;
+typedef struct { const Item *item; uint16_t arm; uint32_t id; } Again;
 
 typedef struct {
     Program *p;
@@ -68,6 +70,8 @@ typedef struct {
     uint32_t late;
     Items roots;
     Items put_off;          /* variables that only blocks have read so far */
+    LIST(Again) again;      /* variables in values of a selection and bodies of statements that other ones have read before */
+    unsigned arm;           /* the part of the program whose operands are numbered or ordered */
     uint8_t *reads;         /* lanes of the inputs that anything reads */
 } Rewrite;
 
@@ -387,7 +391,7 @@ static Item *load_use(Rewrite *r, const Use *u, unsigned width, int flip, unsign
 static Term *kind_of(const Rewrite *r, Term *t) {
     for (uint32_t i = 0; i < r->p->terms.count; ++i) {
         Term *x = r->p->terms.items[i];
-        if (x->kind == TERM_SAMPLE && x->leaf == t->leaf && x->lookup == t->lookup && x->lanes == t->lanes && x->base == t->base) return x;
+        if (x->kind == TERM_SAMPLE && x->leaf == t->leaf && x->lookup == t->lookup && x->lanes == t->lanes && x->base == t->base && x->part == t->part) return x;
     }
     return t;
 }
@@ -548,13 +552,31 @@ static Item *commute(Rewrite *r, Item *x) {
 }
 
 static void number_items(Rewrite *r, Item *x);
+static void number_item(Rewrite *r, Item *x);
+/* A varying or uniform, or lanes of one. */
+static int is_variable(const Item *x) {
+    while (x->op == ITEM_SWIZZLE || x->op == ITEM_SPLAT) x = x->in[0];
+    return x->op == ITEM_LEAF && !is_query(x);
+}
+/* Every part of the program reads variables on its own unless one around it has done so before. */
+static unsigned part_of(const Rewrite *r, const Item *x) { return x->place < r->p->graph->nodes.count ? r->p->graph->nodes.items[x->place].arm : 0; }
+static uint32_t number_in(const Rewrite *r, const Item *x, unsigned arm) {
+    for (uint32_t i = 0; i < r->again.count; ++i) if (r->again.items[i].item == x && cg_surrounds(r->p->graph,r->again.items[i].arm,arm)) return r->again.items[i].id;
+    return x->id;
+}
 /* Whether one lane decides for a vector. */
 static int is_masked(const Item *x) {
     return x->op >= TERM_IF_EQ && x->op <= TERM_IF_LE && (x->width > 1 ? x->in[0]->op == ITEM_SPLAT || x->in[0]->width == 1 : x->in[0]->op >= TERM_MASK_EQ && x->in[0]->op <= TERM_MASK_GE);
 }
 /* The first lane and the lower half of a variable are numbered with it. */
 static void number_items(Rewrite *r, Item *x) {
-    if (x->numbered) return;
+    unsigned outer = r->arm;
+    if (x->op != ITEM_LEAF && x->op != ITEM_SWIZZLE && x->op != ITEM_SPLAT && x->place && x->place < r->p->graph->nodes.count) r->arm = r->p->graph->nodes.items[x->place].arm;
+    if (!x->numbered) { x->arm = (uint16_t)r->arm; number_item(r,x); }
+    else if (is_variable(x) && !cg_surrounds(r->p->graph,x->arm,r->arm) && number_in(r,x,r->arm) == x->id) *PUSH(r->cg,r->again) = (Again){x,(uint16_t)r->arm,++r->next+x->late};
+    r->arm = outer;
+}
+static void number_item(Rewrite *r, Item *x) {
     if (x->late == 2*LATE && x->op == TERM_RSQ) { /* the last factor is the first one of them */
         number_items(r,x->in[0]->in[0]);
         x->numbered = x->in[0]->numbered = 1;
@@ -603,7 +625,7 @@ static int is_converted_lane(const Item *x, unsigned base) {
 }
 static uint64_t rank(const Rewrite *r, const Item *x, unsigned base) {
     unsigned class = RANK_VALUE, vertex = !r->cg->fragment;
-    uint32_t id = x->id;
+    uint32_t id = number_in(r,x,r->arm);
     int built = x->op == TERM_JOIN || (x->op == ITEM_SWIZZLE && x->width > 1 && (x->lane[0] >= LANE_0 || x->lane[1] >= LANE_0 || (x->width > 2 && x->lane[2] >= LANE_0) || (x->width > 3 && x->lane[3] >= LANE_0)));
     if (is_number(x)) class = RANK_NUMBER;
     else if (!vertex && is_scalars(x)) class = RANK_PAIR;
@@ -793,6 +815,7 @@ static Item *build_chain(Rewrite *r, unsigned op, const Items *list, const Item 
 }
 
 static Item *build_sum(Rewrite *r, Items *list, const Item *place, int last) {
+    r->arm = part_of(r,place);
     sort_items(r,list,place->base);
     join_numbers(r,list,TERM_ADD,place);
     /* Three equal terms or more are one product. */
@@ -868,6 +891,7 @@ static Item *arrange(Rewrite *r, Item *x) {
         } else y = with(r,x,in);
     } else if (is_chain(x->op)) {
         open_source(r,&list,x);
+        r->arm = part_of(r,x);
         sort_items(r,&list,x->base);
         join_numbers(r,&list,x->op,x);
         y = build_chain(r,x->op,&list,x,1);

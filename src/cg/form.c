@@ -306,6 +306,7 @@ Instruction cg_form(const Step *step, int paired) {
     out.relation = s->relation;
     out.detail = s->detail;
     out.when = s->when;
+    out.sync = s->sync;
     out.dual = s->dual;
     out.matrix = s->matrix;
     out.edge = s->term && s->term->edge;
