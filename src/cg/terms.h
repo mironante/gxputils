@@ -44,6 +44,14 @@ struct Item;
 /* The bank of a single lane that may lie in an internal or in a unified register. */
 enum { BANK_ANY = BANK_SPECIAL+1 };
 
+/* The last search that has come to a term, so that it goes through shared operands only once. */
+typedef struct {
+    const Term *of, *found;
+    uint32_t walk;
+    unsigned depth;
+} Visit;
+typedef struct { const Term *of; uint32_t walk; } Search;
+
 typedef struct {
     Term *of;
     uint8_t lane[4];    /* LANE_X to LANE_W, or a constant from LANE_0 on */
@@ -261,6 +269,8 @@ struct Term {
     Web *uniform;       /* of an internal value of the secondary program: its copy for the main program */
     Term *texel;        /* the texel of which this term is several lanes */
     Term *view[16];      /* of a texel: its single lanes, which are loaded on their own */
+    uint32_t walks;     /* searches that began with this term or looked for it */
+    Visit visit, issue, plain; /* by the last search, by the last one that puts operations in order, and by one inside of another */
 };
 
 /* One lane of a term. */
@@ -444,6 +454,7 @@ typedef struct {
     unsigned query_count;
     Web *color;                     /* the register with the result, NULL for the first ones */
     uint32_t flags;             /* of the file header */
+    uint32_t walks;             /* searches of the program that belong to no term */
 } Program;
 
 /* Whether a value only depends on uniforms and literals. */

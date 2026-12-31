@@ -55,6 +55,7 @@ struct Item {
     Item *in[4];
     Term *leaf;
     uint32_t uses, seen, done;
+    uint32_t bases;         /* those with which the search for texels has come here */
     Item *to;               /* what the pass with the stamp done made of it */
     Item *next;             /* in the same bucket */
     Use value;              /* the term it became */
@@ -2471,9 +2472,11 @@ static void find_dot(Fusion *f, Term *m, int top) {
 
 /* Single lanes ------------------------------------------------------------- */
 
-static unsigned height(const Term *t) {
+static unsigned height(Term *t, uint32_t walk) {
     unsigned most = 0;
-    for (unsigned k = 0; k < t->count; ++k) { unsigned n = height(t->in[k].of)+1; if (n > most) most = n; }
+    if (!t->visit.of && t->visit.walk == walk) return t->visit.depth;
+    for (unsigned k = 0; k < t->count; ++k) { unsigned n = height(t->in[k].of,walk)+1; if (n > most) most = n; }
+    t->visit = (Visit){NULL,NULL,walk,most};
     return most;
 }
 static int can_pair_lanes(const Term *t) { return !term_is_uniform(t) && (term_is_pair(t) || t->kind == TERM_MAD || t->kind == TERM_FRACTION); }
@@ -2581,10 +2584,10 @@ static void pair_lanes(Fusion *f) {
         for (;;) {
             Term *a = NULL, *b = NULL; /* in the order of evaluation */
             unsigned best = 0, turned = 0;
-            uint32_t first = 0;
+            uint32_t first = 0, walk = ++f->p->walks;
             for (uint32_t i = 0; i < f->all.count; ++i) {
                 Term *x = f->all.items[i];
-                unsigned n = height(x), way = 0;
+                unsigned n = height(x,walk), way = 0;
                 more |= n > level;
                 if (n != level || !is_single_lane(f,x)) continue;
                 unsigned most = 0;
@@ -2592,7 +2595,7 @@ static void pair_lanes(Fusion *f) {
                 if (a && x->place >= first) continue;
                 for (uint32_t k = 0; k < f->all.count; ++k) {
                     Term *y = f->all.items[k];
-                    if (y == x || y->place < x->place || (y->place == x->place && k < i) || height(y) != level || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
+                    if (y == x || y->place < x->place || (y->place == x->place && k < i) || height(y,walk) != level || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
                     for (unsigned w = 0; w < 2; ++w) {
                         n = match_lanes(x,y,w);
                         if (n > most || (n && n == most && y->place < with->place)) { most = n; with = y; way = w; }
@@ -2708,13 +2711,12 @@ static void find_texels(Rewrite *r, Item *x, Items *list, Items *samples, unsign
         list->items[k] = x;
         return;
     }
-    if (x->numbered) return;
-    x->numbered = 1;
+    if (x->numbered || x->bases>>base & 1) return;
+    x->bases |= 1u<<base;
     if (x->op == TERM_SAMPLE && base == BASE_HALF && x->base == BASE_HALF && r->cg->fragment) add_item(r,samples,x);
     if (x->op == TERM_SAMPLE) base = BASE_SAMPLER2D;
     else if (x->op < TERM_KINDS && base != BASE_SAMPLER2D) base = x->op == TERM_JOIN ? BASE_HALF : x->base;
     for (unsigned k = 0; k < x->count; ++k) find_texels(r,x->in[k],list,samples,base);
-    x->numbered = 0;
 }
 
 void cg_rewrite(Program *p) {

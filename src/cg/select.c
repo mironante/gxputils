@@ -101,6 +101,27 @@ static int fits_pair(const char *table, const Use *u, const uint8_t *at, unsigne
 }
 
 /* Nothing is evaluated for a register that is there from the start. */
+/* A search for a term, or one that begins with it. Every one has its number, and the terms that it has visited know it. */
+static Search new_search(const Term *of) {
+    Search q = {of,++((Term *)of)->walks};
+    return q;
+}
+static Visit *visit_of(const Term *t) { return &((Term *)t)->visit; }
+static Visit *issue_of(const Term *t) { return &((Term *)t)->issue; }
+static Visit *plain_of(const Term *t) { return &((Term *)t)->plain; }
+static int is_visited(const Visit *v, Search q) { return v->of == q.of && v->walk == q.walk; }
+static void note_visit(Visit *v, Search q, const Term *found, unsigned depth) {
+    v->of = q.of;
+    v->walk = q.walk;
+    v->found = found;
+    v->depth = depth;
+}
+/* Whether the search comes here for the first time, or with more steps left than before. */
+static int enters(Visit *v, Search q, unsigned depth) {
+    if (is_visited(v,q) && v->depth >= depth) return 0;
+    note_visit(v,q,NULL,depth);
+    return 1;
+}
 static int is_register(const Select *s, const Term *t) { return term_is_leaf(t) || (t->secondary && !s->early); }
 /* What is read from a register, of which there may be internal copies. */
 /* A value of a guarded operation, or the one that it may replace. */
@@ -524,12 +545,14 @@ static int is_second_half(const Select *s, const Term *t) {
     return t->kind == TERM_ADD && a->negative && is_leaf(s,a->of) && (a->of->base == BASE_HALF || a->of->common);
 }
 /* Whether a texel of halves is below t. */
-static int holds_texel(const Term *t) {
+static int reaches_half_texel(const Term *t, Search q) {
     if (is_texel(t)) return t->base == BASE_HALF;
     if (term_is_leaf(t)) return 0;
-    for (unsigned k = 0; k < t->count; ++k) if (holds_texel(t->in[k].of)) return 1;
+    if (!enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (reaches_half_texel(t->in[k].of,q)) return 1;
     return 0;
 }
+static int holds_texel(const Term *t) { return reaches_half_texel(t,new_search(t)); }
 /* A varying that several operations read as halves is loaded once, unless each of them reads the same texel beside it, which is
  * loaded then, or none does. The factors of a multiply-add are read by one of them. */
 static void note_common(Select *s, Term *x) {
@@ -1016,22 +1039,26 @@ static int is_bounded(const Select *s, const Term *t) {
     }
     return 0;
 }
-static void note_judged(const Select *s, Term *t) {
+static void judge(const Select *s, Term *t, Search q) {
     if (is_leaf(s,t)) { t->judged = 1; return; }
-    for (unsigned k = 0; k < t->count; ++k) if (t->width == 1 || is_leaf(s,t->in[k].of)) note_judged(s,t->in[k].of);
+    if (!enters(visit_of(t),q,0)) return;
+    for (unsigned k = 0; k < t->count; ++k) if (t->width == 1 || is_leaf(s,t->in[k].of)) judge(s,t->in[k].of,q);
 }
+static void note_judged(const Select *s, Term *t) { judge(s,t,new_search(t)); }
 /* The values of a selection belong to the blocks behind its condition. */
 static void note_edge(Select *s, const Term *t) {
     uint32_t place = term_opens(s->p,t->place);
     if (place > s->edge) s->edge = place;
 }
 /* What a value reads that is computed in front of the statement that changes it is not new behind the statement. */
-static void note_held(Term *t, uint32_t body, int held) {
+static void hold(Term *t, uint32_t body, int held, Search q) {
     if (term_is_leaf(t)) { if (held && !is_uniform(t)) t->judged = 1; return; }
-    if (t->kind == TERM_GUARD) { if (held) note_held(t->in[1].of,body,1); return; }
+    if (t->kind == TERM_GUARD) { if (held) hold(t->in[1].of,body,1,q); return; }
     held |= t->place && t->place < body;
-    for (unsigned k = 0; k < t->count; ++k) note_held(t->in[k].of,body,held);
+    if (!enters(visit_of(t),q,(unsigned)held)) return;
+    for (unsigned k = 0; k < t->count; ++k) hold(t->in[k].of,body,held,q);
 }
+static void note_held(Term *t, uint32_t body, int held) { hold(t,body,held,new_search(t)); }
 static void note_bases(const Term *t) {
     if (!t->body) return;
     int base = t->kind == TERM_GUARD ? 1 : 2;
@@ -1091,7 +1118,7 @@ static void note_late(Select *s, Term *t) {
     for (unsigned k = 0; k < t->count; ++k) if (term_is_leaf(t->in[k].of) && is_read_late(s,t->in[k].of,t)) t->reread |= 1u<<k;
 }
 /* Whether the value t that reader takes is new behind a discard or behind the selections. */
-static int is_fresh(const Select *s, const Term *reader, unsigned k) {
+static int finds_fresh(const Select *s, const Term *reader, unsigned k, Search q) {
     const Term *t = reader->in[k].of;
     if (t->kind == TERM_GUARD && t->jump && has_constant(reader->in+k,term_reads(reader))) return 1; /* the vector of its lanes and a constant is new */
     if (t->kind == TERM_QUERY && !t->tested && !t->judged && reader->count == 2 && reader->in[!k].of->kind == TERM_GUARD && reader->in[!k].of->body && t->place > reader->in[!k].of->body) return 1; /* the lookup is written behind the statement */
@@ -1100,9 +1127,11 @@ static int is_fresh(const Select *s, const Term *reader, unsigned k) {
     if (t->kind == TERM_JOIN) for (unsigned k = 0; k < t->count; ++k) if (is_function(t->in[k].of)) return 1;
     if (s->blocks && t->width == 1 && is_before(s,t)) return 0;
     if (is_function(t) || t->kind == TERM_SAMPLE) return 1;
-    for (unsigned k = 0; k < t->count; ++k) if (is_fresh(s,t,k) || (s->edge && is_nested(s,t->in[k].of))) return 1;
+    if (!enters(issue_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_fresh(s,t,k,q) || (s->edge && is_nested(s,t->in[k].of))) return 1;
     return 0;
 }
+static int is_fresh(const Select *s, const Term *reader, unsigned k) { return finds_fresh(s,reader,k,new_search(reader)); }
 /* Behind a discard or a selection the result of an operation is a half only if one of its operands is new there. */
 static int reads_old(const Select *s, const Term *t) {
     if ((!s->p->tests.count && s->bounded != 1 && !s->blocks) || t->base == BASE_HALF) return 0;
@@ -1217,12 +1246,14 @@ static Use packed_uniform(Select *s, const Use *u, unsigned first, unsigned n) {
 /* The lanes of a color are computed by the operations behind them when these have no other readers.
  * Texels are converted on their own, all other lanes together. */
 /* Whether a selection of vectors by one lane is computed for t. */
-static int is_behind_block(const Select *s, const Term *t, unsigned depth) {
+static int finds_barrier(const Select *s, const Term *t, unsigned depth, Search q) {
     if (is_leaf(s,t) || !depth) return 0;
     if (t->kind == TERM_GUARD || is_block(s,t) || (s->bounded == 1 && is_bounded(s,t))) return 1;
-    for (unsigned k = 0; k < t->count; ++k) if (is_behind_block(s,t->in[k].of,depth-1)) return 1;
+    if (!enters(visit_of(t),q,depth)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_barrier(s,t->in[k].of,depth-1,q)) return 1;
     return 0;
 }
+static int is_behind_block(const Select *s, const Term *t, unsigned depth) { return finds_barrier(s,t,depth,new_search(t)); }
 /* The first three lanes are one operation on leaves that gives halves. */
 static int is_simple_color(const Select *s, const Ref *lanes) {
     Use u = term_use(s->p,lanes,3);
@@ -1231,11 +1262,13 @@ static int is_simple_color(const Select *s, const Ref *lanes) {
     for (unsigned k = 0; k < t->count; ++k) if (!is_leaf(s,t->in[k].of)) return 0;
     return 1;
 }
-static int is_all_half(const Select *s, const Term *t) {
+static int keeps_halves(const Select *s, const Term *t, Search q) {
     if (is_leaf(s,t) || t->base != BASE_HALF) return t->base == BASE_HALF;
-    for (unsigned k = 0; k < t->count; ++k) if (t->in[k].of->kind != TERM_LITERAL && !is_all_half(s,t->in[k].of)) return 0;
+    if (!enters(visit_of(t),q,0)) return 1;
+    for (unsigned k = 0; k < t->count; ++k) if (t->in[k].of->kind != TERM_LITERAL && !keeps_halves(s,t->in[k].of,q)) return 0;
     return 1;
 }
+static int is_all_half(const Select *s, const Term *t) { return keeps_halves(s,t,new_search(t)); }
 /* A selection that ends in the color. */
 static void settle_masked(Select *s, Term *t);
 /* The condition of a selection of halves stays a float. */
@@ -1342,11 +1375,13 @@ static int add_mixed(Select *s, const Ref *lanes) {
     if (!ready || !place) add_lanes(s,&u,15 & ~mask,t);
     return 1;
 }
-static int reads_texel(const Term *t) {
+static int reaches_texel(const Term *t, Search q) {
     int found = is_texel(t);
-    for (unsigned k = 0; k < t->count && !term_is_leaf(t) && !found; ++k) found = reads_texel(t->in[k].of);
+    if (!found && !enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count && !term_is_leaf(t) && !found; ++k) found = reaches_texel(t->in[k].of,q);
     return found;
 }
+static int reads_texel(const Term *t) { return reaches_texel(t,new_search(t)); }
 /* A selection for the last lane loads another lane of the texel that provides the first three, so that they are loaded, too. */
 static int takes_texel(const Ref *lanes) {
     const Term *t = lanes[3].of, *x = lanes->of;
@@ -1364,20 +1399,23 @@ static int takes_texel(const Ref *lanes) {
     return 0;
 }
 /* Registers that the variables behind t need at once. */
-static unsigned register_need(const Term *t) {
+static unsigned measure_need(const Term *t, Search q) {
     unsigned most = 0, equal = 0;
     if (only_uniforms(t)) return 0;
     if (term_is_leaf(t) || t->kind == TERM_SAMPLE) return 1;
+    if (is_visited(visit_of(t),q)) return visit_of(t)->depth;
     for (unsigned k = 0; k < t->count; ++k) {
-        unsigned n = register_need(t->in[k].of), seen = 0;
+        unsigned n = measure_need(t->in[k].of,q), seen = 0;
         for (unsigned j = 0; j < k; ++j) seen |= t->in[j].of == t->in[k].of;
         if (!n || seen) continue;
         equal = n == most;
         if (n > most) most = n;
         most += equal;
     }
+    note_visit(visit_of(t),q,NULL,most);
     return most;
 }
+static unsigned register_need(const Term *t) { return measure_need(t,new_search(t)); }
 static Term *add_part(Select *s, const Use *u, unsigned lanes, unsigned written, int unified, Term *after);
 static int is_below(const Select *s, const Term *t, const Term *x, unsigned depth);
 static int is_odd(const Select *s, const Use *u);
@@ -3157,13 +3195,14 @@ static int is_shared_factor(const Term *t) {
 static unsigned first_operand(const Term *t) { return t->width == 1 && term_is_pair(t) && t->in[1].negative && !t->in[0].negative; }
 
 static unsigned tests_before(const Select *s, uint32_t end);
-static int depends_on(const Term *t, const Term *on) {
+static int finds_below(const Term *t, const Term *on, Search q) {
     if (t == on || t->viewed == on) return 1;
-    if (t->viewed) return depends_on(t->viewed,on);
-    if (term_is_leaf(t)) return 0;
-    for (unsigned k = 0; k < t->count; ++k) if (depends_on(t->in[k].of,on)) return 1;
+    if (t->viewed) return finds_below(t->viewed,on,q);
+    if (term_is_leaf(t) || !enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_below(t->in[k].of,on,q)) return 1;
     return 0;
 }
+static int depends_on(const Term *t, const Term *on) { return !on || finds_below(t,on,new_search(on)); }
 /* Whether a value is still needed behind the first of some operations. */
 static int is_read_after(Term *const *order, uint32_t count, const Term *t) {
     for (uint32_t i = 1; i < count; ++i) for (unsigned k = 0; k < order[i]->count; ++k) if (order[i]->in[k].of == t) return 1;
@@ -3672,14 +3711,16 @@ static void widen(Select *s, Term *t) {
     }
 }
 
-static int only_uniforms(const Term *t) {
+static int has_uniforms(const Term *t, Search q) {
     if (is_uniform(t)) return 1;
     if (term_is_leaf(t) || t->kind == TERM_GUARD || is_switch(t)) return 0;
+    if (!enters(plain_of(t),q,0)) return 1;
     /* The lanes of a value are not moved for their own sake. */
     if (t->kind == TERM_JOIN) for (unsigned k = 0; k < t->count; ++k) if (term_is_leaf(t->in[k].of) || t->in[k].of->width > 1) return 0;
-    for (unsigned k = 0; k < t->count; ++k) if (!only_uniforms(t->in[k].of)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (!has_uniforms(t->in[k].of,q)) return 0;
     return 1;
 }
+static int only_uniforms(const Term *t) { return has_uniforms(t,new_search(t)); }
 /* A function of all lanes of a vector. */
 static int is_mapped(const Term *join) {
     for (unsigned k = 0; k < join->count; ++k) if (!term_is_scalar(join->in[k].of) || join->in[k].of->kind != join->in[0].of->kind || join->in[k].negative || join->in[k].absolute) return 0;
@@ -3912,11 +3953,14 @@ static void hoist(Select *s, Term *t) {
     if (!literals) t->secondary = 1;
 }
 
-static int reaches(const Term *t, const Term *of) {
-    if (t == of || (t->under && reaches(t->under,of))) return 1;
-    for (unsigned k = 0; k < t->count && !term_is_leaf(t); ++k) if (reaches(t->in[k].of,of)) return 1;
+static int finds(const Term *t, const Term *of, Search q) {
+    if (t == of) return 1;
+    if (!enters(visit_of(t),q,0)) return 0;
+    if (t->under && finds(t->under,of,q)) return 1;
+    for (unsigned k = 0; k < t->count && !term_is_leaf(t); ++k) if (finds(t->in[k].of,of,q)) return 1;
     return 0;
 }
+static int reaches(const Term *t, const Term *of) { return of && finds(t,of,new_search(of)); }
 /* Two neighbouring lanes that one register pair of a uniform holds, or two uniforms of one lane. */
 static int is_uniform_pair(const Use *u) {
     return u->of->kind == TERM_UNIFORM && u->of == u[1].of && u->of->width > 1 && !(u->lane[0] & 1) && u[1].lane[0] == u->lane[0]+1u;
@@ -5006,16 +5050,20 @@ static int is_matrix_row(const Select *s, const Term *t) {
 }
 
 /* The value of the block that has all operations which read t. */
-static const Term *block_of(const Term *t, unsigned depth) {
+static const Term *find_block(const Term *t, Search q, unsigned depth) {
     const Term *found = NULL;
+    Visit *v = visit_of(t);
     if (is_guarded(t) && t->target->jump && !is_ground(t)) return t;
+    if (is_visited(v,q) && (v->found ? v->depth <= depth : v->depth >= depth)) return v->found;
     for (uint32_t i = 0; i < t->users.count && depth; ++i) {
-        const Term *x = block_of(t->users.items[i],depth-1);
-        if (!x || (found && x != found)) return NULL;
+        const Term *x = find_block(t->users.items[i],q,depth-1);
+        if (!x || (found && x != found)) { found = NULL; break; }
         found = x;
     }
+    note_visit(v,q,found,depth);
     return found;
 }
+static const Term *block_of(const Term *t, unsigned depth) { return find_block(t,new_search(t),depth); }
 static int is_tree_root(const Select *s, const Term *t) { return ((!is_guarded(t) && t->rooted && (!t->packed || t->alone)) || (!is_register(s,t) && t->users.count != 1 && !(t->paired && t->paired < 3 && t->users.count))) && !(s->jumps && block_of(t,32)); }
 
 /* The value that has to be evaluated for an operand. */
@@ -5166,15 +5214,17 @@ static int fills_color(const Term *t) { return t->color && !t->first && t->width
 static int kid_label(Select *s, Term *t, int part) { return part && (t->width == 1 || (t->kind == TERM_COPY && term_is_leaf(t->in[0].of))) ? 1 : label(s,t); }
 /* No internal register survives the reading of a texture. So texels and the operations on halves come first, then the
  * operations on texels that need internal registers. */
-static int has_sample(const Select *s, const Term *t) {
+static int finds_sample(const Select *s, const Term *t, Search q) {
     if (t->kind == TERM_SAMPLE) return 1;
     if (is_register(s,t)) return 0;
+    if (!enters(visit_of(t),q,0)) return 0;
     for (unsigned k = 0; k < t->count; ++k) {
         const Term *x = seen(t->in[k].of);
-        if (!is_register(s,x) && !x->issued && has_sample(s,x)) return 1;
+        if (!is_register(s,x) && !x->issued && finds_sample(s,x,q)) return 1;
     }
     return 0;
 }
+static int has_sample(const Select *s, const Term *t) { return finds_sample(s,t,new_search(t)); }
 static int sample_rank(const Select *s, const Term *t) {
     int half = is_half(t) || t->fused || (!t->formed && t->base == BASE_HALF && has_half_form(t));
     return half || t->kind == TERM_SAMPLE ? 0 : has_sample(s,t) ? 1 : 2;
@@ -5213,11 +5263,13 @@ static unsigned ordered_kids(Select *s, const Term *t, Term **kids) {
     }
     return n;
 }
-static int halves_read(const Select *s, const Term *t, const Term *of, unsigned lane) {
+static int finds_half(const Select *s, const Term *t, const Term *of, unsigned lane, Search q) {
     if (is_register(s,t)) return 0;
-    for (unsigned k = 0; k < t->count; ++k) if ((t->half && t->in[k].of == of && t->in[k].lane[0] == lane) || halves_read(s,t->in[k].of,of,lane)) return 1;
+    if (!enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if ((t->half && t->in[k].of == of && t->in[k].lane[0] == lane) || finds_half(s,t->in[k].of,of,lane,q)) return 1;
     return 0;
 }
+static int halves_read(const Select *s, const Term *t, const Term *of, unsigned lane) { return finds_half(s,t,of,lane,new_search(t)); }
 /* A sum of floats is computed as such from halves, whose constants become floats in the secondary program. */
 static void keep_floats(Select *s, Term *x) {
     x->half = 0;
@@ -5299,19 +5351,23 @@ static Term *tested_apart(Select *s, const Term *t) {
     Term *x = t->in[0].of->in[0].of;
     return is_register(s,x) || x->issued || is_tree_root(s,x) ? NULL : x;
 }
-static int holds_mask(const Select *s, const Term *t, unsigned depth) {
+static int finds_mask(const Select *s, const Term *t, unsigned depth, Search q) {
     if (is_leaf(s,t) || !depth) return 0;
     if (t->masked) return 1;
-    for (unsigned k = 0; k < t->count; ++k) if (holds_mask(s,t->in[k].of,depth-1)) return 1;
+    if (!enters(visit_of(t),q,depth)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_mask(s,t->in[k].of,depth-1,q)) return 1;
     return 0;
 }
+static int holds_mask(const Select *s, const Term *t, unsigned depth) { return finds_mask(s,t,depth,new_search(t)); }
 /* Whether a selection by one lane is below t. */
-static int holds_single(const Select *s, const Term *t, unsigned depth) {
+static int finds_single(const Select *s, const Term *t, unsigned depth, Search q) {
     if (is_leaf(s,t) || !depth || t->issued) return 0;
     if (t->masked || (term_is_choice(t) && t->width == 1 && !t->alone_at && t->base == BASE_FLOAT && !only_uniforms(t))) return 1;
-    for (unsigned k = 0; k < t->count; ++k) if (holds_single(s,t->in[k].of,depth-1)) return 1;
+    if (!enters(visit_of(t),q,depth)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_single(s,t->in[k].of,depth-1,q)) return 1;
     return 0;
 }
+static int holds_single(const Select *s, const Term *t, unsigned depth) { return finds_single(s,t,depth,new_search(t)); }
 static void issue_tree(Select *s, Term *t);
 /* The masks below t come before everything else. */
 static void issue_masks(Select *s, Term *t, unsigned depth) {
@@ -5383,11 +5439,13 @@ static int is_gather(const Select *s, const Term *t) {
     return t->kind == TERM_JOIN && t->width == 2 && is_leaf(s,t->in[0].of) && is_leaf(s,t->in[1].of);
 }
 /* Whether t becomes a part of the color, perhaps behind other operations. */
-static int feeds_color(const Term *t, unsigned depth) {
+static int leads_to_color(const Term *t, unsigned depth, Search q) {
     if (t->color || t->kind == TERM_PACK) return 1;
-    for (uint32_t i = 0; i < t->users.count && depth; ++i) if (t->users.items[i]->kind != TERM_SAMPLE && feeds_color(t->users.items[i],depth-1)) return 1;
+    if (!enters(visit_of(t),q,depth)) return 0;
+    for (uint32_t i = 0; i < t->users.count && depth; ++i) if (t->users.items[i]->kind != TERM_SAMPLE && leads_to_color(t->users.items[i],depth-1,q)) return 1;
     return 0;
 }
+static int feeds_color(const Term *t, unsigned depth) { return leads_to_color(t,depth,new_search(t)); }
 /* The lanes of a coordinate come one after the other behind what they are computed from. */
 static int issue_lanes(Select *s, Term *t) {
     if (!s->p->cg->fragment || s->early || t->kind != TERM_JOIN || t->width != 2 || t->base != BASE_FLOAT || t->color || is_mapped(t)) return 0;
@@ -5485,20 +5543,22 @@ static Term *statement_around(Term *t, unsigned depth) {
     return around;
 }
 /* Whether t is a part of the statement or only computed for its parts. */
-static int is_within(const Term *t, const Term *statement, unsigned depth) {
+static int stays_within(const Term *t, const Term *statement, Search q) {
     for (const Term *x = t; x; x = x->target) if (x == statement) return 1;
     if (statement->in[0].of == t) return 1;
     for (const Term *y = statement; y->kind == TERM_GUARD; y = y->in[1].of) if (y->in[0].of == t) return 1;
-    if (!t->users.count || !depth) return 0;
-    for (uint32_t i = 0; i < t->users.count; ++i) if (!is_within(t->users.items[i],statement,depth-1)) return 0;
+    if (!t->users.count) return 0;
+    if (!enters(visit_of(t),q,0)) return 1; /* the first reader outside of it ends the search */
+    for (uint32_t i = 0; i < t->users.count; ++i) if (!stays_within(t->users.items[i],statement,q)) return 0;
     return 1;
 }
-static void issue_outside(Select *s, Term *t, const Term *statement) {
+static void issue_outside(Select *s, Term *t, const Term *statement, Search q) {
     if (is_register(s,t) || t->issued) return;
-    if (!is_within(t,statement,32)) { issue_tree(s,t); return; }
-    for (unsigned k = 0; k < t->count; ++k) issue_outside(s,t->in[k].of,statement);
+    if (!stays_within(t,statement,new_search(statement))) { issue_tree(s,t); return; }
+    if (!enters(&t->issue,q,0)) return;
+    for (unsigned k = 0; k < t->count; ++k) issue_outside(s,t->in[k].of,statement,q);
 }
-static void issue_before(Select *s, Term *t, const Term *to) {
+static void issue_before(Select *s, Term *t, const Term *to, Search q) {
     if (t->viewed && t->viewed->kind == TERM_SAMPLE && t->viewed->part && !t->viewed->issued) t = t->viewed; /* one lane of a lookup */
     const Term *block = block_of(t,32);
     int stands = (is_block_result(t) && t->body) || (t->kind == TERM_SAMPLE && !t->part); /* blocks and lookups in front of the statement */
@@ -5507,11 +5567,13 @@ static void issue_before(Select *s, Term *t, const Term *to) {
     if ((is_leaf(s,t) && !(stands && !is_register(s,t))) || t->issued) return;
     while (block && block != to) block = block_of(block->target,32); /* a block in this one */
     if (t->kind == TERM_GUARD && t->nest) { /* a statement in the block, whose operands may stand in front of it */
-        for (unsigned k = 0; k < t->count; ++k) issue_outside(s,t->in[k].of,t);
+        Search outside = new_search(t);
+        for (unsigned k = 0; k < t->count; ++k) issue_outside(s,t->in[k].of,t,outside);
         return;
     }
     if (!block) { issue_tree(s,t); return; }
-    for (unsigned k = 0; k < t->count; ++k) issue_before(s,t->in[k].of,to);
+    if (!enters(&t->issue,q,0)) return;
+    for (unsigned k = 0; k < t->count; ++k) issue_before(s,t->in[k].of,to,q);
 }
 /* The tests of a condition with several parts. A value that is read or computed lies in front of the second one. */
 static void issue_tests(Select *s, Term *t, Term *base) {
@@ -5557,19 +5619,23 @@ static int is_hoisted(const Term *t) {
     for (unsigned k = 0; k < t->count; ++k) if (!is_hoisted(t->in[k].of)) return 0;
     return 1;
 }
-static int reads_same(const Term *t, const Term *test) {
+static int shares_input(const Term *t, const Term *test, Search q) {
     if (t->kind == TERM_INPUT) return depends_on(test,t);
-    for (unsigned k = 0; k < t->count && !term_is_leaf(t); ++k) if (reads_same(t->in[k].of,test)) return 1;
+    if (!enters(plain_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count && !term_is_leaf(t); ++k) if (shares_input(t->in[k].of,test,q)) return 1;
     return 0;
 }
+static int reads_same(const Term *t, const Term *test) { return shares_input(t,test,new_search(t)); }
 /* One of a variable that the test reads as well comes in front of the test. */
-static Term *next_hoisted(Term *t, const Term *test, Term *best) {
+static Term *find_hoisted(Term *t, const Term *test, Term *best, Search q) {
     if (t->viewed) t = t->viewed;
     Term *x = t->kind == TERM_SAMPLE && t->steep ? t->in[0].of : NULL;
     if (x && !term_is_leaf(x) && !x->issued && is_hoisted(x) && (!test || reads_same(x,test)) && (!best || x->place < best->place)) best = x;
-    for (unsigned k = 0; k < t->count && !term_is_leaf(t); ++k) if (!t->in[k].of->issued) best = next_hoisted(t->in[k].of,test,best);
+    if (!enters(issue_of(t),q,0)) return best;
+    for (unsigned k = 0; k < t->count && !term_is_leaf(t); ++k) if (!t->in[k].of->issued) best = find_hoisted(t->in[k].of,test,best,q);
     return best;
 }
+static Term *next_hoisted(Term *t, const Term *test, Term *best) { return find_hoisted(t,test,best,new_search(t)); }
 /* Those of the blocks of t, in the order of the source. With a test only what reads the same as it. */
 static void issue_coordinates(Select *s, Term *t, const Term *test) {
     for (;;) {
@@ -5579,17 +5645,19 @@ static void issue_coordinates(Select *s, Term *t, const Term *test) {
         issue_tree(s,best);
     }
 }
-static int holds_block(const Term *t, unsigned depth) {
+static int finds_statement(const Term *t, unsigned depth, Search q) {
     if (is_block_result(t)) return !t->issued;
-    for (unsigned k = 0; k < t->count && depth && !t->issued && !term_is_leaf(t); ++k) if (holds_block(t->in[k].of,depth-1)) return 1;
+    if (!enters(visit_of(t),q,depth)) return 0;
+    for (unsigned k = 0; k < t->count && depth && !t->issued && !term_is_leaf(t); ++k) if (finds_statement(t->in[k].of,depth-1,q)) return 1;
     return 0;
 }
+static int holds_block(const Term *t, unsigned depth) { return finds_statement(t,depth,new_search(t)); }
 /* The blocks below t of the statements in front of the condition x. */
 static void issue_tree(Select *s, Term *t);
 static Term *statement_around(Term *t, unsigned depth);
-static void issue_earlier(Select *s, Term *t, const Term *x, unsigned depth) {
-    if (!depth || t->issued || term_is_leaf(t)) return;
-    for (unsigned k = 0; k < t->count; ++k) issue_earlier(s,t->in[k].of,x,depth-1);
+static void issue_earlier(Select *s, Term *t, const Term *x, unsigned depth, Search q) {
+    if (!depth || t->issued || term_is_leaf(t) || !enters(&t->issue,q,depth)) return;
+    for (unsigned k = 0; k < t->count; ++k) issue_earlier(s,t->in[k].of,x,depth-1,q);
     const Term *of = !t->web ? NULL : t->web->over ? t->web->over->term : t->web->term; /* unless the block changes what the condition reads */
     if (is_block_result(t) && t->body && t->body < x->place && !t->issued && !reaches(t,x) && !(of && reaches(x,of)) && !statement_around(t,32)) issue_tree(s,t);
 }
@@ -5609,7 +5677,10 @@ static void issue_filled(Select *s, Term *t) {
 static void issue_tree(Select *s, Term *t) {
     Term *kids[4];
     if (t->fills && !t->issued) issue_filled(s,t);
-    if (s->jumps && !s->early && s->p->cg->fragment && term_is_mask(t) && !t->issued) for (uint32_t i = 0; i < s->tops.count; ++i) issue_earlier(s,s->tops.items[i],t,16);
+    if (s->jumps && !s->early && s->p->cg->fragment && term_is_mask(t) && !t->issued) {
+        Search q = new_search(t);
+        for (uint32_t i = 0; i < s->tops.count; ++i) issue_earlier(s,s->tops.items[i],t,16,q);
+    }
     if (issue_lanes(s,t)) return;
     if (t->kind == TERM_JOIN) issue_last(s,t);
     issue_chain(s,t);
@@ -5649,7 +5720,7 @@ static void issue_tree(Select *s, Term *t) {
             if (!test->issued) { if (term_is_chain(test)) issue_tests(s,test,NULL); else issue_tree(s,test); }
             if (!t->leave && (t->base == BASE_HALF || !depends_on(t->in[2].of,base))) issue_coordinates(s,t,NULL);
             if (!t->leave && !base->issued) issue_tree(s,base);
-            for (unsigned k = 1; k < t->count; ++k) if (!is_ground(t->in[k].of)) issue_before(s,t->in[k].of,t->in[k].of);
+            for (unsigned k = 1; k < t->count; ++k) if (!is_ground(t->in[k].of)) issue_before(s,t->in[k].of,t->in[k].of,new_search(t->in[k].of));
             t->jump->issued = t->exit->issued = 0;
             for (unsigned k = 0; t->relays && k < RELAYS; ++k) if (t->relays[k]) t->relays[k]->issued = 0;
             issue_coordinates(s,t,NULL);
@@ -5799,15 +5870,17 @@ static void issue_tree(Select *s, Term *t) {
     append(s,t);
 }
 
-static int tree_ready(const Select *s, const Term *t) {
-    if (t->after && !t->after->issued && !is_register(s,t->after) && !tree_ready(s,t->after)) return 0;
+static int parts_ready(const Select *s, const Term *t, Search q) {
+    if (!enters(issue_of(t),q,0)) return 1;
+    if (t->after && !t->after->issued && !is_register(s,t->after) && !parts_ready(s,t->after,q)) return 0;
     for (unsigned k = 0; k < t->count; ++k) {
         const Term *x = seen(t->in[k].of);
         if (is_register(s,x) || is_gathered(x)) continue;
-        if (is_tree_root(s,x) ? !x->issued : !tree_ready(s,x)) return 0;
+        if (is_tree_root(s,x) ? !x->issued : !parts_ready(s,x,q)) return 0;
     }
     return 1;
 }
+static int tree_ready(const Select *s, const Term *t) { return parts_ready(s,t,new_search(t)); }
 
 /* The number of halves of x that t occupies, from the first one on. Most operands
  * that read the upper half only name its registers and leave the lower one alone. */
@@ -6587,11 +6660,13 @@ static void sort_leaves(Select *s) {
 }
 
 static unsigned lanes_before(const Select *s, const Term *join);
-static int reads_leaf(const Select *s, const Term *t, const Term *x) {
+static int finds_leaf(const Select *s, const Term *t, const Term *x, Search q) {
     if (is_leaf(s,t)) return t == x;
-    for (unsigned k = 0; k < t->count; ++k) if (reads_leaf(s,t->in[k].of,x)) return 1;
+    if (!enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_leaf(s,t->in[k].of,x,q)) return 1;
     return 0;
 }
+static int reads_leaf(const Select *s, const Term *t, const Term *x) { return finds_leaf(s,t,x,new_search(t)); }
 /* The row of a sum that takes three lanes of a variable is put together in the copy that the other row has read before. */
 static void hold_row(const Select *s, Term *join) {
     const Term *x = join->in[0].of;
@@ -8534,11 +8609,13 @@ static void note_host(Select *s) {
     }
 }
 /* Whether an operation below t, or t itself, reads the texel or variable x. */
-static int reads_source(const Select *s, const Term *t, const Term *x) {
+static int finds_source(const Select *s, const Term *t, const Term *x, Search q) {
     if (is_leaf(s,t)) return related(t,0) == related(x,0);
-    for (unsigned k = 0; k < t->count; ++k) if (reads_source(s,t->in[k].of,x)) return 1;
+    if (!enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_source(s,t->in[k].of,x,q)) return 1;
     return 0;
 }
+static int reads_source(const Select *s, const Term *t, const Term *x) { return finds_source(s,t,x,new_search(t)); }
 /* The copied lanes of a vector that are there before its first operation: those in front of it, and behind an
  * operation that comes first a variable whose lanes keep their places. */
 static unsigned lanes_before(const Select *s, const Term *join) {
@@ -10050,12 +10127,14 @@ static int holds_choice(const Select *s, const Term *t, unsigned depth) {
 static void visit_halves(Select *s, Term *t, unsigned *n);
 static int has_several_users(const Select *s, const Term *t);
 static unsigned need_of(Select *s, const Term *t, const Term *user);
-static int is_below(const Select *s, const Term *t, const Term *x, unsigned depth) {
+static int lies_below(const Select *s, const Term *t, const Term *x, unsigned depth, Search q) {
     if (t == x) return 1;
     if (term_is_leaf(t) || !depth) return 0;
-    for (unsigned k = 0; k < t->count; ++k) if (is_below(s,seen(t->in[k].of),x,depth-1)) return 1;
+    if (!enters(visit_of(t),q,depth)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (lies_below(s,seen(t->in[k].of),x,depth-1,q)) return 1;
     return 0;
 }
+static int is_below(const Select *s, const Term *t, const Term *x, unsigned depth) { return lies_below(s,t,x,depth,new_search(t)); }
 static int is_view(const Term *y, const Term *t);
 /* An operation reads the texel t, and not only the color. */
 static int has_reader(const Term *t) {
@@ -10113,10 +10192,12 @@ static unsigned count_operations(const Select *s, const Term *t, unsigned depth)
     return n;
 }
 /* Computed operands come before others. */
-static void visit_inner(Select *s, Term *t, unsigned *n) {
-    for (unsigned k = 0; k < t->count && !is_leaf(s,t); ++k) if (!is_leaf(s,t->in[k].of)) visit_inner(s,t->in[k].of,n);
+static void visit_below(Select *s, Term *t, unsigned *n, Search q) {
+    if (!enters(issue_of(t),q,0)) return;
+    for (unsigned k = 0; k < t->count && !is_leaf(s,t); ++k) if (!is_leaf(s,t->in[k].of)) visit_below(s,t->in[k].of,n,q);
     visit_floats(s,t,n);
 }
+static void visit_inner(Select *s, Term *t, unsigned *n) { visit_below(s,t,n,new_search(t)); }
 /* The texels of a selection that every lane decides for itself: first those of values that need several registers, then the ones that are read more often. */
 static int visit_lanes(Select *s, Term *t, unsigned *n) {
     if (!term_is_choice(t) || t->masked || t->width < 3 || t->base != BASE_FLOAT || t->in[0].of->width == 1 || is_even(t->in,t->width) || s->blocks || s->bounded || s->near) return 0;
@@ -10210,11 +10291,12 @@ static unsigned direct_users(const Select *s, const Term *t) {
     return n;
 }
 /* The registers that t needs when every texel and varying takes one (Sethi and Ullman). */
-static unsigned need_of(Select *s, const Term *t, const Term *user) {
+static unsigned measure_operand(Select *s, const Term *t, const Term *user, Search q) {
     unsigned list[4], n = 0, most = 0;
     if (t->kind == TERM_LITERAL || t->kind == TERM_UNIFORM || t->secondary) return 0;
     if (is_leaf(s,t)) return is_view(user,t) || direct_users(s,t) < 2;
     if (is_moved_half(t)) return t->users.count < 2;
+    if (is_visited(visit_of(t),q)) return visit_of(t)->depth;
     for (unsigned k = 0; k < t->count; ++k) {
         unsigned j = 0, need;
         if (term_is_choice(t)) {
@@ -10222,13 +10304,15 @@ static unsigned need_of(Select *s, const Term *t, const Term *user) {
             for (; j < k; ++j) { Ref y = origin_of(t->in+j); if (x.of == y.of && x.lane == y.lane) break; }
         } else while (j < k && t->in[j].of != t->in[k].of) ++j;
         if (j < k) continue;
-        need = need_of(s,t->in[k].of,t);
+        need = measure_operand(s,t->in[k].of,t,q);
         for (j = n++; j > 0 && list[j-1] < need; --j) list[j] = list[j-1];
         list[j] = need;
     }
     for (unsigned k = 0; k < n; ++k) if (list[k] && list[k]+k > most) most = list[k]+k;
+    note_visit(visit_of(t),q,NULL,most);
     return most;
 }
+static unsigned need_of(Select *s, const Term *t, const Term *user) { return measure_operand(s,t,user,new_search(t)); }
 /* Texels that stay halves: the operand that needs more registers first. */
 static void visit_halves(Select *s, Term *t, unsigned *n) {
     if (t->kind == TERM_QUERY) number_query(s,t,n);
@@ -10328,11 +10412,13 @@ static int joins_texels(const Term *t) {
     return 0;
 }
 /* What both lanes of a value of halves are computed from comes before the readers of single lanes. */
-static void visit_pairs(Select *s, Term *t, unsigned *n) {
+static void visit_pairs_below(Select *s, Term *t, unsigned *n, Search q) {
     if (t->label == VISITED || is_register(s,t)) return;
     if (t->paired && t->base == BASE_HALF && !joins_texels(t)) { visit_halves(s,t,n); return; }
-    for (unsigned k = 0; k < t->count; ++k) visit_pairs(s,t->in[k].of,n);
+    if (!enters(issue_of(t),q,0)) return;
+    for (unsigned k = 0; k < t->count; ++k) visit_pairs_below(s,t->in[k].of,n,q);
 }
+static void visit_pairs(Select *s, Term *t, unsigned *n) { visit_pairs_below(s,t,n,new_search(t)); }
 /* Values with several readers are computed in front of the others, and so is what a fraction reads twice. */
 static void find_shared(Select *s, Term *t, TermList *found) {
     if (t->label == VISITED || is_register(s,t)) return;
@@ -10341,13 +10427,14 @@ static void find_shared(Select *s, Term *t, TermList *found) {
     if (t->users.count > 1 && !is_leaf(s,t) && !term_is_choice(t)) *PUSH(s->cg,*found) = t;
 }
 /* The registers that a row of the color needs beside a texel that gives it other lanes. A sum with a product of two values needs one if its third operand is a uniform. */
-static unsigned need_beside(Select *s, const Term *t) {
+static unsigned measure_beside(Select *s, const Term *t, Search q) {
     unsigned list[4], n = 0, most = 0, varying = 0;
     if (t->kind == TERM_LITERAL || t->kind == TERM_UNIFORM || t->secondary) return 0;
     if (t->viewed || is_leaf(s,t)) return t->users.count < 2;
+    if (is_visited(visit_of(t),q)) return visit_of(t)->depth;
     for (unsigned k = 0; k < t->count; ++k) {
         Term *x = t->in[k].of;
-        unsigned j = 0, need = need_beside(s,x);
+        unsigned j = 0, need = measure_beside(s,x,q);
         varying += x->kind != TERM_LITERAL && x->kind != TERM_UNIFORM && !x->secondary && !only_uniforms(x);
         while (j < k && seen(t->in[j].of) != seen(x)) ++j;
         if (j < k) continue;
@@ -10355,9 +10442,11 @@ static unsigned need_beside(Select *s, const Term *t) {
         list[j] = need;
     }
     for (unsigned k = 0; k < n; ++k) if (list[k] && list[k]+k > most) most = list[k]+k;
-    if (t->kind == TERM_MAD && n && list[0] < 2) return varying > 2 && n > 1 && list[1] ? 2 : list[0];
+    if (t->kind == TERM_MAD && n && list[0] < 2) most = varying > 2 && n > 1 && list[1] ? 2 : list[0];
+    note_visit(visit_of(t),q,NULL,most);
     return most;
 }
+static unsigned need_beside(Select *s, const Term *t) { return measure_beside(s,t,new_search(t)); }
 /* A texel that stays a half for some lanes of the color comes before those that the other ones are computed from, unless these need more registers. */
 static void number_beside(Select *s, unsigned *n) {
     const Term *lone = s->tail;
@@ -12147,11 +12236,13 @@ static void add_slopes(Select *s, const Inner *x) {
         t->lookup = TEXTURE_GRADIENT;
     }
 }
-static int is_steep(const Term *t, unsigned depth) {
+static int finds_steep(const Term *t, unsigned depth, Search q) {
     if (t->kind == TERM_SAMPLE) return t->steep;
-    for (unsigned k = 0; k < t->count && depth && !term_is_leaf(t) && t->kind != TERM_GUARD; ++k) if (is_steep(t->in[k].of,depth-1)) return 1;
+    if (!enters(visit_of(t),q,depth)) return 0;
+    for (unsigned k = 0; k < t->count && depth && !term_is_leaf(t) && t->kind != TERM_GUARD; ++k) if (finds_steep(t->in[k].of,depth-1,q)) return 1;
     return 0;
 }
+static int is_steep(const Term *t, unsigned depth) { return finds_steep(t,depth,new_search(t)); }
 static Term *set_to(Select *s, unsigned relation) {
     Term *x = NEW(s->cg,Term);
     x->kind = TERM_SET;
@@ -13063,11 +13154,13 @@ static void join_conditions(Select *s, Term *t) {
     b->in[0] = plain_use(y);
 }
 /* Whether an operation around x reads a texel, which must still be there then. */
-static int is_read_above(const Select *s, const Term *t, const Term *x, const Term *texel) {
+static int finds_reader(const Select *s, const Term *t, const Term *x, const Term *texel, Search q) {
     if (t == x || is_register(s,t) || !reaches(t,x)) return 0;
-    for (unsigned k = 0; k < t->count; ++k) if (t->in[k].of == texel || is_read_above(s,t->in[k].of,x,texel)) return 1;
+    if (!enters(plain_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (t->in[k].of == texel || finds_reader(s,t->in[k].of,x,texel,q)) return 1;
     return 0;
 }
+static int is_read_above(const Select *s, const Term *t, const Term *x, const Term *texel) { return finds_reader(s,t,x,texel,new_search(t)); }
 /* Lanes of two texels for an operation on two lanes. The first one goes to its half of the lower word of a register if it is an even one,
  * the other one to the upper word. The register is that of a texel with a lane that is there already. */
 /* The same for two lanes of one texel, whose words change places when that is necessary. */
@@ -13084,14 +13177,16 @@ static void swap_words(Select *s, Term *t, Use *u) {
     for (unsigned l = 0; l < 2; ++l) u->lane[l] ^= 2;
 }
 /* Whether an operation around x reads a lane of a texel. */
-static int is_lane_read_above(const Select *s, const Term *t, const Term *x, const Term *texel, unsigned lane) {
+static int finds_lane_reader(const Select *s, const Term *t, const Term *x, const Term *texel, unsigned lane, Search q) {
     if (t == x || is_register(s,t) || !reaches(t,x)) return 0;
+    if (!enters(plain_of(t),q,0)) return 0;
     for (unsigned k = 0; k < t->count; ++k) {
         for (unsigned l = 0; l < term_reads(t); ++l) if (t->in[k].of == texel && t->in[k].lane[l] == lane) return 1;
-        if (is_lane_read_above(s,t->in[k].of,x,texel,lane)) return 1;
+        if (finds_lane_reader(s,t->in[k].of,x,texel,lane,q)) return 1;
     }
     return 0;
 }
+static int is_lane_read_above(const Select *s, const Term *t, const Term *x, const Term *texel, unsigned lane) { return finds_lane_reader(s,t,x,texel,lane,new_search(t)); }
 /* Counts the pairs of lanes that are copied. An attempt before this one may have found that the lanes in the way are still read. */
 static int stands_apart(Select *s) {
     ++s->gathers;
