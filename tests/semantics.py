@@ -29,7 +29,8 @@ cli = shutil.which(sys.argv[1]) or Path(sys.argv[1]).resolve()
 count = int(sys.argv[2]) if len(sys.argv) > 2 else 320
 WORKERS = min(8, os.cpu_count() or 1)  # PROCESSORS in CMakeLists.txt
 # Sources that --sdk-header does not support. All others must compile in both modes.
-UNSUPPORTED = {"header": set(), "default": set()}
+# The condition has to survive a block that changes the variable it reads.
+UNSUPPORTED = {mode: {"changed_condition_shared"} for mode in ("header", "default")}
 
 
 def color_sum(pick):
@@ -412,6 +413,40 @@ def sources():
             "void main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXCOORD0, float x : TEXCOORD1, float2 uv : TEXCOORD2, "
             "uniform float4 u, uniform float4 v, uniform float s, uniform float r, uniform sampler2D T, "
             f"out float4 o : COLOR) {{ {text} }}")
+    # Statements that change one value one after the other, and lookups that only one side of a condition makes.
+    for name, text in (
+        ("block_result", "float4 g=c; if (s>0) g*=tex2D(T,uv); if (x>r) g*=d; o=g;"),
+        ("block_twice", "float4 g=c; if (s>0) g*=tex2D(T,uv); if (r>0) g+=tex2D(T,a.xy); o=g;"),
+        ("block_replaced", "float4 g=c; if (s>0) g=tex2D(T,uv); if (r>0) g=d; o=g;"),
+        ("block_narrow", "float4 g=c*u; if (s>0) g.xyz=tex2D(T,uv).xyz; if (r>0) g*=d; "
+                         "if (c.w>0.5) g=float4(g.xyz*x,g.w); o=float4(g.xyz,1);"),
+        ("base_kept", "float4 g=tex2D(T,uv*2); if (s>0) g=g*c+d; o=g;"),
+        ("condition_again", "float4 g=c; if (s>0) g*=d; if (x>s) g*=d; if (x>s && s>0) g+=d; o=g;"),
+        ("condition_any_all", "float4 g=c; if (x>s || s>0) g*=d; if (x>s && s>0) g+=d; o=g;"),
+        ("condition_first", "float4 g=c; if (s>0.5) g=lerp(g,d,x); if (g.w>s) g*=d; if (d.x>s || s>0.5) g*=d; o=g;"),
+        ("condition_changed", "float4 g=c; if (s>0) g.xyz*=tex2D(T,uv).w; if (r>0) g*=d; if (c.w>0.5) g+=d; o=g;"),
+        ("condition_shared", "float4 g=c; if (c.w>0.5) g=lerp(g,d,x); if (c.w>0.5) g=1; o=g;"),
+        ("lane_copied", "float4 g=c; if (s>0) g.xy=d.xy; if (g.x<0) g*=d; if (s>0) g.xy=d.xy; else g.xy=d.xy; o=float4(g.xyz,1);"),
+        ("condition_behind", "float4 g=tex2D(T,uv*2); if (s>0) g=tex2D(T,uv); if (c.w>0.5) g=1; o=float4(g.xyz,1);"),
+        ("order", "float4 g=tex2D(T,uv*2); if (x>s) g=lerp(g,d,x); if (s>0) g.xy=d.xy; else g=tex2D(T,a.xy); o=g;"),
+        ("repeats_behind", "float4 g=u; if (s<0.25) g.xyz+=s; if (uv.x>s) g=lerp(g,d,x); else g+=tex2D(T,a.xy); o=g*tex2D(T,uv);"),
+        ("one_side", "float4 g=c; if (x>s) g=lerp(g,tex2D(T,uv),d.w); o=g;"),
+        ("both_sides", "if (x>s) o=tex2D(T,uv*2)*c; else o=tex2D(T,a.xy)*d;"),
+        ("uniform_sides", "if (s>0) o=tex2D(T,uv*2)*c; else o=tex2D(T,uv*2+u.xy);"),
+        ("either_value", "o=x>s?tex2D(T,uv+u.xy)*c:d;"),
+    ):
+        yield f"changed_{name}", "fragment", (
+            "void main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXCOORD0, float x : TEXCOORD1, float2 uv : TEXCOORD2, "
+            "uniform float4 u, uniform float s, uniform float r, uniform sampler2D T, "
+            f"out float4 o : COLOR) {{ {text} }}")
+    for name, text in (
+        ("texel", "if (b.x>0) return tex2D(s,uv)*a; return b;"),
+        ("texels", "if (b.x>0) return tex2D(s,uv*2)*a; return tex2D(s,uv*2)*b;"),
+        ("fallback", "if (uv.x>b.x) return (tex2D(s,uv)+a)*b; return a;"),
+    ):
+        yield f"returned_{name}", "fragment", (
+            "float4 main(float2 uv : TEXCOORD0, float4 a : COLOR0, uniform float4 b, uniform sampler2D s) : COLOR "
+            f"{{ {text} }}")
     # Coordinates that the shader computes before the read.
     for name, text in (
         ("offset", "return tex2D(s,uv*0.5+float2(0.25,-0.01));"),
@@ -422,6 +457,8 @@ def sources():
         ("chained_tint", "float4 c=tex2D(s,uv+a.xy); return tex2D(s,c.yz*0.5)*b;"),
         ("branch", "if (uv.x<a.x) return b; return tex2D(s,uv*2.0);"),
         ("two", "return tex2D(s,uv*2.0)+tex2D(s,uv+a.xy);"),
+        ("slopes", "return float4(ddx(uv),ddy(uv*2.0));"),
+        ("slope_lane", "return b*ddx(uv.x)+tex2D(s,uv);"),
     ):
         yield f"dependent_{name}", "fragment", fragment(text, 2, True)
     for i in range(count):

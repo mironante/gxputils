@@ -9170,3 +9170,1465 @@ c89747b6346e48c6 float g=s*c.w;if(t.w>0.5)g=dot(t.xyz,l)*g;return t*g;
 bb84fbea66f33b85 float4 g=d;if(x>0&&t.w>0.5)g.w=1-c.w;return g*c;
 81d1de3177a477a1 float g;if(f.y<0.5)g=f.x*x;else g=(r*0.5)*d.w;return float4(c.xyz*g,1);
 afebdb9ceaf0df56 float g;if(t.x>s||uv.x<r)g=x*0.5;else g=1-s;return float4(c.xyz*g,1);
+353ee586a1ac1fe3 s>0.5?tex2D(T,uv):u
+86fd3f3dd5b93d46 s>0.5?tex2D(T,uv):c
+8b2e6220201f951b s>0.5?c:tex2D(T,uv)
+3b415066c0b1eefa s>0.5?tex2D(T,uv)*c:c
+e8d3065daa5ad2c9 r>0?tex2D(T,uv)*c:c
+e462d66e4d3c1c19 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g;
+a754eaa755a6caa2 float4 g=c;if(s>0)g=g*tex2D(T,uv);return g;
+cffe476ab994919d float4 g=c;if(r>0)g=tex2D(T,uv);return g;
+260020f00e9bcc54 float4 g=c;if(r>0)g.xyz=g.xyz*tex2D(T,uv).xyz;return g;
+9123e1865da9081e float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*u;
+94a939152750d9e4 float4 g=c;if(r>0)g=g+tex2D(T,uv)*u;return g;
+9f1c7e48949efdc0 float4 g=c;if(r>0)g=lerp(g,tex2D(T,uv),s);return g;
+92b57ff40351278f float4 g=c;if(r>0)g=lerp(g,tex2D(T,uv),x);return g;
+84a2104e5cbf2b85 float4 g=c;if(r>0)g=g*tex2D(T,uv*2);return g;
+5f2fe89fac859eb3 float4 g=c;if(r>0)g=g*tex2D(T,uv+u.xy);return g;
+4542fa41b36fd74d float4 g=c*u;if(r>0)g=g*tex2D(T,uv);return g;
+302c7a601ffc4cb0 float4 g=tex2D(T,uv);if(r>0)g=g*c;return g;
+901d01e21e6c1ff2 float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g;
+09bec77ba443469c float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*c;
+298cb04091bf02e0 float4 g=tex2D(T,uv);if(r>0)g=g+tex2D(W,uv);return g;
+f8ea921b7790340f float4 g=c;if(r>0)g=g*tex2D(T,uv);else g=g*u;return g;
+8ea2321e9eb09e48 float4 g=c;if(r>0)g=g*tex2D(T,uv);else g=g*tex2D(W,uv);return g;
+16f77d4f729c2bf6 float4 g=c;if(r>0)g=g*tex2D(T,uv).w;return g;
+b973b75d3a244e07 float4 g=c;if(r>0)g.w=g.w*tex2D(T,uv).w;return g;
+09acebe119b1d9b6 float4 g=c;if(r>0)g.w=tex2D(T,uv).w;return g;
+5a360bacd3e9d135 half4 g=c;if(r>0)g=g*tex2D(T,uv);return g;
+ee75987ddd86b8ae half4 g=c;if(r>0)g=tex2D(T,uv);return g;
+5133755e622a5ed3 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g;
+d559c75c49298d83 r>0?tex2D(T,uv):tex2D(W,uv)
+6c7ef8151fb963f9 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*tex2D(T,uv);
+bcf3f7577630caf4 float4 g=c;if(r>0)g=g*tex2D(T,uv);else g=g+tex2D(T,uv);return g;
+b08e7acf415cc179 r>0?tex2D(T,uv):tex2D(T,uv)*c
+e0a3a1126359c358 r>0?tex2D(T,uv)*c:tex2D(T,uv)*d
+2302ba86f8c30aeb tex2D(T,uv)*(r>0?tex2D(W,uv):c)
+c1dce4a6d1c7042d float4 g=c;if(x>s)g=g*tex2D(T,uv);return g;
+3135808924419c00 float4 g=c;if(x>s)g=tex2D(T,uv);return g;
+f20051b5d9ef2a74 float4 g=c;if(uv.x>s)g=g*tex2D(T,uv);return g;
+9e23dd6a65144418 float4 g=c;if(x>s)g=g*tex2D(T,uw);return g;
+8f6210f674458f15 float4 g=c;if(x>s)g=g*tex2D(T,uv*2);return g;
+32f378481ddc77f1 float4 g=c;if(x>s)g=g*tex2D(T,uv+u.xy);return g;
+abd3f43bd6eadc2d float4 g=c;if(c.w>0.5)g=g*tex2D(T,uv);return g;
+31b2b9e62a1cfe72 float4 g=c;if(x>s)g=g*tex2D(T,uv)+u;return g;
+6bc2aac2616c0046 float4 g=c;if(x>s)g=lerp(g,tex2D(T,uv),x);return g;
+2f10324873ea358e float4 g=c;if(x>s)g.xyz=g.xyz*tex2D(T,uv).xyz;return g;
+65585984edab54eb float4 g=c;if(x>s)g.w=tex2D(T,uv).w;return g;
+c2896ac58c6e7ed3 float4 g=c*u;if(x>s)g=g*tex2D(T,uv);return g;
+9ea4d3a565d3cf3b float4 g=c;if(x>s)g=g*tex2D(T,uv);else g=g*u;return g;
+7e925d90feb94401 float4 g=c;if(x>s)g=g*tex2D(T,uv);else g=g*tex2D(W,uv);return g;
+99b8cfb0d91b6083 float4 g=tex2D(T,uv);if(x>s)g=g*tex2D(W,uw);return g;
+29f3bd73697f1ea4 float4 g=tex2D(T,uv);if(g.w>s)g=g*tex2D(W,uw);return g;
+eb533bdcc7a10c62 x>s?tex2D(T,uv):u
+68be5c0b0d3fa94c x>s?u:tex2D(T,uv)
+0b78aad30fa2650b x>s?tex2D(T,uv):c
+fad18589504056a7 x>s?tex2D(T,uv)*c:c
+94573ebce781743c x>s?tex2D(T,uv):0
+14e6f5a82bc5dff7 x>s?tex2D(T,uv):tex2D(W,uv)
+a287206e1222a9dc x>s?tex2D(T,uv):tex2D(T,uw)
+3b0e5df5ab6fba3c half4 g=c;if(x>s)g=g*tex2D(T,uv);return g;
+adb0439cf00ba113 if(x>s)return tex2D(T,uv);return c;
+2317411500ab1b3a if(r>0)return tex2D(T,uv);return c;
+a9ef381a81b0c327 if(r>0)return tex2D(T,uv)*c;return tex2D(W,uv);
+9f44d4384b460a1a r>0?tex2D(T,uv).w*c:c
+b90974f04ce6c390 half4 g=tex2D(T,uv);if(r>0)g=tex2D(W,uw);return g;
+1bc1b49b84638d67 half4 g=tex2D(T,uv);if(r>0)g=g+tex2D(W,uw);return g;
+cdbd0300774ad9ae half4 g=tex2D(T,uv);if(r>0)g*=tex2D(W,uv);return g*c;
+bb1bed00aa0730ea half4 g=tex2D(T,uv);if(s>0.5)g*=tex2D(W,uv);return g;
+b14d94be00395ccf half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw)*2;return g;
+bc57059f043a0ad5 half4 g=c;if(r>0)g=tex2D(T,uv)*g;return g;
+ba511ff056bf054e half4 g;if(r>0)g=tex2D(T,uv);else g=tex2D(W,uv);return g;
+67e9a38a48e6f4bc half4 g;if(r>0)g=tex2D(T,uv);else g=u;return g;
+4249b3c9eab9d899 half4 g;if(r>0)g=tex2D(T,uv);else g=c;return g;
+143e97627b7bf4c8 half4 g=r>0?tex2D(T,uv):tex2D(W,uv);return g*c;
+b2b17d69b72d97e1 half4 g=r>0?tex2D(T,uv):half4(1,1,1,1);return g*c;
+5871504944991ee8 half4 g=1;if(r>0)g=tex2D(T,uv);return g*c;
+c859267753d26bca half4 g=r>0?tex2D(T,uv):half4(c);return g*u;
+25b5e7369c40cb78 float4 g=1;if(r>0)g=tex2D(T,uv);return g*c;
+fc13bbc603f3c3ea float4 g=r>0?tex2D(T,uv):float4(1,1,1,1);return g*c;
+9b6f9f3d6fc22133 float4 g=r>0?tex2D(T,uv):1;return g*c;
+cbdffa971663ce3a r>0?tex2D(T,uv):tex2D(W,uw)
+974c42fa487ef0b4 (r>0?tex2D(T,uv):tex2D(W,uv))*c
+7398c703c37f7a17 (r>0?tex2D(T,uv):tex2D(W,uv))*u
+9f4bdb0e8b93a4f2 r>0?tex2D(T,uv)*c:tex2D(W,uv)
+034d3c1760177bd4 r>0?tex2D(T,uv):tex2D(W,uv)*c
+74a2b04735b60823 float4 g;if(r>0)g=tex2D(T,uv);else g=tex2D(W,uv);return g;
+52d51afd210b258b float4 g;if(r>0)g=tex2D(T,uv);else g=u;return g*c;
+68a63364ee602d06 if(r>0)return tex2D(T,uv);return tex2D(W,uv);
+0ac4f59b55740f6d if(r>0)return tex2D(T,uv);else return tex2D(W,uv);
+23a89566b3452b03 if(s>0.5)return tex2D(T,uv);return u;
+796bf7de4f4c8abe float4 g=c;if(r>0)g=lerp(g,d,g.w);return g*u;
+ae9fc5c084cc028c float4 g=c;if(r>0)g=lerp(g,d,g.w);return u*g;
+d9d812b138da9321 float4 g=c;if(r>0)g=g*tex2D(T,uv);return u*g;
+632cd95a139890a1 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g+u;
+24fcb2c297ae5917 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*u+v;
+879ee8220b864a93 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*s;
+7849d60937558abe float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*x;
+8f880d3cb3afc31a float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*2;
+807edde150f70f48 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*d;
+cbc9be6ec71003da float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*d*u;
+36f1e96728222989 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*tex2D(W,uw);
+22ec8c3f513af616 float4 g=c;if(r>0)g=g*tex2D(T,uv);return tex2D(W,uw)*g;
+b0de707f5e72fc0b float4 g=c;if(r>0)g=lerp(g,d,g.w);return g*tex2D(W,uw);
+a16e1236f6604021 float4 g=c;if(r>0)g=lerp(g,d,g.w);return g*d;
+7ffb512598afd321 float4 g=c;if(r>0)g=g*d;return g*tex2D(W,uw);
+c0d6afb6d0d1219f float4 g=c;if(r>0)g=g*d;return tex2D(W,uw)*g;
+f5f734ea302c0a6c float4 g=c;if(r>0)g=g*d;return u*g;
+098cb050e7413fe1 float4 g=c;if(x>s)g=g*d;return g*tex2D(W,uw);
+26818c38888f41c5 float4 g=c;if(x>s)g=g*u;return g*tex2D(W,uw);
+51d390d0bd3c64a9 float4 g=tex2D(T,uv);if(x>s)g=g*u;return g*c;
+7baf9f61123da779 float4 g=tex2D(T,uv);if(x>s)g=g*u;return g*tex2D(W,uw);
+13d711bbed2a34ba half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*u;
+d05723d2b1343877 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*u+v;
+b147a34b9b8fd935 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*c+v;
+b0f87c4bb43c10a7 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*g;
+906b8c4ab7ab0c0c half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*2;
+bbcd7aa644aedea0 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*s;
+72c6d9ef76670ade half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*x;
+fded67f1ff0385f6 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g+u;
+f29ecc09078217f2 half4 g=tex2D(T,uv);if(r>0)g=tex2D(W,uw);return g*u;
+b5e26c9dd3eae683 half4 g=tex2D(T,uv);if(r>0)g=tex2D(W,uw);return g*c*u;
+ea7286083f3dd7d4 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw).w;return g;
+871c075784f86d26 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uv*2);return g;
+c22df668e871a25b half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return 1-g;
+d282766e19eaf614 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*g.w;
+80943be6f0b1e66c half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return g*tex2D(W,uv);
+1cdc1865459ed381 half4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw);return tex2D(W,uv)*g;
+8e4e0d8d98c66359 half4 g=c;if(r>0)g=g*tex2D(W,uw);return tex2D(W,uv)*g;
+f3e48fbcb1c93990 (s<r?tex2D(T,uw):u)*u
+2195e4a37a1714e9 (s>0?tex2D(T,uw)*u:d)
+a9966f14074f6e83 (s>0.5?u*tex2D(T,uv):c)*c
+da038ddc4a6d1b01 (s>0.5?u*tex2D(T,uw)*u:0)
+1ce699468b59924f (s>0.5?u*tex2D(W,uv*2)*v:1)
+4af533fadf6bdc0e (r>0?v+tex2D(W,uv)*r:tex2D(T,uv)*v)
+d12c7b1081e3856c (s<r?tex2D(W,uv)*2:c*tex2D(W,uw).w)*u
+9fb4b189d3b830c6 float4 g=1;if(s<r)g=g+tex2D(T,uv);return g;
+dbab77e6d88e3916 float4 g=0;if(s<r)g=g*tex2D(W,uv);return g*u;
+d2a37a94ad4ccff3 float4 g=c;if(r<0)g=tex2D(T,uw)*s;return g;
+399ba7c3347b7906 float4 g=c;if(r>0)g.xyz=tex2D(T,uv).xyz;return g;
+8db4d06ed9aef918 float4 g=c;if(r>0)g.xyz=tex2D(T,uv).xyz;return g*d;
+27310bbf826cf36a float4 g=1;if(r>0)g.xyz=tex2D(W,uv).xyz;return g;
+e60c51c9d9e16d0b float4 g=c;if(s>0.5)g=tex2D(T,uw)*v+v;return g*s;
+4497dcc9848a5761 float4 g=c;if(r>0)g=tex2D(T,uw)*v+u;return g;
+37b6531014c8c365 float4 g=1;if(r>0)g=tex2D(W,uv*2)*0.5;return g+v;
+3738db0ce183d89a float4 g=u;if(r<0)g=tex2D(W,uv+u.xy)*2;return g+v;
+efd382b0de0a702b float4 g=c*u;if(r>0)g=g*tex2D(T,uv*2).w;return g*c;
+04fed0df05c4ac52 float4 g=c;if(s>0)g.w=g.w*tex2D(T,uv).x;return g*d;
+ab5ee8bef750aab6 float4 g;if(s>0)g=v*tex2D(W,uv);else g=c;return g*c;
+7a76794ec8be5a9e float4 g;if(s>0.5)g=u*tex2D(W,uv);else g=c;return g;
+99da441bd6c77e33 (s>0.5?u*tex2D(T,uv):c)*d
+4562e139aa280fb3 (s>0.5?u*tex2D(T,uv):c)+c
+5286a22f84d040e2 c*(s>0.5?u*tex2D(T,uv):c)
+499c868a4c8883ed (s>0.5?c*tex2D(T,uv):c)*c
+776823be65c117b8 (s>0.5?tex2D(T,uv):c)*c
+dad271f603e1b1ba (s>0.5?tex2D(T,uv):u)*c
+7aef9e6a2ebea44d (s>0.5?tex2D(T,uv):u)*u
+7bda31ef2a9238c2 (s>0.5?tex2D(T,uv):u)*v
+cbd10028be75a79a (s>0.5?tex2D(T,uv)*c:u)*u
+69e0842e4a38384b (s>0.5?tex2D(T,uv)*u:v)*u
+a0262bf690466584 (s>0.5?tex2D(T,uv)*u:v)*v
+219578441d4134ed (s>0.5?tex2D(T,uv)*c:tex2D(W,uv)*u)*u
+a5171f5e406ab703 (s>0.5?tex2D(T,uv)*c:tex2D(W,uv)*u)*c
+c48506c598a79b9b (s>0.5?tex2D(T,uv)*c:d)*c
+24e40e74f728b208 (s>0.5?tex2D(T,uv)*c:d)*d
+78e132fd869c7abb float4 g;if(s>0)g=v*tex2D(W,uv);else g=c;return g*d;
+c1e4c25aacefb13e float4 g;if(s>0)g=c*tex2D(W,uv);else g=c*u;return g*c;
+dcd9849ed3fd422e float4 g;if(s>0)g=c*tex2D(W,uv);else g=d;return g*c;
+5ebddc382804d65c float4 g;if(s>0)g=c*tex2D(W,uv);else g=d;return g*d;
+7ab6b157d92e8f98 float4 g=c;if(s>0)g=g*tex2D(W,uv);return g*c;
+83ea60609f731119 float4 g=c;if(s>0)g=u*tex2D(W,uv);return g*c;
+97e8fcbea72a3a9e float4 g=c;if(s>0)g=d*tex2D(W,uv);return g*d;
+695c3f38fb003442 float4 g=c;if(s>0)g=d*tex2D(W,uv);return g*c;
+0115e5d17cdfdfbe float4 g=c*u;if(s>0)g=g*tex2D(W,uv);return g*c;
+528ab6e5df9ab50a float4 g=c*u;if(s>0)g=g*tex2D(W,uv);return g*d;
+b651a620ea7270d2 float4 g=c*u;if(s>0)g=g*tex2D(W,uv);return g*u;
+5ac0ecbf566c1f7c float4 g=c*u;if(s>0)g=g*tex2D(W,uv);return g*v;
+7db10754f955c7f1 float4 g=u;if(s>0)g=g*tex2D(W,uv);return g*u;
+1a8c63ff9cb73e7c float4 g=u;if(s>0)g=g*tex2D(W,uv);return g*v;
+78c2deea3efc42aa float4 g=u;if(s>0)g=g*tex2D(W,uv);return g*c;
+6a92c1401b521047 (s>0.5?u*tex2D(T,uw)*u:c)
+64d9b35b8f061d47 (s>0.5?tex2D(T,uw)*u*v:0)
+e23f0096ea2327e2 (r>0?tex2D(W,uv)*r:tex2D(T,uv)*v)
+2fb5ad8bf1be604d (r>0?tex2D(W,uv):tex2D(T,uv)*v)
+000ae2ffef0b8232 (r>0?c:tex2D(T,uv)*v)
+9c2b0d6076e4af63 (r>0?u:tex2D(T,uv)*v)
+7de8454d0d6951c8 (s<r?c*tex2D(T,uv)*u:tex2D(T,uv)*c+d)*u
+8b37cbeff11286df (s<r?c*tex2D(T,uv)*u:d)
+713d0d7c37ce83e9 (s<r?c*tex2D(T,uv)*u:u)
+61fd7e816538d2cb (s<r?tex2D(T,uv)*c+d:u)
+70ad5e944d3c4340 float4 g=0;if(s>0.5)g=tex2D(W,uv)*g;return g;
+8950b1fdfd31f91b float4 g=1;if(r<0)g=g+tex2D(T,uv)*x;return g*s;
+231d331bc07d79f9 float4 g=1;if(s>0.5)g=g*tex2D(W,uv);return g;
+a450ee9457695050 float4 g=c;if(r>0)g.w=tex2D(T,uw).w;return g;
+4eeb03526c5f1c3e float4 g=c*u;if(s<r)g.w=tex2D(W,uv).w;return g;
+f35e016225f5c204 float4 g=c;if(r>0)g.xyz=g.xyz*tex2D(T,uw).xyz;return g;
+fbaffb6c461e44b4 float4 g=c;if(r>0)g.w=g.w*tex2D(T,uw).w;return g;
+290095371947ac72 float4 g=c;if(r>0)g.xyz=tex2D(T,uw).xyz;return g;
+c0fda5c2fb733fcf float4 g=tex2D(T,uv);if(r>0)g.xyz=tex2D(W,uw).xyz;return g;
+c67458c76daed3aa float4 g=tex2D(T,uv);if(r>0)g.w=g.w*tex2D(W,uw).x;return g;
+3b9d9df83cd040c0 float4 g=tex2D(T,uv);if(r>0)g.xyz=g.xyz*tex2D(W,uw).xyz;return g;
+4d950238ea34272f float4 g=c*u;if(s>0)g=g*tex2D(W,uw)*d;return g;
+366f083c3d71d7ca float4 g=c;if(r>0){g=g*tex2D(T,uv);g=g*u;}return g;
+325b3b1a4ff60aa5 float4 g=c;if(r>0){g=g*tex2D(T,uv);g=g*tex2D(W,uw);}return g;
+11a829155fd3e906 float4 g=c;if(r>0)g.xy=tex2D(T,uw).xy;return g;
+2ee5efa5a34d0689 float4 g=c;if(r>0)g.zw=tex2D(T,uw).zw;return g;
+ba018cf6f9ca0b82 float4 g=c;if(r>0)g.yzw=tex2D(T,uw).yzw;return g;
+b676df4a07b35ad1 float4 g=c;if(r>0)g.x=tex2D(T,uw).x;return g;
+607e1e78d63cf026 float4 g=c;if(r>0)g.x=tex2D(T,uw).w;return g;
+f75d7b4437d2f57b float4 g=c;if(r>0)g.xw=tex2D(T,uw).xw;return g;
+6889fbfe6a490615 float4 g=c;if(r>0)g=float4(tex2D(T,uw).xyz,1);return g;
+4dfb24d9f5bd58ff float4 g=c;if(r>0)g=float4(tex2D(T,uw).xyz,c.w);return g;
+28d218074f969341 float4 g=c;if(r>0)g=float4(tex2D(T,uw).xyz,d.w);return g;
+84095e8f802ca531 float4 g=c;if(r>0)g=float4(c.xyz,tex2D(T,uw).w);return g;
+797ec61797760fb8 float4 g=u;if(r>0)g.w=tex2D(T,uw).w;return g;
+623d61e1899f9de4 float4 g=u;if(r>0)g.xyz=tex2D(T,uw).xyz;return g;
+c1c777d46aa5d8fe float4 g=u;if(r>0)g.x=tex2D(T,uw).x;return g;
+0d794665aaae0d22 float4 g=u;if(r>0)g.xy=tex2D(T,uw).xy;return g;
+0912ba01d849ce39 float4 g=tex2D(W,uv);if(r>0)g.xy=tex2D(T,uw).xy;return g;
+5b56d52d163ed8fc float4 g=1;if(r>0)g.xyz=tex2D(T,uw).xyz;return g;
+e5f22e1ac0b5171d float4 g=0;if(r>0)g.xyz=tex2D(T,uw).xyz;return g;
+0207e1acdc345793 float4 g=c;if(r>0)g.xyz=tex2D(T,uw).xyz*u.xyz;return g;
+074dacbdf5c78c80 r>0?float4(tex2D(T,uw).xyz,1):c
+4b7575df9baa7bd1 r>0?float4(tex2D(T,uw).xyz,1):u
+5f8ff9c54c3268d3 r>0?float4(u.xyz,tex2D(T,uw).w):c
+cd10eb42129113d1 r>0?float4(u.xyz,tex2D(T,uw).w):u
+9dca245ccfc8a7ff float4 g=c;if(r>0)g=g*tex2D(T,uv+u.xy);return g*u;
+1f4ac70498ed69fc float4 g=c;if(r>0)g=g*tex2D(T,uv+u.xy);return g*v;
+418d8f00f3e6fb5c float4 g=c;if(r>0)g=g*tex2D(T,uv+u.xy)*u;return g;
+7121802f35b86aa0 r>0?tex2D(T,uv+u.xy)*c:u
+59f09f2a2787bafa r>0?tex2D(T,uv+u.xy)*c:v
+8b4ae4f0e74fb14b r>0?tex2D(T,uv+u.xy)*c:tex2D(T,uv+u.xy)
+05e33ed5b60830af r>0?tex2D(T,uv)*c:tex2D(T,uv+u.xy)*d
+4a1ee9ce96631b26 r>0?tex2D(T,uv)*c:tex2D(T,uv+u.xy)*c
+6a1ee49da3a33bbf r>0?tex2D(T,uv)*c:tex2D(T,uv)*c+d
+26c2d849b657fac3 r>0?tex2D(T,uv)*c:tex2D(W,uv)*c
+6e54a714d58c8920 r>0?tex2D(T,uv)*c:tex2D(W,uv)+c
+8681824909df77a2 r>0?tex2D(T,uv)*c:c*d
+14da8227fc283401 r>0?tex2D(T,uv)*u:tex2D(W,uv)*u
+16b35dd7999623fd r>0?tex2D(T,uv)*u:tex2D(W,uv)+u
+749c1a2c99d70e74 r>0?tex2D(T,uv)+u:tex2D(W,uv)*u
+56d50a4e8619788f r>0?tex2D(T,uv)*s+u:tex2D(W,uv)*u
+3f6213d82faae665 r>0?tex2D(T,uv)*v+u:tex2D(W,uv)*u
+32135390c03945ed r>0?tex2D(T,uv)*u+v:tex2D(W,uv)*u
+4deec26457387b0d r>0?tex2D(T,uv)*c+d:tex2D(W,uv)*c
+e27cb582dea11c4f r>0?tex2D(T,uv)*c+d:tex2D(W,uv)*d
+e043395033dc957d r>0?tex2D(T,uv)*c+d:tex2D(W,uv)+d
+b1b4de9ac80dedfa r>0?tex2D(T,uv)*u:tex2D(W,uv)*s
+4a76fc3325c0e8db float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw).w;return g;
+6daf81a2fa1e8224 float4 g=tex2D(T,uv);if(r>0)g=tex2D(W,uw)*g;return g;
+ef32197a610e2378 float4 g=tex2D(T,uv);if(r>0)g.w=g.w*tex2D(W,uw).w;return g;
+c0f00bb42a37084c float4 g=tex2D(T,uv);if(r>0)g.w=g.w+tex2D(W,uw).w;return g;
+68a278bdc8a3896f float4 g=tex2D(T,uv);if(r>0)g.w=tex2D(W,uw).w*u.w;return g;
+fa4fd54857dd1f01 float4 g=tex2D(T,uv);if(r>0)g.x=g.x*tex2D(W,uw).x;return g;
+2dfbd5e1a609d928 float4 g=tex2D(T,uv);if(r>0)g.xyz=g.xyz*tex2D(W,uw).www;return g;
+24348bb2c4017e64 float4 g=tex2D(T,uv);if(r>0)g.xyz=g.xyz*tex2D(W,uw).w;return g;
+2ef337afe403c05f float4 g=tex2D(T,uv);if(r>0)g.xyz=g.xyz+tex2D(W,uw).xyz;return g;
+bc0c67673b6a2a15 float4 g=tex2D(T,uv);if(r>0)g.xyz=lerp(g.xyz,tex2D(W,uw).xyz,s);return g;
+65f1ecea24e91e25 float4 g=c;if(r>0)g=lerp(g,tex2D(W,uw),tex2D(W,uw).w);return g;
+75285bf3277046a2 float4 g=c;if(r>0){float4 k=tex2D(T,uv);g=lerp(g,k,k.w);}return g;
+d4cf21158c9b775a float4 g=c;if(r>0){float4 k=tex2D(T,uv);g.xyz=lerp(g.xyz,k.xyz,k.w);}return g;
+bea18328caa2b275 float4 g=c*tex2D(W,uv*2);if(r>0)g=g*tex2D(T,g.xy);return g;
+2d27a957ee764a52 float4 g=c;if(r>0){float4 k=tex2D(T,uv);g.xyz+=k.xyz;}return g;
+e0e9f98bca92056d float4 g=c;if(r>0){float4 k=tex2D(T,uv);g.xyz+=k.xyz*k.w;}return g;
+27085ceeab0a63f3 float4 g=c;if(r>0){float4 k=tex2D(T,uv);g.xyz+=k.xyz*s;}return g;
+604a3ed76ce2ea6e float4 g=c;if(r>0){float3 k=tex2D(T,uv).xyz;g.xyz*=k*2;}return g;
+cf3aeaa904dcc016 float4 g=c;if(r>0){float m=tex2D(T,uv).x;g.w*=m;}return g;
+91879179078a0cab float4 g=c;if(r>0){float m=tex2D(T,uv).x;g*=m;}return g;
+4d632d42418d5f06 float4 g=c;if(r>0){float m=tex2D(T,uv).x;g.xyz*=m;}return g;
+2e139ee05779350c float4 g=c;if(r>0){float4 k=tex2D(T,uv);g.xyz=lerp(g.xyz,k.xyz,s);}return g;
+b91ab9374e7e9099 float4 g=c;if(r>0){float4 k=tex2D(T,uv);float4 m=tex2D(W,uv);g=g*k*m;}return g;
+48d437dfcc7b9ff6 float4 g=c;if(r>0){float4 k=tex2D(T,uv);float4 m=tex2D(W,uv);g=lerp(k,m,s);}return g;
+db59989999995780 float4 g=c;if(r>0){float4 k=tex2D(T,uv);float4 m=tex2D(W,uv);g=g*lerp(k,m,s);}return g;
+32453c42f7b1dc06 float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(T,uv);return g;
+8aba75c2332db71c float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(T,uv)*v;return g;
+7f8d90000b7f40e2 float4 g=tex2D(T,uv);if(r>0)g=tex2D(T,uv)*c;return g*d;
+6592350fa62e4f13 float4 g=tex2D(T,uv)*c;if(r>0)g=g*tex2D(T,uv);return g;
+29518bd69d3754a8 float4 g=tex2D(T,uv)*c;if(r>0)g=tex2D(T,uv);return g;
+0e7a8926d75baf61 float4 g=tex2D(T,uv)*u;if(r>0)g.w=tex2D(T,uv).x;return g;
+e3db2bfa565a8b92 float4 g=c;if(s<r)g=tex2D(T,uv);return float4(g.xyz,1);
+bf51d5cb1b723a22 float4 g=c;if(s<r)g=g*tex2D(T,uv);return float4(g.xyz,1);
+00498eedcaa6c759 float4 g=c;if(s>0)g.w=tex2D(T,uv).x;return g*s;
+775b97c62179b46d float4 g=c;if(s>0)g.w=tex2D(T,uv).x;return g*d;
+e1dbc8d163931e35 float4 g=tex2D(T,uv)*u;if(r>0)g.w=tex2D(W,uw).x;return g;
+518acfb5d4cbe0ab float4 g=tex2D(T,uv)*u;if(r>0)g.w=tex2D(W,uw).w;return g;
+ca3c44313bb187e0 float4 g=tex2D(T,uv)*c;if(r>0)g.w=tex2D(W,uw).w;return g;
+0740e627739fdea8 float4 g=c*d;if(r>0)g.w=tex2D(W,uw).w;return g;
+db335d9683df7aa1 float4 g=c*d;if(r>0)g.w=g.w*tex2D(W,uw).w;return g;
+6038c67c9125b357 float4 g=c*u;if(r>0)g.w=g.w*tex2D(W,uw).w;return g;
+f3d01c71758810d6 float4 g=c*u;if(r>0)g.xyz=g.xyz*tex2D(W,uw).xyz;return g;
+1978953b2abb864e float4 g=tex2D(W,uw);if(r>0)g=g*tex2D(W,uv).w;return g*d;
+da4bfb76a574bfa3 float4 g=tex2D(T,uv);if(s<r)g=g+tex2D(W,uv)*x;return g*d;
+75376509604deff8 float4 g=c;if(r>0)g=g*tex2D(T,uv);return float4(g.xyz*d.xyz,1);
+00d8aba82d1e0ef4 float4 g=c;if(r>0)g=g*tex2D(T,uv);return float4(g.xyz*u.xyz,1);
+70a6d03c00c307ac (s<r?tex2D(T,uv)*c+u:d*tex2D(T,uv)*u)*c
+5922e2119bf4f157 if(r<0)return tex2D(T,uv*2)*d+u;return d*u;
+4f8aeea163665cac float4 g=u;if(s<r)g=tex2D(T,uw);return float4(g.xyz,1);
+7cf0cb55fd5de4ce float4 g=tex2D(W,uw);if(s>0.5)g=tex2D(T,uw)*0.5;return g;
+c168c98b76931c4e float4 g=tex2D(T,uv);if(s>0)g.w=g.w*tex2D(W,uw).x;return g*u;
+ac66bddb41a84628 float4 g=u;if(r>0)g.xyz=tex2D(T,uv).xyz;return float4(g.xyz,1);
+e79aa20ba1f21b8f float4 g=tex2D(W,uw);if(s<r)g.w=g.w*tex2D(T,uv+u.xy).x;return g*u;
+fe86cd1fc35d636e float4 g=c*u;if(r<0)g.xyz=g.xyz+tex2D(T,uv).xyz;return float4(g.xyz,1);
+941a0325e67cf6e6 float4 g;if(s>0.5)g=tex2D(T,uv+u.xy);else g=tex2D(T,uv+u.xy)*2;return g*u;
+9f2876a2921ef813 float4 g=tex2D(T,uv);if(s>0)g.w=g.w*tex2D(W,uw).x;return g;
+5fc436275eb11b70 float4 g=tex2D(T,uv);if(r>0)g.w=g.w*tex2D(W,uw).x;return g*u;
+72e706d280ceaf6f float4 g=tex2D(T,uv);if(r>0)g.w=g.w*tex2D(W,uw).x;return g*c;
+ae987687c429cb43 float4 g=c*u;if(r>0)g=g*tex2D(T,uv);return float4(g.xyz,1);
+ce0bacdfd66c3701 float4 g=c*u;if(r>0)g.xyz=g.xyz*tex2D(T,uv).xyz;return float4(g.xyz,1);
+3510a2b2ff05281b float3 g=c.xyz*u.xyz;if(r>0)g=g*tex2D(T,uv).xyz;return float4(g,1);
+468a7a11bbd78942 float3 g=c.xyz;if(r>0)g=tex2D(T,uv).xyz;return float4(g,1);
+78307ab6b657a931 float3 g=c.xyz;if(r>0)g+=tex2D(T,uv).xyz;return float4(g*c.w,1);
+af847ad69555daca float3 g=u.xyz;if(r>0)g=g*tex2D(T,uv).xyz;return float4(g,1);
+f4afd5715e7e9a70 float3 g=u.xyz;if(r>0)g=tex2D(T,uv).xyz;return float4(g*c.xyz,1);
+a9bf77819cd846df float3 g=tex2D(W,uv).xyz;if(r>0)g=g*tex2D(T,uv).xyz;return float4(g,1);
+48116743ced9f7dd float g=1;if(r>0)g=tex2D(T,uv).x;return c*g;
+cb0d15e1ea12adac float g=1;if(r>0)g=tex2D(T,uv).w;return c*g;
+c1680ae0ad14ca93 float g=s;if(r>0)g=g*tex2D(T,uv).x;return c*g;
+16619b6e1d3f9413 float g=x;if(r>0)g=g*tex2D(T,uw).x;return c*g;
+447f0f9ae7e24a4e tex2D(T,uv)*tex2D(W,uv+u.xy)
+95f0eef8a9b5ef9f tex2D(T,uw)*tex2D(W,uv+u.xy)
+bb20e514874ba14f float4 g=c;if(x>s){g=g*d.w;g=g*u;}return g;
+f77493ad89229bc9 float4 g=c;if(r>0){g=g*tex2D(T,uv);g=g*2;}return g;
+becfabf5e69199ed float4 g=c;if(r>0)g=tex2D(T,uv)*2;return g;
+9df35295fe6e4675 float4 g=c;if(r>0)g=tex2D(T,uv)*0.5+0.5;return g;
+a56589681c4548b3 float4 g=c;if(r>0)g=tex2D(T,uv)*2-1;return g;
+b1138b8fe2fddf19 float4 g=c;if(r>0)g=1-tex2D(T,uv);return g;
+11b4fb07f24a6c40 float4 g=c;if(r>0)g=g*(1-tex2D(T,uv));return g;
+c6d1c700b67f430a if(x>s)return d*tex2D(W,uv);return u;
+d6943e8a4209b171 float4 g=0;if(x<0.5)g=tex2D(T,uw)*g;return g;
+9bad15d35187b4c0 float4 g=c*u;if(c.w>0.5)g=tex2D(T,uv);return g;
+7bd950f3342cdf45 float4 g=0;if(x<0.5)g=g*tex2D(T,uv*2)*c;return g;
+76a4505cf91deb9c float4 g=0;if(c.w>0.5)g=tex2D(T,uv+u.xy)*g;return g*c;
+e04ecceae905e4b7 if(c.w>s)return tex2D(W,uv*2);return tex2D(T,uv+u.xy);
+41cb098b1cc7c64a float4 g=c*u;if(c.w>0.5)g.w=tex2D(T,uv*2).x;return g+v;
+4d9ea8635d1e52d8 float4 g=0;if(g.w>s)g=g*tex2D(T,uv);return float4(g.xyz,1);
+ed7f3948b61c5353 float4 g=tex2D(W,uw);if(x>s)g=g+tex2D(W,uv)*c.w;return g+v;
+a11c79f03e80316f float4 g=c*u;if(x>s)g=g*tex2D(T,uv*2);return float4(g.xyz,1);
+ac909ba3f850d98b float4 g=tex2D(T,uv);if(uv.x>s)g=tex2D(T,uv*2)*u+u;return g+v;
+b0290b65ccc5ad32 float4 g=c;if(x>s)g=g+tex2D(T,uv)*u;return g;
+6d094d3b06fe69b3 float4 g=c;if(x>s)g=tex2D(T,uv*2);return g;
+b677582c39d6e0c9 float4 g=c;if(x>s)g=g*tex2D(T,uv*u.xy);return g;
+1060e9fe9555518f float4 g=c;if(x>s)g=g*tex2D(T,uv*u.xy+u.zw);return g;
+635633ef07698dfe float4 g=c;if(x>s)g=g*tex2D(T,c.xy);return g;
+3ec83f7477b20f8f float4 g=c;if(x>s)g=lerp(g,tex2D(T,uv),s);return g;
+1d2ae44de76087a4 float4 g=c;if(x>s)g=g*tex2D(T,uv);return g*u;
+a32d44f141f1322f x>s?c:tex2D(T,uv)
+766683e5fc00d875 x>s?tex2D(T,uv)*c:u
+cb13b9fe533e5df6 x>s?tex2D(T,uv):tex2D(W,uw)
+ca33620166de91da x>s?tex2D(T,uv)*c:tex2D(W,uv)*u
+bdbbc3f7d8ae2bf8 x>s?tex2D(T,uv)*c:tex2D(W,uv)
+18e861655d7d778f half4 g=tex2D(T,uv);if(x>s)g=tex2D(W,uw);return g;
+93e4baef8aae67df half4 g=tex2D(T,uv);if(x>s)g=g*tex2D(W,uw);return g;
+ded2adfa3c9264c1 float4 g=c;if(x>s)g=g*tex2D(T,uv)*tex2D(W,uv);return g;
+ac661c1b1982eaca float4 g=c;if(x>s)g=g*tex2D(T,uv)*tex2D(W,uw);return g;
+b17f84cc988ab448 float4 g=c;if(x>s&&s>0)g=g*tex2D(T,uv);return g;
+8eee861dbc5b4621 float4 g=c;if(x>s)g=g*tex2D(T,uv+u.xy)*tex2D(W,uw+u.xy);return g;
+fd78d57d191088ba float4 g=c;if(x>s)g=g*tex2D(T,g.xy);return g*tex2D(W,uv*3);
+87cd173883c60ec1 float4 g=c*tex2D(W,uv*3);if(x>s)g=g*tex2D(T,uv);return g;
+e34b67b60d379feb float4 g=c*u;if(x>s)g=g*tex2D(T,uv);return g*u;
+adf9f6162c63af0d float2 p=ddx(uv);return float4(p,ddy(uv*2));
+18b47870038cc188 float4 g=c;if(uv.x>s)g=g*tex2D(T,uv*2);return g;
+c042f1b17ae6c80a float4 g=c;if(uv.x>s)g=g*tex2D(T,uv+u.xy);return g;
+29afc7d226c15c27 float4 g=c;if(uv.x>s)g=g*tex2D(T,uv*u.xy+u.zw);return g;
+9a50784c95aa4c38 float4 g=c;if(uv.y>s)g=g*tex2D(T,uw*2);return g;
+778e4eaa28a163be float4 g=c;if(uv.y>s)g=g*tex2D(T,uw+u.xy);return g;
+52da47b011a3de21 float4 g=c;if(uv.x+uv.y>s)g=g*tex2D(T,uv+u.xy);return g;
+4b3cafd37843fe45 float4 g=c;if(uv.x>s)g=tex2D(T,float2(uv.x*2,uv.y));return g;
+20401b6fac328a1a float4 g=c;if(x>s)g=tex2D(T,float2(1-uv.x,uv.y));return g;
+cd7c1cb0b3a8093b float4 g=c;if(x>s)g=tex2D(T,1-uv);return g;
+b3c6416f93c82970 float4 g=c;if(c.x>s)g=g*tex2D(T,uv+u.xy);return g;
+a5f2190c683c0fbb uv.x>s?tex2D(T,uv+u.xy):u
+232c480d4c9d3215 uv.x>s?tex2D(T,uv+u.xy):tex2D(T,uv)
+0f34062f2e4f2b8c uv.x>s?tex2D(T,uv):tex2D(T,uv+u.xy)
+5344b9b8ba22d1c4 uv.x>0.5?tex2D(T,uv):tex2D(W,uv)
+59651f81f677ae8a uv.x<s?tex2D(T,uv):tex2D(W,uv)
+344a059309b11d5b x>s?tex2D(T,uv+u.xy):tex2D(W,uv+u.xy)
+7b33f982e136275a x>s?tex2D(T,uv+u.xy)*c:tex2D(W,uv+u.xy)*c
+9345c78f0232faae x>s?tex2D(T,uv):c*u
+17494d8ceb2758e2 x>s?c*u:tex2D(T,uv)
+81756518ac4b6eb3 float4 g=0;if(x>s)g=g+tex2D(T,uv);return g;
+b3db551e9c86a6fe float4 g=0;if(x>s)g=g*tex2D(T,uv);return g+c;
+9e0b64cee5a07882 float4 g=c*u;if(c.w>0.5)g=g*tex2D(T,uv);return g;
+4175c89333316c33 float4 g=c;if(x>s)g=g+tex2D(T,uv)*c.w;return g;
+0e03502fc1dc3852 float4 g=c;if(x>s)g=g+tex2D(T,uv)*x;return g;
+b8b37105397a8827 float4 g=u;if(r>0)g=g+tex2D(T,uv)*x;return g;
+8a020750921e6f7a float4 g=u;if(r>0)g=u+tex2D(T,uv)*c;return g;
+bd6422ba500b9839 float4 g=c;if(r>0)g=tex2D(T,uv)*c+d;return g;
+f45932ac471d17eb float4 g=c;if(r>0)g=tex2D(T,uv)*d+c;return g;
+89547da4819e9d85 float4 g=c;if(r>0)g=g*tex2D(T,uv)+d;return g;
+e0b35962e10af22a float4 g=c;if(r>0)g=g*tex2D(T,uv)+u;return g;
+3f502c8330b186e5 (x>s?tex2D(T,uv):tex2D(W,uv))*c
+9334b42da0163b9b (x>s?tex2D(T,uv):tex2D(W,uv))*u
+70f2f154c943e95e c.x+c.y>s?tex2D(T,uv):tex2D(W,uv)
+58b389d4a240f9ff c.x>s?tex2D(T,uv)*u:tex2D(W,uv)
+c3cc54e4c91df8d4 c.x>s?tex2D(T,uv)*u:tex2D(W,uv)*v
+86dc13b43c49d21d c.x>s?tex2D(T,uv):tex2D(W,uv)
+c3422de4c67de45c c.x>s?tex2D(T,uv):tex2D(W,uw)
+7870ba0160450551 c.x>s?tex2D(T,uw):tex2D(W,uv)
+78338d2426c2a011 uv.x+uv.y>s?tex2D(T,uv):c
+cd4a7f47a61013ab uv.x+uv.y>s?tex2D(T,uv):tex2D(W,uv)
+a62792b4d61ed235 uv.x+uv.y>s?tex2D(T,uv):u
+319196589a785d40 uv.x+x>s?tex2D(T,uv):tex2D(W,uv)
+13b217a6d40c96a2 uv.x>s?tex2D(T,uv)*u:tex2D(W,uv)*v
+99e26167ca586c61 uv.x>s?tex2D(T,uv):tex2D(W,uv)
+f412d1d1f204c59d uw.x>s?tex2D(T,uv):tex2D(W,uv)
+3fef106b13ac1d19 x*r>s?tex2D(T,uv):tex2D(W,uv)
+e3254ea61f17aaf3 x>s?tex2D(T,uv)*u:tex2D(W,uv)*v
+4d9f0bd23499caa6 float2 q=uv;if(r>0)q.x+=sin(uv.y+r);return tex2D(T,q);
+789849d6a3cf3f63 float2 q=uv;if(uv.y>s)q.x+=sin(uv.y+r);return tex2D(T,q);
+fdaf69aecc9a9c38 float2 q=uv;if(uv.y>s)q.x+=sin(uv.y+r);return tex2D(T,q*2);
+7f47542f9cff569d float4 g=c;if(x>s)g=lerp(g,d,g.w);return g*tex2D(W,uv*3)*tex2D(T,uw*2);
+5790360787a01012 float4 g=c;if(x>s)g=lerp(g,d,g.w);return g*tex2D(W,uv*3);
+9f983a30c49c81eb float4 g=tex2D(T,uv*2);if(r>0)g=lerp(g,c,g.w);return g;
+67c92778a67a2b50 float4 g=tex2D(T,uv*2);if(x>s)g=g*c;return g;
+a02e27251eee559b float4 g=tex2D(T,uv*2);if(x>s)g=g*tex2D(W,uv);return g*tex2D(W,uv*3);
+0bedf8eb1b1db304 float4 g=tex2D(T,uv*2);if(x>s)g=g*tex2D(W,uv);return g;
+6ae95db104e4f6e9 float4 g=tex2D(T,uv*2);if(x>s)g=lerp(g,c,g.w);return g*tex2D(W,uv*3);
+b6df8a5148b12895 float4 g=tex2D(T,uv);if(r>0)g.w=tex2D(W,uw).x*g.w;return g;
+5ee1a564c3da6499 float4 g=tex2D(T,uv);if(r>0)g.w=g.w*tex2D(W,uw).y;return g;
+fd8ae47f85bc3971 float4 g=tex2D(T,uv);if(r>0)g.w=g.w*tex2D(W,uw).z;return g;
+a048a4ff9251fad1 float4 g=tex2D(T,uv);if(r>0)g.x=g.x*tex2D(W,uw).w;return g;
+c00ed8469fe9fcd9 float4 g=tex2D(T,uv);if(r>0)g.y=g.y*tex2D(W,uw).y;return g;
+e7ddcadef1be26ad float4 g=tex2D(T,uv);if(r>0)g.z=g.z*tex2D(W,uw).x;return g;
+b044883a1c9ca4bf float4 g=tex2D(T,uv);if(r>0)g.z=g.z*tex2D(W,uw).z;return g;
+560ebad8aff50c2c float4 g=c;if(r>0)g.w=g.w*tex2D(W,uw).x;return g;
+a823a8c61d880834 float4 g=c;if(r>0)g.w=g.w*tex2D(W,uw).w;return g;
+b2cec5afd18bc088 float4 g=c;if(r>0)g.x=g.x*tex2D(W,uw).x;return g;
+3120006a39013fef float4 g=c;if(r>0)g.x=g.x*tex2D(W,uw).w;return g;
+02925c4c26c2a9f5 float4 g=c;if(r>0)g.z=g.z*tex2D(W,uw).z;return g;
+7caa2694dce5703f float4 g=c*tex2D(W,uv*2);g=g*tex2D(T,g.xy);return g;
+c3238dfbe0584f2c float4 g=c*tex2D(T,uv*2);g=g*tex2D(W,g.xy);return g;
+ee7ac994b6475083 float4 g=c*tex2D(W,uv*2);g=g*tex2D(T,uv*3);return g;
+6383a701500217ba float4 g=c*tex2D(T,uv*2);g=g*tex2D(W,uv*3);return g;
+e9e326916a56b134 float4 g=c*tex2D(W,uv*2);g=g*tex2D(T,g.xy);g=g*tex2D(T,g.xy);return g;
+60c2478a6c7399d2 float4 g=c*tex2D(W,uv*2);g=g*tex2D(W,g.xy);g=g*tex2D(T,g.xy);return g;
+028e92d1bee463a0 float4 g=c*tex2D(T,uv*2);g=g*tex2D(T,g.xy);g=g*tex2D(W,g.xy);return g;
+93f4acc83fe67dc1 float4 g=c*tex2D(T,uv*2);g=g*tex2D(W,g.xy);g=g*tex2D(T,g.xy);return g;
+abfac0b7ae6ce9bf float4 g=c;if(r>0){g=g*tex2D(W,uv);g=g*tex2D(T,uv);}return g;
+12d06df497889211 float4 g=c;if(r>0){g=g*tex2D(T,uv);g=g*tex2D(W,uv);}return g;
+d0c6f8a541683cc6 float4 g=c;if(r>0){g=g*tex2D(T,uv);g=g*tex2D(T,g.xy);g=g*tex2D(W,uv);}return g;
+20bbd519f0fe32ae float4 g=c;if(r>0){g=g*tex2D(T,uv);g=g*tex2D(W,uv);g=g*tex2D(W,g.xy);}return g;
+2a10198355f5ec09 float4 g=c*tex2D(T,uv*2);if(r>0)g=g*tex2D(W,g.xy);return g;
+709436fa5f0802f4 float4 g=c*tex2D(W,uv*2);if(r>0)g=g*tex2D(T,uv);return g;
+687f847daccd946f float4 g=c*tex2D(W,uv*2);g*=tex2D(T,g.xy);if(r>0)g=g*tex2D(T,g.xy);return g;
+898ac5b777bc6748 float4 g=c*tex2D(W,uv*2);g*=tex2D(T,g.xy);if(r>0)g=g*tex2D(W,g.xy);return g;
+cefb7c70b2477ec8 float4 g=c*tex2D(T,uv*2);g*=tex2D(W,g.xy);if(r>0)g=g*tex2D(W,g.xy);return g;
+c483d177368e70e9 float4 g=c;if(r>0)g*=tex2D(T,uv);else g*=tex2D(W,uv);return g;
+af03eaa548645f3d float4 g=c;if(r>0)g*=tex2D(W,uv);else g*=tex2D(T,uv);return g;
+7ec2c6d510926f24 float4 g=c;if(r>0)g*=tex2D(W,uv);else {g*=tex2D(T,uv);g*=tex2D(T,g.xy);}return g;
+b07c408f05b4d859 float4 g=c;if(r>0){g*=tex2D(W,uv);g*=tex2D(W,g.xy);}else g*=tex2D(T,uv);return g;
+a5d8ef48271efab0 tex2D(T,tex2D(W,uv*2).xy)
+9f2214b964b9f65b tex2D(W,tex2D(T,uv*2).xy)
+45bed0ce8838655c tex2D(T,uv+tex2D(W,uv*2).xy*s)
+49ed4025f2118451 float2 p=tex2D(W,uv*2).xy;return tex2D(T,p);
+4cbe3cea247c3eaa float2 p=tex2D(T,uv*2).xy;return tex2D(W,p);
+420b115c53621090 tex2D(T,uv*2)*tex2D(W,tex2D(T,uw*2).xy)
+833355d10ee7b748 tex2D(W,uv*2)*tex2D(T,uw*2)*tex2D(T,uw*3)
+655058502a0ee83a tex2D(W,uv*2)*tex2D(T,uw*2)*tex2D(T,uw*2)
+6c065ce77ef13e68 tex2D(W,uv)*tex2D(W,uw)*tex2D(T,uw*3)*tex2D(W,uw*2)
+ddab88967c540a84 tex2D(T,tex2D(W,uv).xy)*tex2D(W,uw*2)
+db162447257f9fa9 tex2D(T,uw*2)*tex2D(W,uv)*tex2D(W,uv*2)
+1a63d77b4afa2d1d tex2D(W,uv*2).x*tex2D(T,uw*2)
+99d55f302ca2dda8 tex2D(W,uv+tex2D(T,uv*2).xy*s)
+ff6bf0dd1477c4c9 tex2D(T,uv+tex2D(W,uv*2).xy)
+213983c7b8f4e496 tex2D(T,tex2D(W,uv*2).xy*s)
+081bc5ddec1264f3 tex2D(T,tex2D(W,uv*2).xy*c.xy)
+53ddc254c2b82faf tex2D(T,tex2D(W,uv*2).xy*u.xy)
+692d7562d78135e5 tex2D(T,tex2D(W,uv*2).yx)
+72153e3bffd3282c tex2D(T,tex2D(W,uv*2).zw)
+6a05b59d2ffdf5fd tex2D(T,uv+tex2D(W,uv*2).xy*s)*c
+0b306d956e9b19e3 float2 p=tex2D(W,uv*2).xy*s+uv;return tex2D(T,p);
+e218a1263c6167f6 float2 p=tex2D(W,uv*2).xy*s;return tex2D(T,p+uv);
+17cae3f6648e8f07 float2 p=tex2D(W,uv*2).xy*s;return tex2D(T,uv*3)*tex2D(W,p);
+59bafc0a2a3734e9 float4 g=c*tex2D(W,uv*2);g=g*tex2D(T,uv+g.xy);return g;
+d501cc065715df2e float4 g=c*tex2D(W,uv*2);g=g*tex2D(T,g.xy*s);return g;
+21eda45d2af73c0c float4 g=c*tex2D(W,uv*2);return tex2D(T,g.xy);
+bf560298ed2be16c float4 g=c*tex2D(W,uv*2);return tex2D(T,g.xy)*u;
+048e9d1dbfd895f7 float4 g=c*tex2D(W,uv*2);return tex2D(T,g.xy)*g;
+0f02f7a595774f80 float4 g=tex2D(W,uv*2);return tex2D(T,g.xy)*c;
+ac1e9ca92f247753 float4 g=tex2D(W,uv*2);return tex2D(T,g.xy*s)*g;
+949f3be2221139b7 float4 g=tex2D(W,uv*2)*tex2D(T,uw*2);return g;
+8c241e7d19ec0b37 float4 g=tex2D(W,uv*2)+tex2D(T,uw*2);return g;
+3b714ba236be25d9 float4 g=tex2D(T,uw*2)*u;return tex2D(W,uv*2)+g;
+5a9cfb2b861207e2 float4 g=tex2D(W,uv*2)*u;return g+tex2D(T,uw*2);
+fdc848e98b1eb059 if(r>0)return tex2D(T,uv*2);return tex2D(W,uv*2);
+46d78690480e2601 float4 g=tex2D(W,uv);if(r>0)g=tex2D(T,uv);return g;
+ae1ce0bf3b812323 float4 g=c;if(r>0)g=g*tex2D(T,uv);return g*tex2D(W,uv*2);
+c1b0d576cd41fbba float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g*=d;return g;
+f699bd1728322a7b float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g+=d;return g;
+6d102a9dbe3f9d11 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g-=d;return g;
+3947359096b3ab08 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=d-g;return g;
+ccf14fdb8e4a5bb4 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g*=u;return g;
+ed9ff41ca23875d7 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g*=s;return g;
+d5d5faf410a166c7 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g*=x;return g;
+ecb49b63aa125b06 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g*=0.5;return g;
+466dbd1fe2a63ff3 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=g*d+u;return g;
+37b5f725c26bd7ca float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=g*u+d;return g;
+0c95c7128ff3cb68 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=g*x+d;return g;
+4ab4997a48cd5792 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=d;return g;
+eaa6e729ffd6c614 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=u;return g;
+62b76d9bc6d60c66 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=1;return g;
+9f11a968685b63be float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g.xyz*=d.xyz;return g;
+57f3e0ac6a239332 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g.xyz*=x;return g;
+eb3aac1d42373e15 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g.xyz+=d.xyz;return g;
+00f37a4a96c91178 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g.w*=x;return g;
+6e4ca92ccf12dcd7 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=max(g,d);return g;
+e6fba1c8700a77f2 float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g=g*g;return g;
+38b2671145f2d49f float4 g=c;if(r>0)g*=tex2D(T,uv);if(s>0)g*=d;return g*u;
+618a0dd0abdf7e01 float4 g=c;if(r>0)g*=tex2D(T,uv);if(g.w>s)g*=d;return g;
+74b117440f36c7b3 float4 g=c;if(r>0)g*=tex2D(T,uv);if(d.x>s)g*=d;return g;
+c5ee0fca265a47d9 float4 g=c;if(r>0)g*=d;if(s>0)g*=u;return g;
+174f8f18fc2f61d0 float4 g=tex2D(T,uv);if(r>0)g*=tex2D(W,uv);if(s>0)g*=c;return g;
+e9df54b12a276b86 float4 g=tex2D(T,uv);if(r>0)g*=c;if(s>0)g*=d;return g;
+eb63f29b52980ce3 float4 g=tex2D(T,uv);if(r>0)g=lerp(g,tex2D(W,uv),x);if(s>0)g*=c;return g;
+805013487f6a3315 float4 g=tex2D(T,uv)*c;if(r>0)g*=tex2D(W,uv);if(s>0)g*=d;return g;
+116f2931465bdff3 float4 g=c;if(r>0)g*=tex2D(T,uv);if(x>s)g*=d;return g;
+b9d3beb603d595cd float4 g=tex2D(T,uv);if(s>0)g=d;return g;
+adef181a1ae2f27b float4 g=tex2D(T,uv*2);if(s>0)g=d;return g;
+a49268afa6ffaeea float4 g=tex2D(T,uv*2);if(r>0)g=tex2D(W,uv);return g;
+681a3983384ee1d4 float4 g=tex2D(T,uv*2);if(s>0)g=tex2D(W,uv);return g;
+18da34fbaa94e7ec float4 g=tex2D(T,uv*2);if(r>0)g=tex2D(W,uv);if(s>0)g=d;return g;
+1e757402d6400dd7 float4 g=c;if(r>0)g=tex2D(T,uv);if(s>0)g=d;return g;
+e19be6938dbdb70b float4 g=c;if(r>0)g=tex2D(T,uv)*0.5;if(s>0)g=d;return g;
+7ad6974824527272 float4 g=c;if(r>0)g*=tex2D(T,uv);if(x>s)g=d;return g;
+6433832aa8abfdba if(r>0)return tex2D(T,uv)*c;return v;
+a41035f18a7f602d float4 g;if(r>0)g=tex2D(T,uv)*c;else g=v;return g;
+3a88cebb182ae986 if(r>0)return tex2D(T,uv)*c;return u;
+fcf137591174c202 float4 g;if(r>0)g=tex2D(T,uv)*c;else g=u;return g;
+6144ac586468ce4e if(r>0)return tex2D(T,uv);return c*v;
+3a38d800c3420326 float4 g;if(r>0)g=tex2D(T,uv);else g=c*v;return g;
+6c2b66c7ec318084 if(r>0)return tex2D(T,uv)*c;return c*c;
+e30ac2cb54282071 if(r>0)return tex2D(T,uv)*c;return tex2D(W,uv)*d;
+99ae51589c5eff42 if(r>0)return c;return tex2D(W,uv)*d;
+dfb6ac2335b7f04b if(r>0)return c*d;return tex2D(W,uv);
+97713891e94e73c6 if(r>0)return c*d;return u*c;
+69d64f409ebb62d3 if(r>0)return tex2D(T,uv);return u;
+897ee99f3d24b6d2 tex2D(T,uv*2)*c
+65c4ee27efbb8c8f tex2D(T,uv*2)*u
+4f0654acc02d83dc tex2D(T,uv*2)*u.x
+66430913cc6c7860 tex2D(T,uv*2)*x
+a23d50f3728331ea tex2D(T,uv*2)+c
+552587542c1e93b7 tex2D(T,uv*2)*c+d
+758d1ce8e892d944 tex2D(T,uv*2)*c*d
+537ccdae8d5e89dc tex2D(T,uv*2)*0.5
+495c85ec0cd77e96 if(r>0)return tex2D(T,uv)*c+d;return v;
+5dee69c370a7d16b if(r>0)return tex2D(T,uv)*c*d;return v;
+83d8c59322d0aeed if(r>0)return tex2D(T,uv)*u;return v;
+3c43bbb4dc1f09a4 if(r>0)return tex2D(T,uv)*u.x;return v;
+72ea0968828697b7 if(r>0)return tex2D(T,uv)*u;return c;
+810252f7663372e4 if(r>0)return tex2D(T,uv)*0.5;return c;
+a64c23d69ce68430 if(r>0)return tex2D(T,uv)*x;return c;
+cea15d5d17c721a5 if(r>0)return tex2D(T,uv)+c;return d;
+c216c14071f05a95 if(r>0)return tex2D(T,uv)*tex2D(W,uv);return d;
+ed14650b4604d100 if(r>0)return tex2D(T,uv)*tex2D(W,uv);return c*d;
+dfc9feb24cda37dc if(r>0)return float4(tex2D(T,uv).xyz*c.xyz,c.w);return d;
+58bc3a38783eb740 if(r>0)return tex2D(T,uv)*c*d;return c;
+ec8bedb0755aa6e9 if(r>0)return tex2D(T,uv)*c*u;return v;
+79c56ad9b0715a64 if(r>0)return tex2D(T,uv)*c*u;return d;
+dd6aa0ccec5ae33a if(r>0)return (tex2D(T,uv)+c)*d;return v;
+efe5b66b19e3f72f if(r>0)return (tex2D(T,uv)+c)*d;return c;
+8f96aabd9486eaca if(r>0)return (tex2D(T,uv)-c)*x+d;return c;
+e9f2f2afeb2e8859 if(r>0)return tex2D(T,uv)*c+tex2D(W,uv)*d;return c;
+860aea36e14d85b5 if(r>0)return tex2D(T,uv)*c+tex2D(W,uv)*d;return v;
+62942df85f20bb69 if(r>0)return tex2D(T,uv)*c*x;return v;
+0d6201cf0ff53d82 if(r>0)return tex2D(T,uv)*c*0.5;return v;
+4ebee7b000d8aac9 if(r>0)return tex2D(T,uv)*c*2;return c;
+8aa3d641a32972f4 if(r>0)return tex2D(T,uv)*c;return tex2D(W,uv)*d*x;
+396ad36adbebfbf8 if(r>0)return tex2D(T,uv*2)*c;return tex2D(W,uv*2)*d;
+a610f3739b73d225 if(r>0)return tex2D(T,uv*2)*c;return tex2D(W,uv*3)*d;
+c352f77168f0fcad if(r>0)return tex2D(T,uv+u.xy)*c;return tex2D(W,uv+u.xy)*d;
+c6954474a96531be if(x>s)return tex2D(T,uv)*c;return v;
+be2887fc91a773d0 if(x>s)return tex2D(T,uv)*c;return c*d;
+1a3bebbffb81e205 if(x>s)return tex2D(T,uv)*c;return d;
+cece006eb235bd2e if(x>s)return tex2D(T,uv)*c;return tex2D(W,uv)*d;
+59c409bec0457e68 if(x>s)return tex2D(T,uv*2)*c;return tex2D(W,uv*3)*d;
+7b7af6999984fa96 if(x>s)return c;return tex2D(W,uv)*d;
+2cd72ee31b15521a if(c.w>s)return c*d;return tex2D(W,uv)*d;
+706f192a52d35034 if(tex2D(T,uv).w>s)return tex2D(W,uv)*c;return u*c;
+e9c935c31f9a9934 if(r>0)return c*u;return tex2D(W,uv)*u*c;
+1276b45565f59be6 if(r>0)return float4(1,1,1,tex2D(T,uv).w)*c;return c;
+0a7981d37bb8f94b if(r>0)return tex2D(T,uv).w*c;return c;
+c07bb62c2f4eef1f if(r>0)return tex2D(T,uv).x*c;return c*v;
+4a92c28cdf85d5f6 if(r>0)return float4(c.xyz,c.w*tex2D(T,uv).w);return c;
+f8bed3b4b50401e8 x>s?tex2D(T,uv*2):tex2D(W,uv*2)
+bbb697dfb08e58b9 x>s?tex2D(T,uv*2):tex2D(T,uv*2+u.xy)
+36a6f0236f5d8761 r>0?tex2D(T,uv*2):tex2D(W,uv*2)
+20db31b414479390 r>0?tex2D(T,uv+u.xy)*c:tex2D(W,uv+u.xy)
+91eefa488d16b5a3 r>0?tex2D(T,uv+u.xy)*tex2D(W,uv+u.xy):c
+6dc81581ddd753eb float4 g;if(r>0)g=tex2D(T,uv*2);else g=tex2D(W,uv*2);return g;
+16e9bb5e4a083144 float4 g;if(r>0)g=tex2D(T,uv*2)*c;else g=tex2D(W,uv*2)*d;return g;
+bd4360ebf115a805 float2 q=uv*2;float4 g;if(r>0)g=tex2D(T,q)*c;else g=tex2D(W,q)*d;return g;
+5c325e3acf6f610b float2 q=uv*2;float4 g=c;if(r>0)g=tex2D(T,q)*c;return g+tex2D(W,q);
+f295e5a825cdb324 float4 g=c;if(r>0)g=tex2D(T,uv*2)*c;return g+tex2D(W,uv*2);
+f3e8d002342fb7ed float4 g=tex2D(W,uv*2);if(r>0)g=g*tex2D(T,uv*2);return g;
+2d5971022a8713bc float4 g;if(x>s)g=tex2D(T,uv*2);else g=tex2D(W,uv*2);return g;
+748d7572d909fb27 float2 q=uv*2;float4 g;if(x>s)g=tex2D(T,q)*c;else g=tex2D(W,q)*d;return g;
+4ba58cbd7d0ca1ab if(x>s)return tex2D(T,uv*2);return tex2D(W,uv*2);
+5a68ae63d1bee6e0 float4 g;if(r>0)g=tex2D(T,uv*0.5+0.5);else g=tex2D(W,uv*0.5+0.5);return g;
+d793782856091bce x>s?tex2D(T,uv*2):tex2D(W,uv*3)
+1ae400d4193d6196 x>s?tex2D(T,uv*2):c
+fa53774878bb8260 x>s?tex2D(T,uv*2)*c:d
+9aec04fe02c1454d float2 q=uv*2;if(x>s)return tex2D(T,q);return tex2D(W,q);
+7a02b62ed6f1bc29 float2 q=uv*2;if(x>s)return tex2D(T,q);return c;
+ce860a63a289c98c if(x>s)return tex2D(T,uv*2);return c;
+bdd8254a6c4e4cc0 if(x>s)return tex2D(T,uv*2);return tex2D(W,uv*3);
+16953664e49646b6 if(x>s)return tex2D(T,uv*3);return tex2D(W,uv*2);
+65c31e9147743d01 if(x>s)return tex2D(T,uv*2)*c;return tex2D(W,uv)*d;
+b9cc1e502c179773 if(x>s)return tex2D(T,uv)*c;return tex2D(W,uv*2)*d;
+79a2e830566ab78a float4 g;if(x>s)g=tex2D(T,uv*2);else g=tex2D(W,uv*3);return g;
+f78bbc412966ef04 float4 g;if(x>s)g=tex2D(T,uv*2)*c;else g=tex2D(W,uv*3)*d;return g;
+c717b775fc843f42 float4 g;if(x>s)g=tex2D(T,uv*2)*c;else g=tex2D(W,uv*2)*d;return g;
+666638ec1d9d653a float4 g;if(x>s)g=tex2D(T,uv)*c;else g=tex2D(W,uv)*d;return g;
+0615e2b110216392 float4 g;if(x>s)g=tex2D(T,uv)*c;else g=tex2D(W,uv)*c;return g;
+57cb737e4826911f float4 g;if(x>s)g=tex2D(T,uv)*c;else g=tex2D(W,uv)*u;return g;
+b6074474276633e2 float4 g;if(x>s)g=tex2D(T,uv*2)*u;else g=tex2D(W,uv*2)*u;return g;
+19db768f6cd318a5 if(x>s)return tex2D(T,uv*2);return c*d;
+034f40195edfaca2 if(x>s)return tex2D(T,uv*2)*c;return c*d;
+eaf0010e99d2565e if(x>s)return c*d;return tex2D(T,uv*2)*c;
+f7c619437414de80 if(x>s)return c;return tex2D(T,uv*2);
+82ca55a1d696a878 x>s?tex2D(T,uv*2):c*d
+a031ff9e26330e54 x>s?c*d:tex2D(T,uv*2)*u
+7dd013c759c3fe15 float4 g=c*d;if(x>s)g=tex2D(T,uv*2);return g;
+639d27e3ba3ea1a9 float4 g=c*d;if(x>s)g=g*tex2D(T,uv*2);return g;
+b1a5dd0ae2116dda float4 g=c*d;if(x>s)g=g*tex2D(T,uv*2);return g*c;
+af8808556764b505 float4 g=tex2D(W,uv);if(x>s)g=g*tex2D(T,uv*2);return g;
+d5ce8b2e1cda7fc4 float4 g=tex2D(W,uv*3);if(x>s)g=g*tex2D(T,uv*2);return g;
+f39bb3400cd9723e half4 g=c;if(x>s)g=tex2D(T,uv*2);return g;
+9bd953d1482b4761 x>s?tex2D(T,uv*2)+tex2D(W,uv*2):c
+971eb7c78b785750 x>s?tex2D(T,uv*2)+tex2D(W,uv*3):c
+e2256fa870b6303f if(x>s)return tex2D(T,uv*2)+tex2D(W,uv*3);return c;
+3404cc86ca5b4aa3 float4 g=c;if(s>0)g*=d;if(s>0)g+=d;return g;
+d1c90f63af945a78 float4 g=c;if(x>s&&s>0)g*=d;if(s>0)g+=d;return g;
+c469e9dd53a945d1 float4 g=c;if(s>0)g*=tex2D(T,uv);if(s>0&&r>0)g+=d;return g;
+4971c95b81f19fca float4 g=c;if(r>0)g=g+tex2D(W,uw)*x;return g;
+a3942e24f7ee870e float4 g=c;if(r>0)g=g+tex2D(W,uw)*c.w;return g;
+6f66e9443f914c66 float4 g=c;if(r>0)g=g+tex2D(W,uw)*s;return g;
+ed88c1cf950c62f1 float4 g=c;if(r>0)g=g+tex2D(W,uw)*d;return g;
+3ab720096fa6fcfa float4 g=c;if(r>0)g=g+tex2D(W,uw)*u;return g;
+0780fd38f1bf19f2 float4 g=c;if(r>0)g=lerp(g,tex2D(W,uw),x);return g;
+6f58bb15cc4f9983 float4 g=c;if(r>0)g=lerp(g,d,g.w);return g;
+a8cd5e7a560bd2de float4 g=c;if(r>0)g=g*tex2D(W,uw)+d;return g;
+e667c709cde0b0ab float4 g=c;if(r>0)g=g+d*tex2D(W,uw).w;return g;
+0bf7b1619a9586aa float4 g=tex2D(T,uv);if(r>0)g=g+tex2D(W,uw)*x;return g;
+6713d1d9eed7be26 float4 g=tex2D(T,uv);if(r>0)g=g+tex2D(W,uw)*c.w;return g;
+05f49e0a8444ea86 float4 g=tex2D(T,uv);if(r>0)g=g+tex2D(W,uw)*s;return g;
+29a37d72259230ae float4 g=tex2D(T,uv);if(r>0)g=g+tex2D(W,uw)*d;return g;
+0e4fdc0fd2fb6f63 float4 g=tex2D(T,uv);if(r>0)g=g+tex2D(W,uw)*u;return g;
+4e3051100d15d345 float4 g=tex2D(T,uv);if(r>0)g=lerp(g,tex2D(W,uw),x);return g;
+0325950a2351a0fe float4 g=tex2D(T,uv);if(r>0)g=lerp(g,d,g.w);return g;
+c2d6fa5f4fe400b4 float4 g=tex2D(T,uv);if(r>0)g=lerp(g,tex2D(W,uw),tex2D(W,uw).w);return g;
+6f449ce4427efb94 float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uw)+d;return g;
+a49bae6a2571421d float4 g=tex2D(T,uv);if(r>0)g=g+d*tex2D(W,uw).w;return g;
+749c6b927e32a809 float4 g=tex2D(T,uv*2);if(r>0)g=g+tex2D(W,uw)*x;return g;
+995e6dd0f0b38912 float4 g=tex2D(T,uv*2);if(r>0)g=g+tex2D(W,uw)*c.w;return g;
+1dc9063421cbcdee float4 g=tex2D(T,uv*2);if(r>0)g=g+tex2D(W,uw)*s;return g;
+a8b739bf570a0808 float4 g=tex2D(T,uv*2);if(r>0)g=g+tex2D(W,uw)*d;return g;
+09820934fde640ee float4 g=tex2D(T,uv*2);if(r>0)g=g+tex2D(W,uw)*u;return g;
+00d5dc6e509bbd27 float4 g=tex2D(T,uv*2);if(r>0)g=lerp(g,tex2D(W,uw),x);return g;
+525656f3ecb9952f float4 g=tex2D(T,uv*2);if(r>0)g=lerp(g,d,g.w);return g;
+2d7ef37ba0b9001d float4 g=tex2D(T,uv*2);if(r>0)g=lerp(g,tex2D(W,uw),tex2D(W,uw).w);return g;
+4d6ac76b3e1f3059 float4 g=tex2D(T,uv*2);if(r>0)g=g*tex2D(W,uw)+d;return g;
+cf13fc69a8a3acef float4 g=tex2D(T,uv*2);if(r>0)g=g+d*tex2D(W,uw).w;return g;
+6089593ca2d17311 float4 g=u;if(r>0)g=g+tex2D(W,uw)*x;return g;
+065f6816d002c188 float4 g=u;if(r>0)g=g+tex2D(W,uw)*c.w;return g;
+255c7d34abf567cc float4 g=u;if(r>0)g=g+tex2D(W,uw)*s;return g;
+805b2d6f03885bde float4 g=u;if(r>0)g=g+tex2D(W,uw)*d;return g;
+c1c0e9c85b4b3e30 float4 g=u;if(r>0)g=g+tex2D(W,uw)*u;return g;
+fe04a21578439337 float4 g=u;if(r>0)g=lerp(g,d,g.w);return g;
+923d269d3f273944 float4 g=u;if(r>0)g=g*tex2D(W,uw)+d;return g;
+f384ae73695013fd float4 g=u;if(r>0)g=g+d*tex2D(W,uw).w;return g;
+0be52dc9d5de79be float4 g=c*u;if(r>0)g=g+tex2D(W,uw)*x;return g;
+282ea26336abbe8b float4 g=c*u;if(r>0)g=g+tex2D(W,uw)*c.w;return g;
+96b746d68a85678c float4 g=c*u;if(r>0)g=g+tex2D(W,uw)*s;return g;
+5d0472bebeaf4db9 float4 g=c*u;if(r>0)g=g+tex2D(W,uw)*d;return g;
+00bae2bb2e6531dd float4 g=c*u;if(r>0)g=g+tex2D(W,uw)*u;return g;
+f87421c4c073919f float4 g=c*u;if(r>0)g=lerp(g,tex2D(W,uw),x);return g;
+d340cbb632e9eb05 float4 g=c*u;if(r>0)g=lerp(g,d,g.w);return g;
+cad29136724fe757 float4 g=c*u;if(r>0)g=lerp(g,tex2D(W,uw),tex2D(W,uw).w);return g;
+5aeab434e402c32a float4 g=c*u;if(r>0)g=g*tex2D(W,uw)+d;return g;
+c136640d730a4e7f float4 g=c*u;if(r>0)g=g+d*tex2D(W,uw).w;return g;
+e5256d3ab536b381 float4 g=1;if(r>0)g=g+tex2D(W,uw)*x;return g;
+527aabc0b2b45670 float4 g=1;if(r>0)g=g+tex2D(W,uw)*c.w;return g;
+ff3c1b2c3274dc7f float4 g=1;if(r>0)g=g+tex2D(W,uw)*s;return g;
+5b063bff88a5480d float4 g=1;if(r>0)g=g+tex2D(W,uw)*d;return g;
+b5ebd191a56b9491 float4 g=1;if(r>0)g=g+tex2D(W,uw)*u;return g;
+ce9b9f604d0c664a float4 g=1;if(r>0)g=lerp(g,tex2D(W,uw),x);return g;
+d06f8a0701fcfc9e float4 g=1;if(r>0)g=lerp(g,d,g.w);return g;
+b337f66f0a88358a float4 g=1;if(r>0)g=lerp(g,tex2D(W,uw),tex2D(W,uw).w);return g;
+982fab70b2bb195a float4 g=1;if(r>0)g=g*tex2D(W,uw)+d;return g;
+ebfdab0ffcc5400b float4 g=1;if(r>0)g=g+d*tex2D(W,uw).w;return g;
+c204df081f5b03cb float4 g=c;if(r>0){float4 k=tex2D(T,uv);g=lerp(g,d,k.w);}return g;
+19d5fda644b84ed1 float4 g=c;if(r>0){float4 k=tex2D(T,uv);g=g+d*k.w;}return g;
+94eddf96d3e373e5 float4 g=c;if(r>0){float m=tex2D(T,uv).w;g=g+d*m;}return g;
+d3480a9579e20ba2 float4 g=c;if(r>0){float m=tex2D(T,uv).w;g=lerp(g,d,m);}return g;
+a38ea795cc25d760 float4 g=c;if(r>0){g=lerp(g,d,tex2D(T,uv).w);}return g;
+b429dca1432661de float4 g=c;if(r>0){g=lerp(g,d,tex2D(T,uv).x);}return g;
+1ff10bb9353c3051 float4 g=c;if(r>0){float4 k=tex2D(T,uv);g=g+k*k.w;}return g;
+4ca8137fe7cebcc2 float4 g=tex2D(W,uw);if(r>0){float4 k=tex2D(T,uv);g=lerp(g,k,k.w);}return g;
+15cf968964b192a3 float4 g=tex2D(W,uw);if(r>0){float4 k=tex2D(T,uv);g=g+d*k.w;}return g;
+87c366abcffd5ce0 float4 g=c;if(x>s){float4 k=tex2D(T,uv);g=lerp(g,k,k.w);}return g;
+59665ff97aa77dcd float4 g=c;if(x>s){float4 k=tex2D(T,uv);g=g+d*k.w;}return g;
+65b61956ff11fbee float4 g=tex2D(T,uv*2);if(r>0)g=g*c+d;if(g.w>s)g=1;return g;
+35b1ad4914da6fa1 float4 g=tex2D(T,uv*2);if(r>0)g=g*c;if(g.w>s)g=1;return g;
+19fabc42d2b3f1d1 float4 g=tex2D(T,uv*2);if(r>0)g=g*c;if(s>0)g*=d;return g;
+7a7d05748fbb647b float4 g=tex2D(T,uv*2);if(r>0)g*=d;if(s>0)g.xyz*=x;return g;
+1533296cc1254b9e float4 g=tex2D(T,uv*2);if(r>0)g=g*c+d;return g;
+a3396a6aaf26157b float4 g=tex2D(T,uv*2);if(g.w>s)g=g*c+d;return g;
+dcab1599e643f3d4 float4 g=c*u;if(r>0)g*=d;if(s>0)g=float4(g.xyz*x,g.w);return g;
+0c80ad7c83f358aa float4 g=c*u;if(r>0)g*=tex2D(W,uv);if(s>0)g=float4(g.xyz*x,g.w);return g;
+82e4f63891af5231 float4 g=c*u;if(r>0)g.xyz=tex2D(W,uv).xyz;if(s>0)g*=d;if(c.w>0.5)g=float4(g.xyz*x,g.w);return float4(g.xyz,1);
+d19b5262e8fcf843 float4 g=c*u;if(r>0)g*=tex2D(W,uv);if(c.w>0.5)g=float4(g.xyz*x,g.w);return g;
+1b6829aefea9605b float4 g=c*u;if(r>0)g*=tex2D(W,uv);if(c.w>0.5)g*=x;return g;
+03830f6e0a93a78a float4 g=c;if(r>0)g*=tex2D(W,uv);if(c.w>0.5)g*=x;return g;
+6ad6afe2824946ac float4 g=c*u;if(r>0)g*=tex2D(W,uv);if(s>0)g*=d;if(d.w>0.5)g*=x;return g;
+4cad2789e62a9675 float4 g=u;if(uv.x>s)g=lerp(g,d,x);else g+=tex2D(W,uw);return g*tex2D(T,uv);
+422f253e7bdf0ab2 float4 g=c;if(uv.x>s)g=lerp(g,d,x);else g+=tex2D(W,uw);return g*tex2D(T,uv);
+6bc21bef0f30eb73 float4 g=c;if(r>0)g=lerp(g,d,x);else g+=tex2D(W,uw);return g*tex2D(T,uv);
+4b25fbada06eca86 float4 g=c*u;if(uv.x>s)g=lerp(g,d,x);else g+=tex2D(W,uw);return g*tex2D(T,uv);
+5db60ce033e6d4e5 float4 g=c;if(x>s)g=lerp(g,d,x);if(r>0)g*=u;return g;
+93770517c0c57b89 float4 g=c;if(r>0)g.xyz*=d.xyz;if(x>s)g*=d;return g;
+e61f226edbe8a1a0 float4 g=c;if(x>s)g+=tex2D(W,uv)*x;if(r>0)g.xyz*=d.xyz;return g;
+de5ce4ff1c497fb3 float4 g=tex2D(T,uv);if(r>0)g+=tex2D(W,uw);if(x>s)g*=u;return g;
+9ab9f9aa47db538d float4 g=tex2D(T,uv);if(x>s)g*=u;if(r>0)g.w=x;return g;
+1b943e6729176e42 float4 g=tex2D(T,uv);if(r>0)g=tex2D(W,uv);if(x>s)g.xyz*=d.xyz;return g;
+07cabc245a4b014c float4 g=tex2D(T,uv);if(r>0)g+=tex2D(W,uv)*x;if(s>0)g*=u;return g;
+cb3b38253a7cc757 float4 g=tex2D(T,uv)*c;if(x>s)g*=tex2D(W,uv);if(r>0)g*=d;return g;
+e5836cdb7585e0cf float4 g=tex2D(T,uv)*c;if(r>0)g.xyz*=d.xyz;if(s>0)g.xyz*=d.xyz;return g;
+161d135dd330eb74 float4 g=tex2D(T,uv)*c;if(x>s)g*=u;if(r>0)g.w=x;return g;
+9215cce926412a92 float4 g=tex2D(T,uv)*c;if(x>s)g=tex2D(W,uv);if(r>0)g*=u;return g;
+b216b08b800defba float4 g=tex2D(T,uv)*c;if(r>0)g.w=x;if(x>s)g*=d;return g;
+354af05194dd5ca2 float4 g=tex2D(T,uv)*c;if(r>0)g+=tex2D(W,uv)*x;if(s>0)g*=u;return g;
+30f4e201be5f642c float4 g=c*u;if(x>s)g*=d;if(r>0)g.xyz*=d.xyz;return g;
+364a6217baabec56 float4 g=c*u;if(r>0)g.xyz*=d.xyz;if(x>s)g*=u;return g;
+9753145b15450984 float4 g=c*u;if(r>0)g*=u;if(s>0)g*=d;return g;
+ec9293c8744ded3c float4 g=c*u;if(x>s)g=tex2D(W,uv);if(r>0)g*=u;return g;
+8dcf1956ec0d2904 float4 g=u;if(x>s)g*=d;if(r>0)g.xyz*=d.xyz;return g;
+16344b7af508cc53 float4 g=u;if(r>0)g.xyz*=d.xyz;if(x>s)g*=u;return g;
+0f3ad597475b9f8d float4 g=0;if(r>0)g*=tex2D(W,uv);if(x>s)g.xyz*=d.xyz;return g;
+ce3905ea5be25d0a float4 g=0;if(r>0)g*=d;if(s>0)g*=u;return g;
+987f85e2b2ac3503 float4 g=0;if(x>s)g=lerp(g,d,x);if(r>0)g*=d;return g;
+abd7cfe82a6740c5 float4 g=0;if(x>s)g.xyz*=d.xyz;if(r>0)g*=tex2D(W,uv);return g;
+78b61e246fff5f71 float4 g=0;if(r>0)g*=u;if(x>s)g=lerp(g,d,x);return g;
+8a661885815bb380 float4 g=0;if(g.w>s)g*=tex2D(W,uv);if(s>0.5)g.w*=tex2D(W,uv).w;return g*s;
+f3c78d0378967a00 float4 g=0;if(g.x<0)g=g*c+d;if(r>0)g=tex2D(W,uv);return g*c;
+38d537abbbd722a7 float4 g=0;if(s>0)g.xyz*=d.xyz;if(x>s)g.xyz=tex2D(W,uv).xyz;return g+v;
+9a43802014f3ed82 float4 g=0;if(x>s)g=float4(g.xyz*x,g.w);if(uv.x>s)g*=tex2D(W,uv);return g+v;
+4c4a551b95b28125 float4 g=c*u;if(g.w>s)g=d*u;if(s>0.5)g.w=0;return g;
+354e45df434d14cc float4 g=c+d;if(r<0)g=c;if(x>s)g=max(g,d);return g+v;
+9a013e25436d1dc8 float4 g=c+d;if(g.w>s)g+=tex2D(W,uw);if(s>0.5)g=g*g;if(s>0)g=1;return g*c;
+8d14d37e01006f96 float4 g=c+d;if(s>0.5)g*=d;if(s>0.5)g.w=x;return g;
+83f298de81f7d081 float4 g=lerp(c,d,x);if(s>0.5)g=lerp(g,tex2D(W,uv),x);if(uv.x>s)g.x+=x;return g;
+2e37f36bf8318018 float4 g=tex2D(T,uv)*c;if(r>0)g=c;if(x>s)g=1;if(r>0)g.x+=x;return g*tex2D(T,uv);
+d6814717334c6246 float4 g=0;if(r>0)g*=u;if(uv.x>s)g=g*g;return g*c;
+4880910950144689 float4 g=0;if(s>0.5)g.xyz*=d.xyz;if(x>s)g=d*u;else g.xyz=tex2D(W,uv).xyz;return float4(g.xyz,1);
+9f147981ffa4e13a float4 g=0;if(x>s)g*=0.5;if(s>0.5)g.w=0;return float4(g.xyz,1);
+06741db2d57acec2 float4 g=c+d;if(c.w>0.5)g=d*u;if(s>0.5)g*=d;return g;
+4110660915739040 float4 g=c+d;if(x>s)g=tex2D(W,uv*3)*c;if(s>0.5)g*=d;return g+v;
+232238660ed350fd float4 g=c;if(x>s&&s>0)g=c;if(r<0)g=d*u;return g+v;
+0a64a0df852609ab float4 g=lerp(c,d,x);if(g.x<0)g+=tex2D(W,uv)*x;if(x>s&&s>0)g+=tex2D(W,uv)*x;else g=max(g,d);return g+v;
+9607269e2a4909ad float4 g=lerp(c,d,x);if(r>0)g.x+=x;if(r<0)g=g*g;return g+v;
+a735e3599e9765d9 float4 g=tex2D(T,uv)*c;if(g.w>s)g=max(g,d);if(d.x>s||r>0)g=1;if(x>s)g=float4(g.xyz*x,g.w);return g+v;
+47d4709d8770afe6 float4 g=tex2D(T,uv);if(s>0.5)g*=d;if(s>0)g=c;return g*tex2D(T,uv);
+a95dbfb266c21c32 float4 g=tex2D(T,uv);if(x>s&&s>0)g=c;if(c.w>0.5)g.xyz+=s;return g*tex2D(T,uv);
+b6bee6670ade9a75 float4 g=tex2D(T,uv*2);if(r<0)g*=tex2D(W,uv);if(x>s)g.x+=x;return g*c;
+1ded1e9f94928ec9 float4 g=0;if(d.x>s||r>0)g=c;if(s>0.5)g*=d;return g;
+6c5977bf8f36ffb9 float4 g=0;if(g.x<0)g=max(g,d);if(x>s)g=tex2D(W,uv);else g*=0.5;return g;
+8e5dbced39719dc7 float4 g=0;if(x>s)g.xyz*=d.xyz;if(g.w>s)g*=0.5;else g.xyz*=d.xyz;return g;
+ed86f8e10fe86ab4 float4 g=c;if(c.w>0.5)g.xyz=tex2D(W,uv).xyz;if(r<0)g=float4(g.xyz*x,g.w);return g;
+2ca89206a30f9384 float4 g=c;if(r>0)g.xyz=lerp(g.xyz,d.xyz,tex2D(W,uv).w);if(d.x>s||r>0)g=lerp(g,tex2D(W,uv),x);if(x>s)g=d*u;else g=1;return g+v;
+a9d2068909009cd6 float4 g=c;if(s>0)g=c;if(x>s&&s>0)g=c;return g*c;
+3b8c0748b323c91e float4 g=lerp(c,d,x);if(r<0)g=max(g,d);if(s>0)g*=0.5;return g+v;
+d3e10e140eb66938 float4 g=lerp(c,d,x);if(s>0.5)g.xyz*=d.xyz;if(s>0)g=max(g,d);return g*c;
+6ca6e12fc4478f15 float4 g=tex2D(T,uv)*c;if(c.w>0.5)g=lerp(g,tex2D(W,uv),x);if(x>s&&s>0)g=g*g;return g;
+e78df2d642fd028f float4 g=tex2D(T,uv)*c;if(s>0.5)g*=0.5;if(r<0)g.x+=x;if(r>0)g=float4(g.xyz*x,g.w);return g;
+ce9c10bbb19230f6 float4 g=tex2D(T,uv);if(s>0.5)g=c;if(g.w>s)g.w=x;return g*s;
+bc63d7b9ceeb6d16 float4 g;if(s>0)g=c*tex2D(T,uw)*c;else g=u;return g;
+5fe2dd780dcc3cfd float4 g;if(r>0)g=v*tex2D(T,uv*2);else g=c*v;return g;
+974d0d411baa1b14 float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(W,uv).w;return float4(g.xyz,1);
+2445215dd1343d9e float4 g;if(r<0)g=d*tex2D(T,uv*2).w;else g=u;return float4(g.xyz,1);
+0a5c70abe0b2b207 (s>0?tex2D(T,uw):u*tex2D(W,uv*2)*v)
+811e0d9176cf935c float4 g=c;if(s<r)g.xyz=tex2D(T,uv*2).xyz;return float4(g.xyz,1);
+d6085ab31266bc48 float4 g=tex2D(T,uv);if(r<0)g.xyz=g.xyz*tex2D(T,uv*2).xyz;return g;
+0ea8e5b20a1d53a0 float4 g=tex2D(T,uv);if(r>0)g.xyz=g.xyz*tex2D(T,uv).w;return g;
+dca18c7ed30b8484 float4 g=tex2D(T,uv);if(s>0.5)g=g*tex2D(T,uv).w;return float4(g.xyz,1);
+0e94320940d52b54 float4 g=0;if(s>0)g=tex2D(T,uv*2)*s;return g*d;
+efb7aaeca80b177c float4 g=c*u;if(s>0.5)g.w=tex2D(T,uv).x;return g*u;
+eed8f2ee159bb13a float4 g=c;if(s>0)g=g+tex2D(T,uv);return g;
+84ceef072a4e4bc0 float4 g=c*u;if(r>0)g.w=g.w*tex2D(W,uv*2).w;return g+v;
+9bee0a6279f0f5b9 float4 g=tex2D(T,uv)*c;if(r>0)g=g*tex2D(W,uv);return g;
+26d36fa60456f693 float4 g=c*u;if(s<r)g=g+tex2D(W,uv)*x;return g+v;
+f6dde58b8c607727 float4 g;if(r<0)g=tex2D(T,uw)*u;else g=v;return float4(g.xyz,1);
+3766ff13fbef400e (r<0?u+tex2D(T,uv)*r:1)
+28382c1c9a427173 float4 g=c;if(r<0)g=lerp(g,tex2D(T,uv),s);return g*u;
+58848abcb7b154af float4 g;if(s>0)g=v+tex2D(T,uv)*x;else g=c*tex2D(W,uv);return g*u;
+eaaa1f9992461d10 float4 g=tex2D(T,uv)*u;if(s<r)g=g*tex2D(W,uv);return g*c;
+9f9f08a53c9a2245 float4 g=c;if(s<r)g=tex2D(T,uv*2)*u+c;return g*c;
+aab22e2c40cb76d3 float4 g=c;if(r<0)g=g+tex2D(T,uw)*x;return float4(g.xyz,1);
+23a49a9215f275c1 float4 g=tex2D(T,uv)*u;if(s>0)g=g+tex2D(T,uw);return g;
+1b390f04a3822788 float4 g=c;if(s<r)g=g*tex2D(W,uw)*c;return g;
+06865a1afb53b91c float4 g;if(r>0)g=tex2D(T,uv)*c;else g=u;return g+v;
+7568615bbfea791b float4 g=tex2D(T,uv)*c;if(r<0)g=g*tex2D(T,uv).w;return g*s;
+54247b2de4f34875 float4 g=1;if(r<0)g=lerp(g,tex2D(W,uv),r);return g;
+5c765522ee71d39b float4 g;if(r>0)g=c*tex2D(W,uv*2)*v;else g=d;return g+v;
+f798af6eea0d13aa float4 g;if(s>0.5)g=v+tex2D(W,uv)*c.w;else g=c;return g;
+edbd691e686ef554 float4 g=1;if(r<0){g=tex2D(W,uv+u.xy);g=g+d;}return g*d;
+8d17a82a1c7d78c3 float4 g=c;if(r<0)g=g*tex2D(T,uv);return g*s;
+7f1330e877ec9c50 float4 g;if(r>0)g=tex2D(T,uv*2);else g=tex2D(W,uv)*u;return g;
+583609465d5efe5e float4 g=tex2D(T,uv);if(s>0.5)g.xyz=g.xyz+tex2D(W,uw).xyz;return g*s;
+54b441469fc9072c float4 g=c;if(s<r)g=g*tex2D(T,uv)*u;return g;
+8f329b0b9475d5f0 float4 g=c;if(s>0)g=g+tex2D(W,uw);return g*u;
+2315ca4e0f6ea642 float4 g=tex2D(W,uw);if(s<r)g.xyz=g.xyz*tex2D(W,uv+u.xy).xyz;return g*u;
+8b7260712bdcc6c8 float4 g=tex2D(T,uv)*u;if(r>0)g.w=tex2D(W,uw).x;return g+v;
+eac8a11fd194f5c5 float4 g=tex2D(T,uv)*u;if(r>0)g.w=tex2D(T,uv*2).w;return g;
+4fa27b2333f71598 float4 g=tex2D(T,uv);if(r<0)g.xyz=tex2D(T,uv+u.xy).xyz;return g;
+8e3f338f4bd7886b float4 g;if(r>0)g=tex2D(T,uv+u.xy)*u;else g=tex2D(T,uw)*u;return float4(g.xyz,1);
+e24a7d3274e351b9 float4 g=tex2D(T,uv)*u;if(r>0)g=tex2D(W,uv*2)*c;return g*d;
+79888eb4c79b729d float4 g=tex2D(T,uv)*c;if(r>0)g=g*tex2D(T,uv*2).w;return g;
+503ce181c37942fa float4 g;if(r<0)g=tex2D(T,uv*2)*u;else g=d;return float4(g.xyz,1);
+da4dce1b761779c9 float4 g=tex2D(T,uv);if(r<0){g=tex2D(T,uv*2)*u;g=g+d;}return g+v;
+e3547ce589db164b float4 g=tex2D(T,uv);if(r<0)g=tex2D(W,uv);return g;
+e222cdfe108b9d6d float4 g=tex2D(W,uw);if(s>0)g=tex2D(T,uv);return g;
+ee03dce8b16bfc6f (s<r?tex2D(W,uv)*c.w:1)
+8d90258aee5471bb float4 g=1;if(s>0)g.xyz=g.xyz*tex2D(T,uw).xyz;return g;
+2142bee7c7f3a624 float4 g;if(s>0.5)g=v*tex2D(W,uv);else g=v*d;return float4(g.xyz,1);
+bb32a8423b16b6e1 float4 g=c*u;if(s>0.5)g=tex2D(T,uv)*c.w;return g*u;
+69f04c7985b824c9 float4 g=tex2D(T,uv);if(r<0)g=tex2D(T,uv+u.xy)*2;return g*d;
+e55ed9360b3dc08f float4 g=c;if(s>0.5)g.w=g.w*tex2D(W,uw).w;return g*u;
+c5dfa84686e338b6 float4 g;if(s>0.5)g=tex2D(T,uv);else g=c*v;return g*d;
+3874de29b5276dc8 float4 g=tex2D(W,uw);if(r>0)g=tex2D(T,uv*2);return g+v;
+1a5818741da54de2 float4 g=c*u;if(r>0)g=g+tex2D(W,uv);return g;
+82f855dfb2bf659c float4 g=c*u;if(s<r)g=tex2D(T,uv+u.xy)*g;return g;
+838076f4e9437de6 float4 g=tex2D(T,uv);if(r<0)g=g+tex2D(T,uv);return g*s;
+fe6a2d80e2f3185e float4 g=c;if(s>0)g.xyz=tex2D(T,uv).xyz;return g*d;
+6ff009f704c4f161 float4 g=tex2D(W,uw);if(r<0)g=g+tex2D(W,uv*2)*s;return float4(g.xyz,1);
+db9344485789a299 float4 g=tex2D(W,uw);if(r<0)g=g*tex2D(T,uv)*c;return g+v;
+992d05d78acea493 float4 g;if(r<0)g=u+tex2D(T,uv+u.xy);else g=v;return g;
+4e53fdbc8f89aaea float4 g=0;if(r>0)g=tex2D(W,uv);return g;
+b18177fa6627eaf5 float4 g;if(r>0)g=tex2D(W,uv+u.xy)*c;else g=u*c;return g;
+35068319eb6e3d14 (r<0?tex2D(W,uw):tex2D(T,uv+u.xy)*u+d)*u
+2719bcd4ff020749 (s>0?v+tex2D(W,uv)*r:v)*u
+839e12d6aa3a5baf float4 g=tex2D(T,uv)*c;if(r>0)g.xyz=g.xyz+tex2D(W,uv*2).xyz;return g*u;
+a1339ec7bcd09f9c float4 g;if(r>0)g=c+tex2D(T,uv)*c.w;else g=c*v;return float4(g.xyz,1);
+f41fcb3001e4628f float4 g=1;if(r>0)g.xyz=tex2D(T,uw).xyz;return g*s;
+4a626705fd11bf85 float4 g=0;if(s<r)g=tex2D(W,uv);return g;
+9864a51514c88188 (s>0.5?lerp(v,tex2D(T,uv),c.w):1)
+f9720dee43205c71 float4 g;if(r>0)g=d*tex2D(T,uv);else g=c*tex2D(T,uv);return g;
+c714788260033ffc (s>0?c*tex2D(T,uv*2):0)
+51197dd40eeeb56d float4 g=0;if(r>0){g=tex2D(T,uv+u.xy);g=g*d;}return g+v;
+0604e72a4b0b9626 float4 g=tex2D(T,uv)*u;if(s>0)g=g*tex2D(T,uv)*v;return g;
+ce5a6f0eed7b2206 float4 g;if(s>0.5)g=v*tex2D(W,uv*2);else g=tex2D(T,uv);return g*u;
+33a7a5cad5a44051 float4 g=0;if(s>0)g=g*tex2D(T,uv);return float4(g.xyz,1);
+0abe53bf5b59ad09 float4 g=tex2D(T,uv);if(s>0)g=tex2D(T,uv)*g;return g*c;
+850cd74d23e4bd01 float4 g=tex2D(T,uv)*c;if(s>0)g=g*tex2D(T,uv);return g;
+f34f92741d6ead6d float4 g;if(r>0)g=tex2D(W,uv+u.xy);else g=c*d;return g*u;
+f8319678612e3c1a float4 g=c;if(s<r)g=g*tex2D(T,uv)*d;return g;
+e959aac34ca9a3f1 float4 g;if(r<0)g=u*tex2D(T,uv)*u;else g=c;return g*u;
+bbf6f4bc6ff2e264 (r<0?tex2D(T,uv):u+tex2D(T,uv))*c
+d636d61f8344189b float4 g=tex2D(W,uw);if(r>0)g.xyz=tex2D(W,uv+u.xy).xyz;return g*u;
+bdd38d0002ad8abc float4 g=tex2D(W,uw);if(r>0)g=g*tex2D(T,uv+u.xy).w;return g;
+48f1885e40efe518 if(r>0)return u*tex2D(T,uv*2);return c*tex2D(W,uv);
+c71427d344361449 float4 g=c;if(s>0.5)g=g+tex2D(W,uv)*x;return g+v;
+b95d79b19b770fbf float4 g=c;if(r<0)g=lerp(g,tex2D(T,uv),0.5);return g*d;
+da8e7f86237efe08 float4 g=tex2D(T,uv)*u;if(r<0)g.xyz=g.xyz+tex2D(W,uv).xyz;return g*c;
+e834bc777b5908e3 float4 g=tex2D(W,uw);if(s>0.5)g.xyz=tex2D(T,uw).xyz;return g;
+d5c7dc3565f2af71 float4 g=c;if(s<r)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g*u;
+a508a0140339c7bb if(s>0)return tex2D(T,uv);return v;
+86f347b894a03d25 float4 g=tex2D(W,uw);if(s<r)g.xyz=g.xyz*tex2D(T,uv).xyz;return g*s;
+63d27242fb1dd205 float4 g=tex2D(W,uw);if(s>0.5)g=tex2D(T,uw)*u+d;return float4(g.xyz,1);
+492a8601fbd87495 float4 g=tex2D(W,uw);if(r<0)g=g*tex2D(T,uv*2);return float4(g.xyz,1);
+66c2be568c575f10 float4 g=tex2D(T,uv)*c;if(s>0.5)g.w=tex2D(W,uv).x;return g*s;
+77fded0a7dd14253 float4 g;if(r>0)g=u*tex2D(T,uv+u.xy);else g=v*u;return g*c;
+b2d5e979f8ae5dc4 float4 g=c*u;if(s>0)g=lerp(g,tex2D(T,uv),s);return g;
+cd58c48b405c0a08 float4 g=c*u;if(r>0)g.xyz=g.xyz*tex2D(T,uv*2).xyz;return g*c;
+ffff33d86606a1bd float4 g=c;if(r<0)g=g+tex2D(T,uv)*r;return g;
+61532c15cb8bff6b float4 g=tex2D(T,uv);if(s>0)g=tex2D(T,uv+u.xy)*d;return g;
+b46edf636c30baab float4 g=tex2D(T,uv);if(s>0.5)g.xyz=tex2D(T,uv+u.xy).xyz;return g;
+30579f4887695683 float4 g=tex2D(T,uv);if(s>0.5)g=g*tex2D(T,uv)*v;return g;
+652af3225b4e3139 float4 g=u;if(s>0.5)g=tex2D(T,uv);return float4(g.xyz,1);
+083e28a12cb1c17e float4 g=tex2D(T,uv)*u;if(s>0)g.w=tex2D(W,uv).x;return g;
+55b98083c913b052 float4 g=c;if(r>0)g.w=tex2D(T,uv+u.xy).x;return g;
+96d80c88cada42e3 float4 g=u;if(s>0.5)g=tex2D(T,uv*2)*g;return g;
+a84c36c090c5d949 float4 g=tex2D(T,uv);if(r>0)g.xyz=tex2D(W,uv*2).xyz;return g;
+c43cce08b1af1398 float4 g=tex2D(W,uw);if(r>0)g=tex2D(T,uv+u.xy);return g;
+b1a495d16eeacb56 float4 g;if(s<r)g=lerp(d,tex2D(W,uw),2);else g=u*d;return float4(g.xyz,1);
+a47cffb9976152b8 float4 g=c*u;if(s>0.5)g.xyz=g.xyz*tex2D(W,uw).xyz;return g+v;
+5f688a8a303ac25a float4 g;if(r>0)g=v+tex2D(W,uv*2);else g=c*tex2D(T,uv+u.xy).w;return g*c;
+ff6d38c899b05929 float4 g=1;if(r>0){g=g+tex2D(W,uw)*x;g=g*d;}return g*d;
+97396ea0243fd3a3 float4 g=tex2D(W,uw);if(s<r)g=g*tex2D(T,uv*2)*c;return g*u;
+d09c403660988841 float4 g=1;if(s<r)g=tex2D(T,uw)*c;return g;
+4239bb9a2d5fe92d float4 g=0;if(r>0)g.xyz=g.xyz+tex2D(T,uv*2).xyz;return g;
+4a9d450e310d755b float4 g=c*u;if(s>0.5)g.xyz=g.xyz+tex2D(T,uv).xyz;return g*u;
+a96e17ce2449098e float4 g=c;if(s>0.5)g=tex2D(W,uw);return float4(g.xyz,1);
+c2059cc0ed2c7e6d if(r>0)return tex2D(T,uv)*u+c;return c*c;
+0654d6bf8f896a99 float4 g=0;if(r<0)g.xyz=g.xyz*tex2D(W,uw).xyz;return g*u;
+087748471aa8e8b1 float4 g=c;if(s>0.5)g.xyz=g.xyz*tex2D(T,uv).xyz;return g;
+8bd928c62f9520eb float4 g=tex2D(T,uv)*u;if(r>0)g=tex2D(T,uv)*c+c;return g;
+ee6055f3ed095233 float4 g=tex2D(T,uv)*u;if(r>0)g=tex2D(T,uw)*g;return g*c;
+bafae7eaaca784d8 float4 g=tex2D(W,uw);if(s>0.5)g.xyz=g.xyz*tex2D(W,uv).w;return g*s;
+3812aa69c341d733 float4 g=tex2D(W,uw);if(r>0)g.w=g.w*tex2D(W,uv*2).x;return g*d;
+723b70fdca129913 float4 g=tex2D(T,uv);if(s>0.5)g.xyz=lerp(g.xyz,tex2D(T,uv*2).xyz,s);return g*d;
+72502686dfa6dc1c float4 g;if(r>0)g=lerp(v,tex2D(T,uv),s);else g=c*tex2D(T,uv*2).w;return g;
+cf00d21c0c792169 if(r>0)return c*tex2D(T,uv+u.xy);return c*d;
+6612c24309547173 float4 g=tex2D(W,uw);if(r<0){g=tex2D(W,uv+u.xy)*g;g=g*v;}return g*d;
+0793402554996cde float4 g=tex2D(W,uw);if(s<r)g=g+tex2D(W,uw);return g;
+4cfa410c248f4883 float4 g=tex2D(T,uv);if(s<r)g.xyz=g.xyz*tex2D(T,uv).w;return g*c;
+848a144278ec68f9 (r<0?tex2D(T,uv)*d+c:c+tex2D(W,uv*2)*r)*c
+01b4bd5b3dae0002 if(r>0)return tex2D(W,uv)*u;return tex2D(T,uv);
+2ec96557b8ce2f64 float4 g=c*u;if(r>0)g=g*tex2D(T,uv*2).w;return g+v;
+4f9271c2c9c37b66 float4 g=tex2D(W,uw);if(s>0)g=g*tex2D(T,uv)*d;return float4(g.xyz,1);
+ec2b787150674bf8 float4 g=c;if(r<0)g=tex2D(T,uv);return g;
+547f4a90439f2a25 float4 g=c;if(r>0)g=tex2D(W,uv)*g;return g*u;
+d30fc01872f62817 float4 g=tex2D(T,uv);if(r<0)g.xyz=lerp(g.xyz,tex2D(T,uw).xyz,s);return g*s;
+f84831f1c36d345e float4 g=tex2D(T,uv);if(s<r)g=g*tex2D(T,uv);return g;
+b2430fa06b357ee6 float4 g=c*u;if(s>0.5)g=g+tex2D(W,uv);return g*d;
+a826adc055134a20 float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(T,uv*2);return float4(g.xyz,1);
+c6d5e8a308f7fff9 float4 g=tex2D(T,uv)*c;if(s>0.5)g=g*tex2D(T,uw);return float4(g.xyz,1);
+3d7ac12a23cfdc7a float4 g=c;if(r>0)g=tex2D(T,uv)*g;return g*c;
+01c6494eafc99b9a float4 g=tex2D(T,uv);if(s>0.5)g=g*tex2D(W,uw);return g*d;
+0c34c5fe817ae3a0 float4 g=tex2D(T,uv)*c;if(r>0)g.xyz=g.xyz+tex2D(T,uw).xyz;return g;
+7766ef5019076f35 float4 g=tex2D(W,uw);if(r>0)g=tex2D(T,uv);return g*c;
+70a7165862459f83 float4 g=tex2D(T,uv);if(r>0)g.w=g.w*tex2D(T,uv+u.xy).w;return g*c;
+dec4a29ac9dd33e6 float4 g=1;if(r>0)g=tex2D(T,uv)*u+u;return g+v;
+a0f72bb1a96e05c1 float4 g=1;if(s>0.5)g=g+tex2D(T,uv+u.xy);return g*d;
+fb2a80eff421058b float4 g=0;if(r<0)g=tex2D(W,uv);return g+v;
+7f660424f1e4acdf float4 g;if(r>0)g=tex2D(T,uw);else g=v*c;return g*c;
+53e62e8cedc55d32 float4 g=u;if(s<r)g=g+tex2D(W,uv*2)*x;return g*c;
+d8d36a44a2522c20 float4 g=c*u;if(s>0)g.xyz=g.xyz+tex2D(W,uv).xyz;return g*u;
+40d46f22f10b3565 float4 g=tex2D(T,uv)*u;if(s>0)g=tex2D(T,uv);return g;
+aaf3fc263b3686a6 float4 g=tex2D(T,uv);if(s>0.5)g.xyz=g.xyz+tex2D(T,uv).xyz;return g+v;
+1efeb1440cd727fa (s>0.5?tex2D(T,uw):u)
+087f6616c256d6a0 float4 g=c;if(s>0)g=g*tex2D(T,uw);return g*d;
+6eee1990c9176f56 float4 g=tex2D(T,uv);if(s>0)g.xyz=g.xyz*tex2D(T,uv+u.xy).w;return g*s;
+c33c7264ea652483 float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(T,uw);return g+v;
+0cdd7947fd9b370a float4 g;if(r>0)g=d*tex2D(T,uv*2);else g=c;return g*d;
+3c8a96a8c1ed5efe if(s>0)return tex2D(T,uv+u.xy)*d+c;return d*c;
+15d4da9aaeea9768 float4 g=tex2D(T,uv);if(r<0)g=tex2D(T,uv)*c;return g*d;
+f9bf5c7dc7de716e float4 g=c*u;if(r>0)g=tex2D(T,uv*2)*u+d;return g*d;
+0db198791dcee04f float4 g=c*u;if(s>0.5)g=g*tex2D(W,uv+u.xy).w;return float4(g.xyz,1);
+675685db27116735 float4 g=tex2D(T,uv);if(r>0){g=g*tex2D(T,uv*2);g=g+c;}return g*s;
+501f7b5439c42c3e float4 g=0;if(s<r){g=g+tex2D(W,uv*2);g=g*c;}return g*d;
+4595365dab84745f float4 g=tex2D(W,uw);if(s>0)g.xyz=g.xyz+tex2D(T,uv*2).xyz;return g;
+27645e32af3f93fa float4 g=c*u;if(r<0)g=lerp(g,tex2D(W,uw),0.5);return g*c;
+df3f5c2bd3676e8d float4 g=tex2D(T,uv);if(r<0)g=g*tex2D(T,uv*2);return g*u;
+07c73d573f0d6a38 float4 g=tex2D(T,uv);if(r>0)g=tex2D(T,uv+u.xy)*c+c;return g*d;
+ec696be7207de0d2 float4 g=c;if(s>0.5)g=g*tex2D(T,uv);return g;
+843ba4bfd342c980 float4 g=c;if(s>0)g.xyz=g.xyz*tex2D(W,uv).xyz;return g*u;
+81457e1c1adbd79b float4 g=c;if(s>0.5)g=tex2D(T,uv*2)*c+u;return g;
+cd464bbc32ccfc95 if(s<r)return tex2D(W,uv)*r;return c;
+7abec88cddae09fa float4 g=c*u;if(s>0)g.xyz=g.xyz*tex2D(W,uv).w;return g;
+be9c79f2b0b875d2 float4 g=c*u;if(s>0.5)g=g*tex2D(W,uv);return g;
+0f6b4062800796c1 float4 g=u;if(r>0)g=tex2D(W,uv+u.xy);return g*c;
+e0bd8ed102f64cfa float4 g=tex2D(T,uv)*c;if(s>0)g.xyz=g.xyz*tex2D(T,uw).w;return g;
+667f6e5e99d19648 float4 g=c;if(s>0)g.xyz=g.xyz*tex2D(W,uv).w;return g*d;
+6ff02d7d251239e5 float4 g=tex2D(W,uw);if(s>0.5)g=tex2D(T,uv+u.xy)*c;return g;
+9cc58a070ed0ed03 float4 g=0;if(s<r)g=tex2D(T,uw);return g*s;
+dcbdfff8ce773a85 float4 g=tex2D(T,uv)*c;if(r>0)g.w=g.w*tex2D(W,uv*2).w;return g*c;
+b59b8f73becdb429 float4 g;if(r>0)g=c*tex2D(T,uw).w;else g=v;return g;
+1fc70077bdad12bb float4 g=tex2D(W,uw);if(r<0)g.w=g.w*tex2D(T,uv).w;return g+v;
+af26b229903e4ac6 float4 g;if(s>0)g=u*tex2D(T,uw);else g=u*u;return g;
+b79e0cb9d9f7b4f4 float4 g=1;if(r>0)g.xyz=g.xyz*tex2D(T,uv).xyz;return g;
+3bb3463a677aebd0 float4 g=c*u;if(r<0){g=g+tex2D(W,uv+u.xy);g=g+d;}return float4(g.xyz,1);
+d87a00d3558a8567 float4 g=c*u;if(s>0.5){g=g*tex2D(W,uv).w;g=g+u;}return g*s;
+862c2c8edb94abc0 float4 g=tex2D(T,uv);if(r<0)g=tex2D(W,uv*2)*d;return g;
+9e41b40807d65e36 float4 g=tex2D(T,uv)*u;if(s<r)g=g*tex2D(T,uv).w;return g*c;
+4686801e8b4b6a4b float4 g=tex2D(T,uv)*u;if(s>0)g=tex2D(T,uv);return float4(g.xyz,1);
+baf4aaee73ba46a4 (s>0?tex2D(W,uv)*c.w:1)
+378e977df3774b1d float4 g=tex2D(W,uw);if(s>0.5)g=tex2D(T,uv+u.xy)*u+u;return g*s;
+63f5c3bded484fc5 float4 g=tex2D(W,uw);if(r>0)g=tex2D(T,uw)*g;return g+v;
+8991fd7e7d31963f (r<0?d*tex2D(T,uv):tex2D(T,uv)*u+u)*c
+06b32ccacebb0ec6 float4 g=u;if(r>0)g=lerp(g,tex2D(T,uv*2),2);return g*s;
+74a3f592cd988bff (s>0.5?u*tex2D(W,uv*2)*u:1)
+f9f699f397499eaf float4 g=c*u;if(s>0)g=g+tex2D(T,uv);return g+v;
+ca8b48e44745caa9 float4 g=tex2D(T,uv);if(s<r)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g;
+ead507ca00974651 float4 g=tex2D(T,uv);if(s>0.5){g=g+tex2D(T,uw);g=g+c;}return g;
+39ea7b4ffadd2d37 float4 g=tex2D(W,uw);if(r<0)g=g*tex2D(W,uv);return g;
+862a52892caa4a87 float4 g=tex2D(T,uv)*u;if(r<0)g.xyz=g.xyz*tex2D(T,uw).xyz;return g+v;
+0892329a72f476d1 float4 g=u;if(r<0){g=tex2D(W,uv);g=g*2;}return g;
+44cc7c5e59e9fc30 float4 g=tex2D(T,uv)*c;if(r>0)g=g*tex2D(W,uv);return float4(g.xyz,1);
+68eeae2dc71200ae float4 g=c;if(r>0)g.xyz=g.xyz*tex2D(W,uv).xyz;return g;
+1ea8e852ca46ac01 float4 g=tex2D(T,uv);if(r>0)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return float4(g.xyz,1);
+b5d5b5781712c400 float4 g=c*u;if(s>0.5)g=g+tex2D(T,uv)*s;return g+v;
+29e0aed314318937 float4 g=tex2D(T,uv)*u;if(s<r)g=g*tex2D(T,uv);return g*s;
+e766e1e3c2a6eb8c float4 g;if(r<0)g=c+tex2D(T,uv*2)*r;else g=u*d;return g;
+414aecfbd71764cd float4 g=c;if(s>0)g.w=tex2D(T,uv+u.xy).x;return g*s;
+6524701fa6a223c7 float4 g=tex2D(T,uv)*u;if(r<0)g=g+tex2D(T,uv*2)*c.w;return g*c;
+6ef04d128401b3cc float4 g=u;if(r<0)g=tex2D(T,uw)*x;return g*s;
+ccae54793e5b9c24 float4 g=c;if(r>0)g=g+tex2D(T,uv);return float4(g.xyz,1);
+da59d00f6880d631 float4 g=0;if(s>0.5)g=tex2D(T,uv)*v;return g;
+8b18eab5778fb646 float4 g=1;if(r>0)g=g*tex2D(T,uv);return g*s;
+0309e249f2ce7bfc float4 g=c*u;if(s>0)g=tex2D(T,uv*2)*g;return g;
+f97acf7a954221c4 float4 g;if(s>0.5)g=tex2D(T,uw);else g=d;return g;
+b211757c3e54ad98 float4 g=c;if(r<0)g.w=tex2D(T,uv+u.xy).x;return g;
+fcc309723657aa49 float4 g=0;if(s>0.5)g=g+tex2D(T,uv)*x;return g*d;
+929652afebf50d10 float4 g=0;if(r>0)g=g+tex2D(T,uv+u.xy)*c.w;return g;
+088f7eb05884017c (r<0?tex2D(W,uv*2)*v+v:v)*c
+e65e3cfe11fc4245 float4 g=tex2D(T,uv);if(r>0)g=tex2D(T,uv+u.xy)*c;return float4(g.xyz,1);
+ac09741c190d5c48 float4 g=1;if(r>0)g=tex2D(W,uw)*c;return g+v;
+6e5ca6e88312833c float4 g=1;if(r>0)g=tex2D(T,uv);return g*u;
+5072a11dae662265 float4 g;if(r<0)g=tex2D(W,uv+u.xy)*v;else g=tex2D(T,uv)*v;return g;
+582649cbf4e3e5b6 (s<r?tex2D(T,uv):lerp(v,tex2D(W,uv),x))*u
+3c942ff079e3390b float4 g=tex2D(W,uw);if(s<r)g.w=g.w*tex2D(W,uv).x;return g+v;
+14304123e00f9bc8 float4 g=tex2D(T,uv);if(s>0)g.xyz=tex2D(T,uv*2).xyz;return g;
+6c09e5dc0be57e08 float4 g=tex2D(T,uv)*c;if(s>0)g.xyz=g.xyz+tex2D(T,uv).xyz;return g;
+8cdf8a49f1704067 float4 g=c*u;if(s>0)g=tex2D(W,uv*2);return g+v;
+0ea32fe8bf99bd4c float4 g=tex2D(T,uv);if(s>0)g.xyz=g.xyz+tex2D(T,uv*2).xyz;return g*c;
+f5cc07f2ccc8ccc9 float4 g;if(r>0)g=tex2D(W,uv)*u+d;else g=d;return g;
+bc528c76b963673c float4 g=1;if(s>0.5)g=tex2D(T,uw);return g;
+7583e5b2de55354c float4 g=u;if(s<r){g=tex2D(T,uv+u.xy);g=g*2;}return g*u;
+7cb0149cdcfa88d9 float4 g=c;if(r>0)g.xyz=g.xyz+tex2D(T,uv+u.xy).xyz;return g;
+680db6dad8f7ad57 float4 g=tex2D(T,uv);if(r>0)g=g+tex2D(T,uv)*c.w;return g;
+e211069bd5a77749 float4 g=c*u;if(r<0)g=tex2D(W,uv)*g;return float4(g.xyz,1);
+afa77dfb6245c382 float4 g=u;if(s>0){g=lerp(g,tex2D(T,uw),c.w);g=g*2;}return g;
+c1a8c5af4b863916 float4 g=c;if(r<0)g.xyz=g.xyz*tex2D(W,uv).w;return float4(g.xyz,1);
+b0cce7ae84fc9b07 float4 g;if(r>0)g=c*tex2D(W,uv+u.xy)*d;else g=u*tex2D(W,uv+u.xy).w;return g;
+5cad12a38e396906 float4 g=tex2D(T,uv);if(r<0)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g;
+6a7f34c2be41fc5e float4 g=tex2D(T,uv);if(s>0.5)g.xyz=g.xyz+tex2D(T,uw).xyz;return g*s;
+b9edcc041c4400cb float4 g=c;if(s<r)g=tex2D(T,uv)*c;return g*c;
+cc4614e8d2a5eada float4 g;if(s<r)g=tex2D(T,uv)*u;else g=u+tex2D(W,uv)*x;return g+v;
+92e207698d48f452 float4 g=c*u;if(s<r)g.xyz=g.xyz*tex2D(W,uw).w;return g*d;
+3a057bac06d54023 float4 g=tex2D(W,uw);if(r>0){g=g*tex2D(W,uv);g=g*tex2D(T,uv*2);}return g;
+37037b8ac32867d8 (s<r?tex2D(T,uv*2):u)*u
+d8397c5f62af4466 float4 g=tex2D(T,uv);if(r>0)g=g*tex2D(T,uv+u.xy)*v;return float4(g.xyz,1);
+bca265ff721f30eb if(r>0)return v+tex2D(T,uv*2);return u;
+c449e0fa4c3af49f float4 g=tex2D(T,uv);if(r<0)g=lerp(g,tex2D(T,uv),0.5);return g*u;
+6969abac18b7e0e2 float4 g=tex2D(W,uw);if(r>0)g=g*tex2D(T,uv+u.xy);return g;
+acda2d106cb2796e float4 g=0;if(s>0)g=g*tex2D(T,uw).w;return g*u;
+ad8ac127d5d82661 float4 g=c;if(r>0)g.xyz=g.xyz*tex2D(W,uv*2).w;return g*d;
+ebdd32e9e074e0f4 float4 g=c;if(r>0)g=g*tex2D(T,uv).w;return float4(g.xyz,1);
+0f0e29090ea7f431 (r>0?tex2D(T,uv)*d:1)*c
+99b2c15d81886868 float4 g=0;if(r<0)g=g*tex2D(W,uv+u.xy);return g*s;
+cc005605740966b4 float4 g=tex2D(T,uv);if(r>0)g=tex2D(W,uv+u.xy)*c;return g;
+7b78706515b9f3e8 float4 g=c;if(r>0)g.xyz=g.xyz+tex2D(T,uv).xyz;return g;
+b6f2e83822f92811 float4 g=0;if(r>0)g.xyz=g.xyz*tex2D(T,uv).xyz;return g*d;
+4d0c9e77a54f82ad float4 g;if(r<0)g=tex2D(T,uv)*0.5;else g=d+tex2D(W,uv*2);return g*s;
+9c465c890846b9aa float4 g=c*u;if(r>0)g=g+tex2D(T,uv)*c.w;return g;
+4f18b3b69546c594 float4 g=tex2D(T,uv);if(r>0)g=tex2D(T,uv)*g;return g*s;
+34b8bfd636a9649e float4 g=1;if(s>0.5)g=tex2D(T,uv);return g;
+cf04001e52594a4c float4 g=tex2D(T,uv);if(s>0.5)g=g+tex2D(T,uw)*r;return g*c;
+09bf498868c46227 float4 g=c;if(r>0)g=tex2D(T,uv)*c;return g*s;
+498588bdd602203a if(r>0)return d*tex2D(W,uv);return u;
+f082fae7840052ee if(s>0)return tex2D(W,uv*2);return tex2D(T,uv+u.xy);
+ccd2b01501af94a0 float4 g;if(r>0)g=tex2D(T,uw)*d;else g=v;return g*c;
+065dcb5466007b67 float4 g=tex2D(T,uv)*c;if(s>0)g=tex2D(T,uw)*u;return g*d;
+0773ec7adf7f9479 float4 g;if(s>0)g=c*tex2D(T,uw).w;else g=u;return float4(g.xyz,1);
+60b7ba993578558c if(s<r)return tex2D(T,uv*2)*d+d;return v*c;
+624835a145797d92 (s>0?lerp(u,tex2D(T,uv),r):0)*u
+fa26d3dd4388c051 float4 g=c;if(s>0.5){g=g*tex2D(T,uv*2)*u;g=g*tex2D(T,uw);}return float4(g.xyz,1);
+3cfbdad388f30be4 float4 g=tex2D(W,uw);if(r<0)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g*s;
+3afea25057f667c4 (s>0.5?tex2D(W,uv+u.xy)*v:v)
+f6e222f108f243b8 float4 g;if(s>0.5)g=c*tex2D(T,uv)*u;else g=u;return g;
+96b00d94cd3ea17a float4 g=tex2D(T,uv);if(r>0)g=tex2D(W,uv)*g;return g*u;
+09a60a2bb47dffbd float4 g=tex2D(T,uv)*u;if(s<r)g.xyz=lerp(g.xyz,tex2D(W,uv*2).xyz,s);return g;
+c650385b4e892872 float4 g=tex2D(T,uv)*u;if(r>0)g=tex2D(T,uv)*v;return g;
+83cd0cb63053379f float4 g;if(s>0)g=tex2D(T,uw);else g=u*d;return g;
+7564faeead96d710 float4 g=u;if(s<r)g=g*tex2D(T,uv);return g;
+7b2a50cb4ca0e19c float4 g=tex2D(W,uw);if(s<r)g=g*tex2D(T,uv*2);return g*d;
+52cdcf62087b9626 (r>0?c*tex2D(T,uv):tex2D(T,uw)*u)*c
+fc9fce8127bedade float4 g=c*u;if(r>0)g=tex2D(W,uw)*u;return g;
+75b8bf6c53c200d8 float4 g;if(r>0)g=lerp(v,tex2D(T,uv),2);else g=c*u;return g*u;
+e250b7c36f19632f if(r>0)return tex2D(W,uw);return c;
+8b06a63084dbf388 float4 g=tex2D(T,uv)*u;if(s>0)g=lerp(g,tex2D(T,uw),c.w);return float4(g.xyz,1);
+9ef8550062f1c106 float4 g=u;if(s>0)g=tex2D(T,uv)*c;return g*s;
+9178099dafd3b8d3 float4 g=tex2D(T,uv);if(s>0.5)g=lerp(g,tex2D(W,uw),c.w);return g;
+dcc5ed02e4250ad2 float4 g=tex2D(W,uw);if(r<0)g=g*tex2D(W,uv*2)*d;return g*s;
+4f647c935e1ef193 float4 g=tex2D(T,uv);if(s<r)g=g*tex2D(T,uv+u.xy);return g*u;
+90c3a0b419cdf23c float4 g=tex2D(T,uv);if(r<0)g.xyz=g.xyz+tex2D(T,uv+u.xy).xyz;return g;
+e59917d8a0e85147 float4 g=0;if(s>0.5)g=g*tex2D(T,uw);return g*u;
+edb8d2da7d1ab8f3 (r>0?lerp(c,tex2D(W,uv),0.5):tex2D(T,uw)*u+d)
+9547a57c1188201f (r<0?d+tex2D(T,uv)*s:0)*c
+53c4fbc67d4aa463 float4 g=tex2D(T,uv);if(r>0)g=tex2D(T,uv+u.xy)*u;return g;
+8de2982d36f830c9 float4 g;if(r>0)g=lerp(v,tex2D(W,uv+u.xy),2);else g=d*c;return g*s;
+8bbfd8339685b106 float4 g=c;if(r<0)g.xyz=g.xyz*tex2D(T,uw).xyz;return g;
+f0475889d1d0e233 float4 g=tex2D(W,uw);if(s>0.5){g=g+tex2D(W,uv*2);g=g*tex2D(W,uv+u.xy);}return g*s;
+c54c4d9f7ea70369 float4 g=u;if(s<r)g=g*tex2D(W,uv*2);return g*c;
+dabf7662994500a7 if(r<0)return tex2D(T,uv);return v;
+c3a4292c2eefd2f7 float4 g=1;if(r>0)g=tex2D(T,uv);return g+v;
+8f69decbba102aca float4 g;if(s<r)g=tex2D(T,uv)*u;else g=v*c;return float4(g.xyz,1);
+991387d9138971a0 float4 g=tex2D(T,uv)*c;if(s>0.5)g.xyz=g.xyz+tex2D(T,uw).xyz;return g;
+61972c7067ac6b0d float4 g=0;if(s<r)g=tex2D(T,uv+u.xy)*d+c;return g*u;
+683474e391b5e6ec float4 g=c;if(r>0)g.w=g.w*tex2D(W,uv).x;return g*d;
+380ed3dc6d944d6e (s>0?tex2D(T,uv)*c+c:1)
+8b7645645279ae93 float4 g=tex2D(T,uv);if(s>0.5)g.xyz=g.xyz*tex2D(W,uv).w;return g*d;
+2f597a609ab474e1 float4 g=tex2D(T,uv);if(s>0.5)g=tex2D(T,uv)*g;return g*s;
+e78fcf5d32c1ba2e float4 g=c;if(s<r)g=tex2D(W,uv+u.xy)*r;return g;
+2e54a90c62fe325c (s>0?tex2D(T,uv*2)*c:v*tex2D(W,uv))
+ef14893ec1b350ae float4 g=tex2D(T,uv)*c;if(s<r)g=g*tex2D(T,uv).w;return float4(g.xyz,1);
+151da23e9ea867b5 float4 g;if(r<0)g=lerp(d,tex2D(W,uv*2),s);else g=u;return g*u;
+aface4d5b6176dd9 float4 g=c;if(r>0)g.xyz=g.xyz*tex2D(W,uv).w;return g*u;
+b56901b909e292d0 float4 g=0;if(s>0)g=g+tex2D(T,uv+u.xy)*2;return g*d;
+7bf1b5d0d5ca3460 float4 g=tex2D(W,uw);if(s<r)g=g*tex2D(W,uv).w;return g*d;
+a5c8523517f3dbf9 float4 g=tex2D(T,uv)*u;if(s<r)g=tex2D(W,uw)*g;return g;
+40dc2d06299e2a31 float4 g=c;if(s<r)g.w=g.w*tex2D(W,uv).w;return g*u;
+c4bec45cffcf7450 float4 g;if(s>0.5)g=tex2D(W,uv*2)*c+u;else g=c*c;return g*s;
+fc84fb6c4954d03d float4 g;if(r<0)g=tex2D(T,uv*2)*u;else g=u+tex2D(T,uw)*x;return g*d;
+37f3a566d6da1fb0 float4 g=tex2D(T,uv);if(r<0)g.xyz=g.xyz*tex2D(T,uw).w;return g;
+6b36605937928042 float4 g=c*u;if(r>0)g=tex2D(W,uv+u.xy)*u;return g;
+f517f0c398ce42d4 float4 g=0;if(s>0.5)g=tex2D(T,uv);return g*c;
+1b561b7d9a29b591 float4 g=tex2D(T,uv);if(s>0.5)g.xyz=lerp(g.xyz,tex2D(T,uv+u.xy).xyz,s);return g*c;
+a6b0e46d9479cfd5 (r>0?v+tex2D(T,uv*2)*s:1)
+9eab609cf43e9c95 float4 g=c*u;if(r>0)g.w=g.w*tex2D(T,uv).x;return g;
+27a394e606ef0e23 float4 g=tex2D(T,uv);if(r>0)g=tex2D(T,uv*2);return g;
+7eaade370086168b float4 g=c*u;if(s>0)g.xyz=lerp(g.xyz,tex2D(T,uw).xyz,s);return g*s;
+90ab5e6e30f00b97 float4 g=tex2D(T,uv);if(r<0)g.xyz=g.xyz+tex2D(T,uv).xyz;return g+v;
+3b06bc4fdd3ab479 float4 g=c;if(s<r)g=g+tex2D(T,uv*2);return g;
+c0a1d83224a9bc86 float4 g=tex2D(T,uv);if(r<0)g.xyz=tex2D(T,uw).xyz;return float4(g.xyz,1);
+6d924a49a1efab03 float4 g;if(r<0)g=tex2D(T,uv);else g=u*u;return g*u;
+1ba51ab1eabc5e60 float4 g=c;if(s<r)g.w=g.w*tex2D(W,uv*2).x;return g;
+28fb0161c6a9891b float4 g=c;if(r>0)g.w=tex2D(W,uv).w;return g;
+65f5c50cd8baac2e float4 g=c;if(uv.x>s)g=tex2D(T,uw)*v+v;return g*s;
+b9e75997aba43957 float4 g;if(c.w>s)g=c*tex2D(T,uw)*c;else g=u;return g;
+2e277b9e3768622d float4 g;if(c.w>0.5)g=v*tex2D(T,uv*2);else g=c*v;return g;
+54845d98c31bb25d float4 g=tex2D(T,uv);if(x>s)g=g*tex2D(W,uv).w;return float4(g.xyz,1);
+c06dbf2a0c5f4084 if(x<0.5)return tex2D(T,uv)*u;return v*d;
+426efed8aec5c896 float4 g;if(c.w>0.5)g=tex2D(W,uv+u.xy)*u+u;else g=c+tex2D(T,uv+u.xy)*s;return g*d;
+edca3e2d22321965 float4 g;if(c.w>0.5)g=tex2D(W,uv)*c;else g=u*tex2D(W,uv*2);return g*d;
+4e81905930c65f0e float4 g=c;if(x<0.5)g=tex2D(W,uv*2)*c+u;return g+v;
+c4bbd5302da8b5c8 float4 g=tex2D(T,uv);if(c.w>0.5)g.xyz=g.xyz*tex2D(W,uv*2).xyz;return g+v;
+74b5bd944b10b297 float4 g=u;if(c.w>0.5)g=g*tex2D(T,uv*2);return g*u;
+085ad62120e30258 float4 g;if(x>s)g=u*tex2D(W,uv*2);else g=c;return g;
+2a3fadca589b1f72 float4 g=tex2D(T,uv)*u;if(x>s)g.xyz=g.xyz+tex2D(W,uv).xyz;return g*c;
+eb22d4d7fe483a5b (x>s?c*tex2D(T,uv).w:d)
+042e7c1988820fc1 float4 g=tex2D(T,uv);if(x<0.5)g.xyz=g.xyz+tex2D(W,uv*2).xyz;return g*s;
+c8459001df85490b float4 g=tex2D(T,uv)*c;if(x>s)g.xyz=g.xyz*tex2D(W,uw).xyz;return g;
+3c8764b0329695be float4 g=tex2D(W,uw);if(x<0.5)g=tex2D(T,uv)*d;return g*u;
+917941e606d07310 float4 g=u;if(x<0.5)g=tex2D(T,uv)*u+c;return float4(g.xyz,1);
+4e34751ed1218882 (uv.x>s?u*tex2D(T,uv):c)*c
+74aeba8ad723a7f1 float4 g=c;if(g.w>s)g=g+tex2D(T,uv);return g;
+8c7aa362f17c6c68 float4 g=c*u;if(x>s)g.w=g.w*tex2D(W,uv*2).w;return g+v;
+8f1b2861d4ee1988 (x>s?lerp(u,tex2D(T,uv*2),s):v*tex2D(T,uv))*u
+872ce77d340cc065 float4 g=tex2D(T,uv)*c;if(c.w>0.5)g=g*tex2D(W,uv);return g;
+46d419add4ef3b33 float4 g=c*u;if(x<0.5)g=tex2D(T,uv*2)*g;return g+v;
+99b29539e14a4ac3 float4 g;if(c.w>s)g=tex2D(T,uw);else g=u*d;return float4(g.xyz,1);
+d114873779d41fc7 float4 g=tex2D(T,uv)*c;if(x<0.5){g=g*tex2D(W,uv);g=g*s;}return g*u;
+92a4c9152414e139 float4 g=tex2D(T,uv);if(g.w>s)g=g+tex2D(T,uv)*s;return g;
+64fa951e86b5d42f float4 g=c;if(uv.x>s)g=tex2D(T,uw)*r;return g;
+260e5b29f09bd22a float4 g=tex2D(W,uw);if(x>s)g.xyz=g.xyz*tex2D(T,uv+u.xy).w;return g*u;
+c331c675f6603882 float4 g=tex2D(T,uv);if(c.w>0.5)g=tex2D(W,uv+u.xy);return g*d;
+20bd6653e6c9c4ed (x<0.5?u*tex2D(W,uv):tex2D(W,uv))*c
+c8854b113bb6e2f4 float4 g;if(x<0.5)g=c+tex2D(T,uv+u.xy);else g=d*tex2D(W,uv);return g*s;
+8e0b881ab1bdc720 float4 g=c;if(c.w>0.5)g=g*tex2D(T,uv);return float4(g.xyz,1);
+67086d105039d16b float4 g=0;if(g.w>s)g=g*tex2D(W,uv+u.xy).w;return g*c;
+f845ba2772916247 float4 g=tex2D(T,uv);if(x<0.5)g=g*tex2D(T,uv).w;return g+v;
+a5b1fe92fb015049 float4 g=c;if(x<0.5)g.xyz=g.xyz*tex2D(W,uv*2).xyz;return g+v;
+a1b58f7584c84597 float4 g;if(uv.x>s)g=v+tex2D(W,uv)*c.w;else g=c;return g;
+798bcd54a650f1e2 float4 g=1;if(g.w>s){g=tex2D(T,uw)*v+v;g=g*tex2D(T,uv*2);}return g*c;
+4369ca49350e5749 float4 g=1;if(x<0.5)g=lerp(g,tex2D(T,uv),x);return g*u;
+7325edf10f229954 float4 g=1;if(c.w>0.5)g=g*tex2D(T,uv);return g*u;
+94a4f71a43abd079 float4 g;if(x<0.5)g=tex2D(T,uw);else g=d;return g;
+b3d04a3e5a568488 float4 g=0;if(c.w>0.5)g.xyz=tex2D(T,uw).xyz;return g;
+8d643810262267f4 float4 g=tex2D(T,uv)*c;if(uv.x>s)g=tex2D(T,uv*2)*u;return g+v;
+63a1abd31baed5aa float4 g=c*u;if(g.w>s)g=tex2D(T,uv*2);return g*u;
+bc78172debbf13e3 float4 g=tex2D(T,uv)*u;if(c.w>0.5)g.w=tex2D(W,uw).x;return g+v;
+5848be90c70275cc float4 g=tex2D(T,uv)*u;if(c.w>0.5)g.w=tex2D(T,uv*2).w;return g;
+73e089f3d2746a58 float4 g=tex2D(T,uv);if(uv.x>s)g.xyz=g.xyz*tex2D(W,uv).xyz;return g;
+e15a8f592d7604e3 float4 g=tex2D(T,uv);if(g.w>s)g=tex2D(W,uv*2)*g;return g;
+b5d3cfae2ee5ad52 float4 g=tex2D(T,uv);if(g.w>s)g.xyz=g.xyz*tex2D(T,uw).xyz;return g*d;
+e87704a17b073263 float4 g=tex2D(T,uv)*c;if(x>s)g=g*tex2D(T,uv*2).w;return g;
+1150e1988abb7e44 float4 g;if(uv.x>s)g=c+tex2D(T,uv)*r;else g=u*c;return g*d;
+db8e3f480114300c float4 g=tex2D(T,uv);if(g.w>s)g=tex2D(T,uw);return g;
+3a448d1807afc614 float4 g=1;if(x>s)g=tex2D(T,uv+u.xy);return g+v;
+f487e1bd1bbf5913 float4 g;if(c.w>s)g=tex2D(W,uv);else g=u*tex2D(T,uv);return g+v;
+766974937da9c353 float4 g=u;if(c.w>0.5)g=tex2D(T,uv)*0.5;return g*s;
+1cea9d9a9c894f93 float4 g=tex2D(T,uv);if(uv.x>s)g=tex2D(T,uv*2);return g*c;
+485954fcd6c1ceda float4 g=c;if(x>s){g=tex2D(T,uv)*c;g=g+d;}return g;
+75fb5e05b765d1e8 float4 g=u;if(x<0.5)g=tex2D(T,uv*2)*u;return g;
+0ae1d12cedd3c233 (uv.x>s?c*tex2D(T,uv):1)
+ddb5829c6dbf0513 float4 g;if(uv.x>s)g=tex2D(T,uv);else g=c*v;return g*d;
+10bd198b01a5cfd5 float4 g=tex2D(W,uw);if(x>s)g=tex2D(T,uv*2);return g+v;
+5e5e62241fd1debf float4 g=c*u;if(g.w>s)g.w=tex2D(T,uv).w;return g;
+3f35b64b60da185c (uv.x>s?tex2D(W,uv)*u:0)
+0f8ebbd36b2169bc float4 g=tex2D(T,uv);if(uv.x>s)g.xyz=g.xyz*tex2D(T,uv*2).w;return float4(g.xyz,1);
+aca8767520fd3d3d float4 g=tex2D(T,uv);if(c.w>0.5)g.xyz=g.xyz*tex2D(T,uv).xyz;return g;
+28d42f4b2597fded float4 g=0;if(x<0.5)g=tex2D(T,uw)*g;return g*d;
+908a6a03578feef5 float4 g=tex2D(W,uw);if(x<0.5)g=g+tex2D(W,uv)*s;return g;
+4d026f401d15b864 float4 g=tex2D(W,uw);if(uv.x>s)g=tex2D(W,uv)*x;return g+v;
+90753592c8b9a73e float4 g=tex2D(W,uw);if(g.w>s)g.xyz=g.xyz*tex2D(T,uv).w;return g*d;
+525896c6da0b44fb float4 g=0;if(uv.x>s)g=tex2D(T,uv)*0.5;return g*d;
+7d4a686b4b1a855a (uv.x>s?tex2D(T,uv)*u:c)
+5017f6fb044b7df8 (c.w>s?v+tex2D(W,uv)*r:v)*u
+a538ececa7523701 float4 g=tex2D(T,uv)*c;if(x>s)g.xyz=g.xyz+tex2D(W,uv*2).xyz;return g*u;
+053bd2463bea981a float4 g;if(x>s)g=c+tex2D(T,uv)*c.w;else g=c*v;return float4(g.xyz,1);
+4e8e5a8dee05681e float4 g=1;if(c.w>0.5)g.xyz=tex2D(T,uw).xyz;return g*s;
+e5a9dec2c8d73335 float4 g=0;if(x>s)g=tex2D(T,uv);return g*s;
+45da89a30e3308a3 float4 g=tex2D(T,uv);if(uv.x>s)g=tex2D(W,uv+u.xy)*x;return g*s;
+59e723a5ee555d00 float4 g=c;if(g.w>s)g.xyz=tex2D(T,uv).xyz;return g*s;
+6be5b7b3ffa14e5b float4 g=tex2D(T,uv)*u;if(uv.x>s)g=g*tex2D(W,uw).w;return g*u;
+042803eda22051d0 float4 g=u;if(c.w>0.5)g=g*tex2D(T,uv).w;return g;
+b65cea540ef35d3c (c.w>s?c*tex2D(T,uv*2):0)
+552e301c841e8fe9 float4 g=0;if(c.w>0.5){g=tex2D(T,uv+u.xy);g=g*d;}return g+v;
+2dda346c886de5ac float4 g=1;if(c.w>0.5)g=tex2D(T,uv*2)*g;return g*s;
+9d9c9e7a2252591f float4 g;if(uv.x>s)g=v*tex2D(W,uv*2);else g=tex2D(T,uv);return g*u;
+e6977e9671044638 float4 g=tex2D(T,uv);if(g.w>s)g=tex2D(T,uv)*g;return g*c;
+5804cf05bd3be347 float4 g=tex2D(T,uv)*c;if(g.w>s)g=g*tex2D(T,uv);return g;
+fb835487277725d2 float4 g;if(x>s)g=tex2D(W,uv+u.xy);else g=c*d;return g*u;
+dca3a86604861309 float4 g=tex2D(W,uw);if(x>s)g.xyz=tex2D(W,uv+u.xy).xyz;return g*u;
+a1abffd0a4fa3a27 float4 g=tex2D(W,uw);if(x>s)g=g*tex2D(T,uv+u.xy).w;return g;
+6842744e3c0ff257 if(c.w>0.5)return u*tex2D(T,uv*2);return c*tex2D(W,uv);
+77c667c9fc7c6af2 float4 g=c;if(uv.x>s)g=g+tex2D(W,uv)*x;return g+v;
+ffb26e150e205d7a float4 g=c;if(uv.x>s)g=g+tex2D(T,uv+u.xy)*x;return float4(g.xyz,1);
+ae6255c9f35fa6a3 float4 g=tex2D(T,uv)*u;if(x<0.5)g.xyz=g.xyz+tex2D(T,uw).xyz;return g+v;
+f06993bad636f736 (uv.x>s?tex2D(T,uv)*v+v:1)
+dad8f60706f4ad5f float4 g=c;if(c.w>0.5)g.xyz=tex2D(T,uv).xyz;return g*d;
+2a92afc84d9a39cd float4 g=1;if(g.w>s)g=tex2D(T,uv)*s;return g;
+ce3266198651e758 (x<0.5?tex2D(W,uv*2)*u+c:tex2D(W,uv)*v+u)
+1b3df903c8d7abb2 float4 g=tex2D(W,uw);if(c.w>0.5)g=g*tex2D(T,uv).w;return g*d;
+ca89e363a1b810d6 float4 g=tex2D(W,uw);if(uv.x>s)g=tex2D(W,uv+u.xy)*c+c;return g*s;
+d880110fb92f3fb1 float4 g=tex2D(W,uw);if(uv.x>s)g=tex2D(T,uw)*u+d;return float4(g.xyz,1);
+12f26ef25f845bbe (x<0.5?tex2D(T,uv)*u:tex2D(W,uv))*c
+b0ad22ecad65b046 float4 g=tex2D(W,uw);if(g.w>s){g=g+tex2D(W,uw);g=g*tex2D(W,uv);}return g+v;
+815628243ebcf50e float4 g=c;if(x<0.5)g=g*tex2D(T,uv);return g;
+e3626efc4977c427 float4 g=c*u;if(x<0.5)g.xyz=g.xyz+tex2D(T,uv*2).xyz;return float4(g.xyz,1);
+a05742addd30807b float4 g;if(x<0.5)g=lerp(d,tex2D(T,uv),r);else g=tex2D(T,uv)*c+c;return g;
+2cb0c5d9146b55f6 float4 g=c*u;if(c.w>0.5)g.xyz=g.xyz*tex2D(T,uv*2).xyz;return g*c;
+213ec45d1d736b54 float4 g=c;if(g.w>s)g=g*tex2D(T,uv*2);return g;
+905a5eddde05f7cd float4 g=tex2D(T,uv);if(g.w>s)g=tex2D(T,uv+u.xy)*d;return g;
+0b0420d3bcbc8d96 float4 g=tex2D(W,uw);if(g.w>s){g=g+tex2D(W,uw)*r;g=g*tex2D(T,uv);}return g*u;
+e518d1b0ddbcef50 float4 g=u;if(uv.x>s)g=g*tex2D(W,uv);return g;
+358a3f42f3ed584c float4 g;if(c.w>0.5)g=u+tex2D(T,uv);else g=tex2D(W,uw);return g*c;
+8d019204e4a34ae6 float4 g=tex2D(T,uv);if(g.w>s)g=g*tex2D(T,uv);return g*s;
+a3ec153e7da83738 float4 g=tex2D(T,uv);if(x>s)g.xyz=g.xyz*tex2D(W,uv).w;return g*d;
+6df84a4f69f2537c float4 g;if(x<0.5)g=c*tex2D(T,uv);else g=c*d;return g*c;
+9c9ad18202094005 float4 g=c*u;if(x>s)g.xyz=g.xyz*tex2D(W,uv).xyz;return g;
+960db39bb3976410 float4 g=c*u;if(x<0.5)g.xyz=g.xyz+tex2D(T,uv).xyz;return float4(g.xyz,1);
+2f33d0ad1e3b106c float4 g=1;if(x>s)g=tex2D(T,uv)*s;return g;
+01327910076cc3df (c.w>s?tex2D(W,uv*2):1)*u
+447cb04917c0e5d0 float4 g=tex2D(W,uw);if(g.w>s)g=tex2D(T,uv*2)*s;return g*s;
+8b330675fa78c5d3 float4 g=tex2D(W,uw);if(c.w>0.5)g=g+tex2D(W,uv*2)*x;return g;
+be16694413cff42c (c.w>s?v*tex2D(W,uv)*c:c)*c
+60309bb03620f1f1 float4 g=tex2D(W,uw);if(x<0.5)g=g+tex2D(T,uv+u.xy);return g;
+12dc8618fe634f0e float4 g=0;if(x>s)g.xyz=g.xyz+tex2D(T,uv*2).xyz;return g;
+df397c918f9ebfde float4 g=c*u;if(uv.x>s)g.xyz=g.xyz+tex2D(T,uv).xyz;return g*u;
+169443794f9c7dad float4 g;if(x<0.5)g=tex2D(W,uv*2);else g=d*u;return g*u;
+c29ab4550d53b108 float4 g=c;if(uv.x>s)g=tex2D(W,uw);return float4(g.xyz,1);
+ef08f528c9606bae float4 g=tex2D(T,uv);if(x<0.5)g=g+tex2D(T,uv*2);return g*d;
+f9c63a016ae28496 float4 g=0;if(x<0.5)g.xyz=tex2D(T,uv*2).xyz;return g+v;
+0e8f208678a1187d float4 g=c;if(uv.x>s)g=g*tex2D(T,uv)*u;return g*d;
+96e84b58cfffd4b5 float4 g=0;if(x>s)g=tex2D(T,uw);return g;
+d7fb94225b208a8a float4 g=tex2D(T,uv)*u;if(x>s)g=tex2D(T,uv)*c+c;return g;
+68d62c3798431c65 float4 g=tex2D(T,uv)*u;if(c.w>0.5)g=tex2D(T,uw)*g;return g*c;
+1fea52c745bf3f07 float4 g=tex2D(W,uw);if(uv.x>s)g.xyz=g.xyz*tex2D(W,uv).w;return g*s;
+1efadf3f2a33de41 float4 g=tex2D(W,uw);if(x>s)g.w=g.w*tex2D(W,uv*2).x;return g*d;
+a5e24a2e55bee7e0 if(x<0.5)return tex2D(W,uv*2)*v+c;return c*v;
+f755dbbd8f23e4c8 float4 g;if(c.w>0.5)g=lerp(v,tex2D(T,uv),s);else g=c*tex2D(T,uv*2).w;return g;
+ee088af1d54935eb float4 g=tex2D(T,uv);if(x<0.5)g=g*tex2D(T,uv).w;return g;
+2acb00416eb7d303 float4 g=0;if(x>s)g=tex2D(T,uv+u.xy)*g;return g*s;
+3b2eb2d430fbf30a float4 g=c*u;if(x<0.5)g=g*tex2D(T,uv);return g*s;
+11755d63b2cba605 if(x>s)return c*tex2D(T,uv+u.xy);return c*d;
+b9b470cef0c26d60 float4 g=tex2D(W,uw);if(uv.x>s){g=g*tex2D(T,uw);g=g*s;}return float4(g.xyz,1);
+ad86c89782cdf9bd float4 g=1;if(x>s)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g;
+9965f6b7fc3a809a if(c.w>0.5)return tex2D(W,uv)*u;return tex2D(T,uv);
+98c6057754cad714 float4 g=c;if(x<0.5)g=g*tex2D(T,uv*2);return g+v;
+a339eff8b48d05a4 float4 g=tex2D(T,uv);if(x<0.5)g=tex2D(W,uv*2)*g;return g*c;
+923852635db73207 float4 g=c*u;if(x>s)g=g*tex2D(T,uv*2).w;return g+v;
+a0ef11f02c95bb2e float4 g=tex2D(W,uw);if(g.w>s)g=g*tex2D(T,uv)*d;return float4(g.xyz,1);
+fb38ae99794f785f float4 g=c;if(uv.x>s)g=g*tex2D(T,uv)*c;return g+v;
+8a223cba252f8b2a float4 g=tex2D(T,uv);if(c.w>0.5)g=g*tex2D(T,uv);return g;
+f207c97481416208 float4 g;if(x>s)g=u*tex2D(T,uv).w;else g=c*tex2D(T,uv).w;return g*c;
+0f9e8a539e184529 float4 g=tex2D(W,uw);if(g.w>s)g=tex2D(W,uv*2)*u;return g*s;
+40280e19aafbd1f3 float4 g=tex2D(T,uv);if(g.w>s)g=g*tex2D(T,uv)*u;return g;
+143f228833dda374 float4 g=c*u;if(uv.x>s)g=g+tex2D(W,uv);return g*d;
+d6d25d3f9abe9be3 float4 g=tex2D(W,uw);if(uv.x>s)g=tex2D(T,uw)*0.5;return g;
+f0d665c4587de604 float4 g=tex2D(T,uv);if(c.w>0.5)g=g*tex2D(T,uv*2);return float4(g.xyz,1);
+630aa971a65ef493 float4 g=tex2D(T,uv)*c;if(uv.x>s)g=g*tex2D(T,uw);return float4(g.xyz,1);
+5b453ad935929118 float4 g;if(x<0.5)g=c*tex2D(T,uv+u.xy);else g=c*u;return g*d;
+52792315f2f3f392 float4 g=c;if(c.w>0.5)g=tex2D(T,uv)*g;return g*c;
+079f96393d020d2c float4 g=tex2D(T,uv);if(uv.x>s)g=g*tex2D(W,uw);return g*d;
+59344998e73653a0 float4 g;if(uv.x>s)g=u*tex2D(W,uv);else g=c;return g;
+9e6fe5ae3e9d1b5e float4 g=tex2D(T,uv)*c;if(c.w>0.5)g.xyz=g.xyz+tex2D(T,uw).xyz;return g;
+463c34454434d5f2 float4 g=tex2D(W,uw);if(c.w>0.5)g=tex2D(T,uv);return g*c;
+ee7016073c026f77 float4 g=tex2D(T,uv);if(x>s)g.w=g.w*tex2D(T,uv+u.xy).w;return g*c;
+af9265549fe45d4d float4 g=tex2D(T,uv)*c;if(x<0.5)g=g+tex2D(T,uv);return g+v;
+0bd7b7c1c9ab2bb7 (c.w>s?lerp(c,tex2D(T,uv),x):1)*c
+b4beab30d451f833 float4 g;if(c.w>s)g=tex2D(T,uv*2)*c;else g=d+tex2D(T,uv);return float4(g.xyz,1);
+bd3213d4a08f43f2 float4 g;if(c.w>s)g=v*tex2D(T,uw).w;else g=d;return g;
+3e161ba73611fbdf float4 g=tex2D(T,uv)*c;if(x<0.5)g.xyz=lerp(g.xyz,tex2D(W,uw).xyz,s);return float4(g.xyz,1);
+6b073cf9b331bc0e float4 g;if(c.w>0.5)g=tex2D(W,uv);else g=u*u;return float4(g.xyz,1);
+17b8be907fee9ee9 float4 g=c;if(g.w>s)g=g*tex2D(T,uv);return g;
+ec3d29552517b00e float4 g=c;if(uv.x>s)g=tex2D(W,uv)*d+c;return g+v;
+499ff2b9bf7f740e float4 g=1;if(c.w>0.5)g.xyz=tex2D(T,uv*2).xyz;return g*u;
+9482345d526d4a4f float4 g=u;if(uv.x>s)g=tex2D(T,uv)*u+c;return float4(g.xyz,1);
+b27110efdde4a7de float4 g=1;if(x<0.5)g=tex2D(T,uv*2)*d+u;return g;
+a5e35ed02aad5ee5 float4 g;if(x>s)g=lerp(v,tex2D(T,uv+u.xy),0.5);else g=u;return g;
+f434071ccc8497f3 float4 g=c;if(x>s)g=g*tex2D(W,uw);return g+v;
+7d9b1710284e0808 if(c.w>s)return v+tex2D(T,uv);return d;
+5d8572d876a7b05a if(uv.x>s)return tex2D(T,uv)*c;return c+tex2D(W,uw)*r;
+5c86fe99c0545696 float4 g=tex2D(T,uv)*u;if(uv.x>s){g=tex2D(T,uv)*v;g=g*x;}return g*s;
+9b7453356fdc041a float4 g=tex2D(T,uv);if(c.w>0.5)g=g*tex2D(T,uw);return g+v;
+eb7ab7b0d5e2d657 float4 g=c;if(x<0.5)g=g+tex2D(T,uv*2);return g*d;
+4bf65d54eef1dcfc float4 g=1;if(x<0.5)g=g*tex2D(W,uw);return g*u;
+8fcca0ff15e93c46 if(c.w>s)return tex2D(T,uv+u.xy)*d+c;return d*c;
+d76f8d5ffedc6ae1 float4 g=tex2D(T,uv);if(uv.x>s)g=tex2D(T,uw);return g*d;
+ff761b0be5bd6b39 float4 g=tex2D(T,uv)*u;if(c.w>0.5)g=g*tex2D(W,uv);return g*c;
+c01b37491fafa5e8 float4 g=tex2D(W,uw);if(c.w>0.5)g=g+tex2D(T,uv*2)*x;return float4(g.xyz,1);
+4360b3d32380382a float4 g;if(x<0.5)g=tex2D(T,uv)*0.5;else g=c*u;return g+v;
+adc4c442d08ef9d9 float4 g=tex2D(T,uv);if(uv.x>s)g.xyz=g.xyz*tex2D(W,uv*2).w;return float4(g.xyz,1);
+66e3da2a7c3efbda float4 g;if(x>s)g=tex2D(W,uv+u.xy);else g=tex2D(T,uv+u.xy);return g*c;
+12259d3adbe4bdc6 (c.w>s?u+tex2D(T,uv):u)
+c09354e22d5a8012 float4 g=c;if(x>s){g=g*tex2D(T,uv);g=g*d;}return g*s;
+ae6a5e7b7d60d3aa float4 g=tex2D(T,uv);if(c.w>0.5)g.xyz=lerp(g.xyz,tex2D(W,uv).xyz,s);return g;
+31c6acea863cd701 float4 g=tex2D(T,uv)*u;if(x<0.5)g=tex2D(W,uv)*g;return g*s;
+d985520dc5fed7be (c.w>s?lerp(d,tex2D(T,uv+u.xy),x):0)*u
+77ba62670001c36c if(c.w>0.5)return tex2D(W,uw);return c*tex2D(W,uv)*c;
+86ab7e11b8d240ad float4 g;if(x<0.5)g=tex2D(T,uv)*v;else g=d;return g;
+c307d6687f796f61 float4 g=tex2D(T,uv);if(x>s)g=g+tex2D(T,uv)*c.w;return g+v;
+11d8fd8c63050d6f float4 g=0;if(g.w>s)g=tex2D(T,uv)*g;return g*c;
+2e3c52d6b605dbc3 (x>s?lerp(v,tex2D(T,uw),2):v)*c
+b52f73dd4affcf49 float4 g=tex2D(T,uv);if(x>s)g=g*tex2D(T,uw);return g;
+b2f6505db6145000 float4 g=c*u;if(g.w>s)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g*c;
+600bcafbab807f0a float4 g;if(x<0.5)g=u*tex2D(T,uv).w;else g=tex2D(T,uv)*r;return float4(g.xyz,1);
+7da1808cf413a26b (c.w>s?u*tex2D(T,uw):d)
+7590b6072db6c154 float4 g=u;if(x<0.5)g=tex2D(T,uw);return g;
+cf89788bb221dbb1 if(x>s)return d*tex2D(T,uw);return u;
+a960dcf01d2426a5 float4 g=u;if(g.w>s)g=tex2D(W,uv)*u;return g;
+b1e8e0bf4f7c0266 float4 g=c;if(x<0.5)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g+v;
+b96878abc4505a94 float4 g=tex2D(T,uv);if(g.w>s)g.xyz=g.xyz+tex2D(W,uv).xyz;return g;
+12bf3abe9426ea8b float4 g=tex2D(T,uv);if(x<0.5)g=g*tex2D(W,uw);return g;
+c5f5346be8d7b7ce float4 g=tex2D(T,uv)*u;if(g.w>s)g=tex2D(T,uv);return float4(g.xyz,1);
+c7f19bac5bede12c (c.w>s?tex2D(W,uv)*c.w:1)
+829c4e3e2ec84a5a float4 g=tex2D(W,uw);if(uv.x>s)g=tex2D(T,uv+u.xy)*u+u;return g*s;
+bd68593bbc202e24 if(c.w>0.5)return tex2D(T,uv);return c;
+13dd439445a3e5d6 float4 g=tex2D(W,uw);if(c.w>0.5)g=tex2D(T,uw)*g;return g+v;
+5b82f8d91dbe7dee (c.w>0.5?tex2D(T,uv):v+tex2D(T,uv+u.xy))*c
+4a5f022be8c05fc8 float4 g=u;if(c.w>0.5)g=lerp(g,tex2D(T,uv*2),2);return g*s;
+39664fe8896d0027 float4 g=c*u;if(g.w>s)g=g+tex2D(T,uv);return g+v;
+da0184807dd638f7 float4 g=tex2D(T,uv);if(x<0.5)g.xyz=g.xyz*tex2D(T,uv*2).xyz;return g;
+e19727c4518ee308 float4 g;if(uv.x>s)g=tex2D(T,uv)*d;else g=d*u;return g;
+daddf528ce83e539 float4 g=tex2D(W,uw);if(x<0.5)g=g*tex2D(T,uv);return g;
+16fba104f3196465 float4 g=tex2D(T,uv);if(c.w>0.5)g=g*tex2D(T,uv*2)*c;return g*d;
+1f4f55187fc5a0f8 float4 g=0;if(x<0.5)g=tex2D(T,uv)*u;return g+v;
+2e99712a800cfd3a float4 g;if(uv.x>s)g=c*tex2D(W,uv);else g=lerp(c,tex2D(T,uw),s);return g;
+2ac90610af1d26db (c.w>0.5?c+tex2D(T,uv)*s:d)
+645ffc6aa94fe513 float4 g=tex2D(T,uv);if(x>s)g=lerp(g,tex2D(W,uv),2);return g*d;
+e5401b193cbbe991 float4 g=tex2D(W,uw);if(g.w>s)g=g*tex2D(T,uw);return g*s;
+87357b9a0da9ff68 float4 g=tex2D(T,uv);if(x>s)g=tex2D(W,uv)*x;return g*u;
+0d6e028ec5095f85 float4 g=tex2D(T,uv)*c;if(uv.x>s)g.xyz=g.xyz*tex2D(T,uv*2).w;return g*c;
+7f4f70f3aa995a70 float4 g;if(x<0.5)g=c*tex2D(W,uv);else g=c*d;return float4(g.xyz,1);
+9c190d0d2c4c9928 float4 g;if(uv.x>s)g=u*tex2D(T,uv+u.xy).w;else g=u*c;return g*s;
+a840d2dd83ffcb0b float4 g=tex2D(T,uv);if(g.w>s)g.xyz=g.xyz*tex2D(W,uv).w;return g*c;
+f211cfe472bef91b float4 g;if(c.w>0.5)g=tex2D(T,uv);else g=c*u;return g*d;
+6ab105abeae1bc0e (c.w>s?tex2D(W,uv)*v:c*tex2D(T,uv))*u
+9c979bbbee01a0a6 float4 g;if(x<0.5)g=tex2D(T,uv+u.xy);else g=d*d;return g*d;
+b50546dec7c560c3 float4 g=c*u;if(x<0.5)g.xyz=g.xyz*tex2D(T,uv).w;return g*s;
+78d2494107b12451 (c.w>s?tex2D(T,uw)*u:d)
+230b768e92fc88d0 float4 g=c*u;if(g.w>s)g=tex2D(T,uv*2)*g;return g;
+6f845a7949de29ab float4 g=tex2D(W,uw);if(x<0.5)g=tex2D(T,uv*2);return g+v;
+2d315853fea3dd25 float4 g;if(uv.x>s)g=tex2D(T,uw);else g=d;return g;
+a00df87f5bde445d float4 g=c;if(x<0.5)g.w=g.w*tex2D(W,uv).w;return g*u;
+1e24f6f82b19a7fd float4 g=tex2D(T,uv);if(g.w>s)g.xyz=tex2D(W,uv).xyz;return g*d;
+eb13599d43d44c0e (x<0.5?tex2D(W,uw)*v:d)*c
+84379a10124d5423 float4 g=tex2D(T,uv);if(x>s)g.w=g.w*tex2D(T,uv).w;return g*c;
+9874370c2d5369b8 float4 g=tex2D(T,uv);if(x>s)g=tex2D(T,uv+u.xy)*c;return float4(g.xyz,1);
+71b5a72999a17238 float4 g=1;if(c.w>0.5)g=tex2D(W,uw)*c;return g+v;
+64d2714b1c989930 float4 g=1;if(c.w>0.5)g=tex2D(T,uv);return g*u;
+56c721a5ed94d50c float4 g;if(c.w>s)g=tex2D(W,uv)*2;else g=d*u;return g;
+a9264ac228a8149a float4 g=tex2D(W,uw);if(g.w>s)g.xyz=g.xyz*tex2D(T,uw).w;return g+v;
+a1df15e0ca74d16e float4 g=0;if(c.w>0.5)g=tex2D(T,uw)*c.w;return g;
+7949e8503ed723f0 float4 g=tex2D(W,uw);if(x<0.5)g=lerp(g,tex2D(T,uv),c.w);return g*u;
+f81465f8574c1700 (x>s?tex2D(T,uv)*r:0)*u
+676a8353225678c1 float4 g=tex2D(T,uv);if(x<0.5)g=g+tex2D(T,uv);return g*d;
+3a5e01e6c2dd035e (x>s?u*tex2D(T,uv).w:tex2D(W,uv)*c.w)
+48cfa12f87a7478e float4 g=1;if(x>s)g=tex2D(T,uv);return g*u;
+9f8fb911a8d349c2 float4 g=tex2D(W,uw);if(g.w>s)g=tex2D(T,uv);return g+v;
+af2fd869b7d09500 if(uv.x>s)return u+tex2D(T,uv*2)*r;return c;
+c7721dccfec42458 float4 g;if(x>s)g=d+tex2D(T,uv*2);else g=u;return g;
+fe97a60a967ceac8 float4 g=tex2D(T,uv);if(x>s)g=g+tex2D(T,uv)*c.w;return g;
+a84e698b4116f3a1 float4 g=c;if(x<0.5)g.w=tex2D(T,uv+u.xy).w;return g*u;
+eac4fc64809fc63b float4 g=0;if(c.w>0.5)g=tex2D(W,uv);return g;
+49fa8c2e539ff689 (c.w>0.5?u+tex2D(W,uv+u.xy)*r:1)
+5d379d90cbe926e9 (c.w>s?lerp(d,tex2D(T,uv+u.xy),s):v+tex2D(T,uv+u.xy)*x)
+dea8bfb668a80d3b float4 g=c;if(c.w>0.5)g.w=g.w*tex2D(W,uw).w;return g;
+ad6de75e89bc6b37 float4 g=tex2D(T,uv)*c;if(g.w>s)g=g+tex2D(T,uv);return g*c;
+7fdd0331b0ec4151 float4 g=c;if(g.w>s)g=tex2D(T,uv*2);return g*u;
+afa2c143df542f5f float4 g=u;if(c.w>0.5)g=tex2D(T,uv);return g*u;
+c91d3c665d3a89a0 float4 g;if(x>s)g=c*tex2D(T,uv).w;else g=tex2D(T,uw);return g;
+789cc994db9cf1c7 float4 g=tex2D(T,uv);if(uv.x>s)g=g+tex2D(W,uv)*x;return g*u;
+bdb4b3509b6b099e float4 g=1;if(x>s)g.xyz=tex2D(W,uv).xyz;return g;
+35dfdf6803989744 float4 g=tex2D(W,uw);if(c.w>0.5){g=g*tex2D(T,uw);g=g*c;}return g*u;
+2c29bb1c9b327fae (x<0.5?lerp(c,tex2D(W,uv),r):0)*c
+ddc8d4e14da074d2 (uv.x>s?tex2D(T,uv):u)
+ce826624ceaed9f3 float4 g=tex2D(T,uv);if(c.w>0.5)g=lerp(g,tex2D(T,uv+u.xy),2);return g;
+ba774920daae649e float4 g=tex2D(T,uv);if(x>s)g=tex2D(W,uv)*c+v;return g;
+ebeb24874a912560 float4 g=c;if(x>s)g=g*tex2D(T,uv).w;return float4(g.xyz,1);
+7d398d649a0e8570 (x>s?tex2D(T,uv)*d:1)*c
+56d06ced48ee8d68 float4 g=0;if(c.w>0.5)g=g*tex2D(T,uv);return g*c;
+a24d801bbc4b3ea1 (c.w>s?tex2D(T,uv*2)*c:tex2D(W,uv))
+38333f4a59bd36ea (c.w>0.5?c+tex2D(T,uv):0)*c
+8ad978cf0a6e960d float4 g=tex2D(T,uv);if(x<0.5)g=g+tex2D(T,uv+u.xy);return g*u;
+06efde21d7bf814e float4 g=tex2D(T,uv);if(x>s)g.xyz=g.xyz*tex2D(T,uv).w;return g*s;
+47c422cd8d474c99 float4 g=u;if(g.w>s)g.xyz=tex2D(W,uv).xyz;return g*u;
+1d36e02e24ef4042 float4 g=tex2D(T,uv);if(x<0.5)g=tex2D(T,uw)*u+c;return g;
+eeeff0121e9c36f1 float4 g=tex2D(T,uv);if(uv.x>s)g=g+tex2D(T,uw)*r;return g*c;
+65f6b5ee33aedbc4 float4 g=c;if(x>s)g=tex2D(T,uv)*c;return g*s;
+c9e58fc4456a7523 float4 g;if(c.w>0.5)g=tex2D(T,uw)*d;else g=v;return g*c;
+8374a077dcb8af8e float4 g;if(c.w>s)g=c*tex2D(T,uw).w;else g=u;return float4(g.xyz,1);
+1677b8d3f676a9ca float4 g;if(x<0.5)g=tex2D(T,uw)*c;else g=u;return g;
+6ea56544fdede030 float4 g=c;if(c.w>0.5)g=g*tex2D(T,uv);return g*c;
+81d5cfcb1a2e507c float4 g;if(c.w>s)g=tex2D(T,uv)*v;else g=c+tex2D(W,uv+u.xy)*r;return g+v;
+c1d9620084f74111 float4 g=0;if(c.w>0.5)g.xyz=g.xyz*tex2D(W,uv).xyz;return g*d;
+61d05d708b4b44b2 float4 g;if(x<0.5)g=lerp(u,tex2D(W,uv),2);else g=u;return g;
+e4398e714caac172 float4 g=tex2D(W,uw);if(uv.x>s)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g;
+d63c8bb47827b71c float4 g=c;if(x<0.5)g=g+tex2D(T,uv);return g;
+e8184fe53dd63c4a float4 g=0;if(uv.x>s)g=g*tex2D(T,uv+u.xy);return g*u;
+67d97944ecec5a42 float4 g=tex2D(T,uv)*u;if(x<0.5)g=tex2D(W,uv)*g;return g*d;
+6b36d4bf512b9bc6 float4 g=1;if(x<0.5)g.xyz=lerp(g.xyz,tex2D(W,uv).xyz,s);return g+v;
+997b73f496e2aa22 float4 g;if(x<0.5)g=tex2D(W,uw)*v;else g=c*u;return g*s;
+1289a8e43fe94ee0 (x<0.5?lerp(c,tex2D(T,uv),x):1)*u
+ff38561463c210fe float4 g;if(c.w>s)g=tex2D(T,uv*2)*v;else g=u;return g*c;
+07d6a0336432a39d float4 g=tex2D(T,uv);if(x<0.5)g=g*tex2D(T,uv+u.xy).w;return g*d;
+1489ae96cc54ce94 (c.w>0.5?c*tex2D(T,uv):tex2D(T,uw)*u)*c
+879ef28f1ca350df float4 g=c*u;if(x>s)g=tex2D(W,uw)*u;return g;
+7c18d8599ba80729 float4 g=u;if(x<0.5)g=tex2D(W,uw)*v;return g*u;
+a441bf84af6d80ff (c.w>s?tex2D(T,uv+u.xy)*c.w:1)*c
+3721df1a4881b611 if(c.w>0.5)return tex2D(W,uw);return c;
+bf4c9ebb9c63f20d float4 g=u;if(g.w>s)g=tex2D(T,uv)*c;return g*s;
+a76094b76b13bebe float4 g=tex2D(T,uv);if(x<0.5)g=tex2D(T,uv*2)*u;return g+v;
+1cb2adb10572cd3c float4 g=tex2D(T,uv);if(uv.x>s)g=lerp(g,tex2D(W,uw),c.w);return g;
+f735a8ae55df02db float4 g=tex2D(W,uw);if(x<0.5)g=g*tex2D(W,uv)*c;return g*s;
+2be39c53b364af30 float4 g=tex2D(T,uv);if(uv.x>s)g=tex2D(W,uv)*u+u;return g*c;
+57612621a97abc8b float4 g=c;if(x>s)g.w=g.w*tex2D(W,uv*2).w;return g;
+f89129b8ea15fc43 float4 g=tex2D(W,uw);if(c.w>0.5)g.xyz=g.xyz*tex2D(T,uv).xyz;return float4(g.xyz,1);
+3b6ca4e51cb1f17f float4 g=tex2D(T,uv)*c;if(x>s)g.xyz=g.xyz+tex2D(T,uv).xyz;return g;
+dba6cea404ada5ea float4 g=c;if(uv.x>s)g=g*tex2D(T,uv).w;return g;
+5b784c47e16e9d94 float4 g=c*u;if(c.w>0.5)g=g*tex2D(T,uv*2).w;return g*c;
+0000bd938d94d474 (c.w>0.5?tex2D(T,uv*2):0)*c
+22a0ceaba5a5ffa4 float4 g=tex2D(T,uv);if(c.w>0.5)g=tex2D(T,uv+u.xy)*u;return g;
+ec226c3b1e81e4a2 float4 g;if(x>s)g=lerp(v,tex2D(W,uv+u.xy),2);else g=d*c;return g*s;
+f5d48238745cc4d8 if(x<0.5)return d*tex2D(T,uv+u.xy);return tex2D(T,uv);
+b680df5ab4b64075 float4 g;if(x>s)g=d*tex2D(T,uv).w;else g=c*c;return float4(g.xyz,1);
+2114ccb4989d0ae6 float4 g=c;if(x<0.5)g=g*tex2D(W,uv);return g;
+eaab29aa80e68ede float4 g=tex2D(T,uv);if(g.w>s)g.xyz=g.xyz*tex2D(T,uv).w;return g*c;
+1105766bb639a041 float4 g=c;if(g.w>s)g=tex2D(W,uv)*v+c;return g*c;
+900b12612d054f1f float4 g=tex2D(T,uv)*c;if(uv.x>s)g.xyz=g.xyz+tex2D(T,uw).xyz;return g;
+3875c0b41e5454e5 float4 g=0;if(uv.x>s)g=tex2D(W,uv);return g*u;
+770fedaf48db48c4 float4 g=c;if(c.w>0.5)g.w=g.w*tex2D(W,uv).x;return g*d;
+e42ac81b7ce39a08 float4 g=tex2D(T,uv);if(uv.x>s)g.xyz=g.xyz*tex2D(W,uv).w;return g*d;
+8dc50ee5fb57ef6e float4 g=tex2D(T,uv);if(uv.x>s)g=tex2D(T,uv)*g;return g*s;
+f59fd17496bb10ba float4 g=c;if(g.w>s)g=lerp(g,tex2D(T,uv),s);return g*s;
+5d96be99911cc188 float4 g=tex2D(T,uv);if(x<0.5)g.xyz=lerp(g.xyz,tex2D(T,uv).xyz,s);return g+v;
+ef25eb87ce9688b5 (x<0.5?tex2D(W,uv+u.xy)*u+u:1)
+dfa183f5d652e2b8 float4 g=tex2D(T,uv)*c;if(c.w>0.5)g=g*tex2D(T,uw).w;return g;
+b70f7f71e8ee7de2 float4 g=c;if(c.w>0.5)g=g*tex2D(T,uv)*c;return g;
+70120e6655289ae5 float4 g=tex2D(W,uw);if(g.w>s)g=g+tex2D(T,uv*2)*r;return g+v;
+bf53d1021796174b float4 g=tex2D(W,uw);if(x<0.5)g=tex2D(T,uv+u.xy)*c+u;return g*u;
+2518eee34cd644c1 float4 g=tex2D(T,uv)*u;if(x<0.5)g=tex2D(T,uv);return g*u;
+d5f27c8f16d3fcd3 float4 g=tex2D(W,uw);if(x<0.5)g.xyz=g.xyz*tex2D(W,uv*2).w;return g*u;
+90a345ea6ee65fca float4 g=1;if(x<0.5)g=tex2D(W,uv*2);return g*s;
+cab94a137a07c23a float4 g;if(x>s)g=lerp(c,tex2D(W,uw),r);else g=tex2D(T,uv*2)*d;return g*d;
+05e034635d99fb0b float4 g=tex2D(T,uv);if(uv.x>s)g.xyz=lerp(g.xyz,tex2D(T,uv+u.xy).xyz,s);return g*c;
+8c1dde509b6bae1d float4 g=1;if(x>s)g=tex2D(W,uv*2)*0.5;return g+v;
+19242b26f55bf8d0 (c.w>0.5?v+tex2D(T,uv*2)*s:1)
+163c630601066475 float4 g=c*u;if(x>s)g.w=g.w*tex2D(T,uv).x;return g;
+3d3030918cea911e float4 g=tex2D(T,uv);if(uv.x>s)g=tex2D(T,uw);return g*s;
+45ce90590d77b285 (c.w>s?c*tex2D(T,uv*2):1)
+7bd08834006e4bb0 float4 g=c;if(x>s)g=g*tex2D(T,uv+u.xy)*d;return g+v;
+8ef68364d7e2692a float4 g=c;if(x>s)g=tex2D(W,uv);return g+v;
+c22d00513c8856ae float4 g=tex2D(T,uv);if(x<0.5)g.xyz=g.xyz*tex2D(W,uv).w;return g;
+94cdaaf8d9e24b48 (uv.x>s?lerp(u,tex2D(T,uv),2):0)
+4944cd66397621fa float4 g=0;if(uv.x>s)g=tex2D(T,uw)*d;return g*d;
+e70a617c3eac017f float4 g;if(c.w>s)g=tex2D(T,uv+u.xy)*c;else g=c;return g;
+6f2c81d68023a77e float4 g=u;if(x<0.5)g=g+tex2D(T,uv)*x;return g;
+f3396fd5317674bc float4 g=c;if(c.w>0.5)g.w=tex2D(T,uv).x;return g*s;
+5f1518916b8c7517 float4 g;if(c.w>0.5)g=v*tex2D(W,uw);else g=d;return g+v;
+31134dcf81c6a27e float4 g=tex2D(T,uv);if(c.w>0.5)g=tex2D(T,uv+u.xy);return g*d;
+86f8bc927e0792d2 (x<0.5?tex2D(T,uv)*u:0)
+86205d370ff990e0 float4 g=u;if(x>s)g.w=tex2D(T,uv).w;return g*s;
