@@ -200,7 +200,7 @@ static int destination(const Encoder *e, const Destination *d, unsigned width, i
 static uint64_t modifiers(const Source *s) { return (uint64_t)(s->negative | s->absolute<<1); }
 
 /* Predicate codes of the vector and the short forms, 255 where there is none. */
-static const uint8_t vector_when[] = {0,1,2,3,255,4,5}, short_when[] = {0,1,2,255,255,3,255};
+static const uint8_t vector_when[] = {0,1,2,3,255,4,5}, short_when[] = {0,1,255,255,255,2,255};
 
 /* A half vector in unified registers is masked by whole registers. */
 static int pair_mask(const Instruction *i, int half, unsigned *mask) {
