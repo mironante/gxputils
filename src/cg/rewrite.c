@@ -2504,11 +2504,21 @@ static PairKind pair_kind(const Use *a, const Use *b) {
     if (term_is_leaf(x) || term_is_leaf(y) || x->kind == TERM_SAMPLE || y->kind == TERM_SAMPLE) return PAIR_NONE;
     return x->width == 1 && y->width == 1 && x->users.count == 1 && y->users.count == 1 ? PAIR_COMPUTED : PAIR_NONE;
 }
+static int is_clamp(const Term *t) { return (t->kind == TERM_MIN || t->kind == TERM_MAX) && t->base == BASE_FLOAT; }
+/* A varying beside a computed number: it is copied when both are clamped. */
+static int joins_input(const Use *a, const Use *b) {
+    const Term *y = b->of;
+    if (a->of->kind != TERM_INPUT || a->of->base != BASE_FLOAT || a->negative || a->absolute || b->negative || b->absolute) return 0;
+    return !term_is_leaf(y) && y->kind != TERM_SAMPLE && !term_is_uniform(y) && y->base == BASE_FLOAT && y->width == 1 && y->users.count == 1;
+}
 /* The number of equal operands and one more when two operations are the same one on other lanes. With `turned`, the first two operands of the second one are exchanged. */
 static unsigned match_lanes(const Term *a, const Term *b, unsigned turned) {
     unsigned count[PAIR_EQUAL+1] = {0}, texels = 0, words = 0, literals = 0;
     if (a->kind != b->kind || a->base != b->base || a->count != b->count || (turned && a->count < 2)) return 0;
-    for (unsigned k = 0; k < a->count; ++k) ++count[pair_kind(a->in+k,b->in+(k < 2 ? k^turned : k))];
+    for (unsigned k = 0; k < a->count; ++k) {
+        const Use *x = a->in+k, *y = b->in+(k < 2 ? k^turned : k);
+        ++count[is_clamp(a) && (joins_input(x,y) || joins_input(y,x)) ? PAIR_COMPUTED : pair_kind(x,y)];
+    }
     for (unsigned k = 0; k < a->count; ++k) {
         const Use *x = a->in+k, *y = b->in+(k < 2 ? k^turned : k);
         PairKind kind = pair_kind(x,y);
@@ -2581,8 +2591,59 @@ static void note_vector(const Fusion *f, Term *t) {
         y->in[1] = x;
     }
 }
+static int is_listed(const Fusion *f, const Term *t) { return t->station < f->order.count && f->order.items[t->station] == t; }
+/* Whether t needs what is marked in the list behind the place first. Terms that a pair has brought are not listed. */
+static int needs_marked(const Fusion *f, const Term *t, uint32_t first) {
+    if (term_is_leaf(t)) return 0;
+    if (is_listed(f,t)) return t->station >= first && t->bound_up;
+    for (unsigned k = 0; k < t->count; ++k) if (needs_marked(f,t->in[k].of,first)) return 1;
+    return 0;
+}
+/* Whether the operation at i needs the one at first, behind which all others are marked already. */
+static void note_bound(Fusion *f, uint32_t i, uint32_t first) {
+    Term *z = f->order.items[i];
+    int bound = 0;
+    z->bound_up = 0;
+    for (unsigned k = 0; k < z->count && !bound; ++k) bound = needs_marked(f,z->in[k].of,first);
+    z->bound_up = (uint8_t)bound;
+}
+/* Two clamped numbers are computed together when at most four operations stand between them and at most three others need the first one there. */
+static int are_near(Fusion *f, const Term *x, const Term *y) {
+    unsigned loose = 0, bound = 0;
+    if (!is_listed(f,x) || !is_listed(f,y)) return 0;
+    uint32_t first = x->station < y->station ? x->station : y->station, last = x->station < y->station ? y->station : x->station;
+    f->order.items[first]->bound_up = 1;
+    for (uint32_t i = first+1; i <= last; ++i) {
+        const Term *z = f->order.items[i];
+        note_bound(f,i,first);
+        if (i == last) return !z->bound_up;
+        if (term_is_uniform(z) || z->kind == TERM_JOIN) continue;
+        if (z->bound_up ? ++bound > 3 : ++loose > 4) return 0;
+    }
+    return 0;
+}
+/* The pair t of a and b stands where the second one did, and what needs the first one follows it. */
+static void list_pair(Fusion *f, Term *t, const Term *a, const Term *b) {
+    if (!is_listed(f,a) || !is_listed(f,b)) return;
+    uint32_t first = a->station < b->station ? a->station : b->station, last = a->station < b->station ? b->station : a->station, n = first;
+    Term **moved = cg_alloc(f->cg,(last-first+1)*sizeof *moved);
+    uint32_t count = 0;
+    f->order.items[first]->bound_up = 1;
+    for (uint32_t i = first+1; i < last; ++i) note_bound(f,i,first);
+    for (uint32_t i = first+1; i < last; ++i) {
+        Term *z = f->order.items[i];
+        if (z->bound_up) moved[count++] = z;
+        else f->order.items[n++] = z;
+    }
+    f->order.items[n++] = t;
+    for (uint32_t i = 0; i < count; ++i) f->order.items[n++] = moved[i];
+    for (; n+1 < f->order.count; ++n) f->order.items[n] = f->order.items[n+1];
+    --f->order.count;
+    for (uint32_t i = first; i < f->order.count; ++i) f->order.items[i]->station = i;
+}
 /* Two equal operations on single lanes are one operation on two lanes, the innermost ones first. */
 static void pair_lanes(Fusion *f) {
+    for (uint32_t i = 0; i < f->order.count; ++i) f->order.items[i]->station = i;
     for (unsigned level = 1, more = 1; more; ++level) {
         more = 0;
         for (;;) {
@@ -2593,13 +2654,16 @@ static void pair_lanes(Fusion *f) {
                 Term *x = f->all.items[i];
                 unsigned n = height(x,walk), way = 0;
                 more |= n > level;
-                if (n != level || !is_single_lane(f,x)) continue;
+                if ((is_clamp(x) ? n > level : n != level) || !is_single_lane(f,x)) continue;
+                unsigned own = n;
                 unsigned most = 0;
                 Term *with = NULL;
                 if (a && x->place >= first) continue;
                 for (uint32_t k = 0; k < f->all.count; ++k) {
                     Term *y = f->all.items[k];
-                    if (y == x || y->place < x->place || (y->place == x->place && k < i) || height(y,walk) != level || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
+                    if (y == x || y->place < x->place || (y->place == x->place && k < i) || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
+                    n = height(y,walk);
+                    if (is_clamp(x) ? y->kind != x->kind || (own > n ? own : n) != level || !are_near(f,x,y) : n != level) continue;
                     for (unsigned w = 0; w < 2; ++w) {
                         n = match_lanes(x,y,w);
                         if (n > most || (n && n == most && y->place < with->place)) { most = n; with = y; way = w; }
@@ -2613,6 +2677,7 @@ static void pair_lanes(Fusion *f) {
                 turned = way;
             }
             if (!best) break;
+            for (unsigned k = 0; k < 2 && is_clamp(a); ++k) if (joins_input(b->in+(k^turned),a->in+k)) { Term *x = a; a = b; b = x; break; } /* the varying takes the first lane */
             Term *t = NEW(f->cg,Term);
             *t = *a;
             t->width = 2;
@@ -2636,6 +2701,7 @@ static void pair_lanes(Fusion *f) {
                 t->in[1] = x;
             }
             *PUSH(f->cg,f->p->terms) = t;
+            list_pair(f,t,a,b);
             for (uint32_t i = 0; i < f->all.count; ++i) for (unsigned k = 0; k < f->all.items[i]->count; ++k) {
                 Use *u = f->all.items[i]->in+k;
                 if (u->of != a && u->of != b) continue;

@@ -5582,6 +5582,10 @@ static int leads_to_color(const Term *t, unsigned depth, Search q) {
 }
 static int feeds_color(const Term *t, unsigned depth) { return leads_to_color(t,depth,new_search(t)); }
 /* The lanes of a coordinate come one after the other behind what they are computed from. */
+/* Two numbers that are clamped together. */
+static int feeds_clamp(const Term *t) {
+    return t->users.count == 1 && (t->users.items[0]->kind == TERM_MIN || t->users.items[0]->kind == TERM_MAX) && t->users.items[0]->paired;
+}
 static int issue_lanes(Select *s, Term *t) {
     if (!s->p->cg->fragment || s->early || t->kind != TERM_JOIN || t->width != 2 || t->base != BASE_FLOAT || t->color || is_mapped(t)) return 0;
     if (feeds_color(t,2)) return 0;
@@ -5589,7 +5593,7 @@ static int issue_lanes(Select *s, Term *t) {
     for (unsigned l = 0; l < 2; ++l) for (unsigned k = 0; k < t->in[l].of->count; ++k) {
         Term *x = t->in[l].of->in[k].of;
         if (!is_register(s,x) && !is_tree_root(s,x) && !x->issued) {
-            if (l && !t->in[0].of->issued && t->in[0].of->kind == TERM_DOT && t->in[1].of->kind == TERM_DOT) issue_tree(s,t->in[0].of); /* the first lane does not wait for what the second one reads */
+            if (l && !t->in[0].of->issued && feeds_clamp(t)) issue_tree(s,t->in[0].of); /* the first lane does not wait for what the second one reads */
             if (!x->issued) issue_tree(s,x);
         }
     }
@@ -7134,6 +7138,7 @@ static unsigned inside_lane(const Term *t, unsigned k, unsigned l) {
     return u->lane[l] == LANE_Z && u->unified && u->of->web && third_inside(u->of) ? LANE_X : u->lane[l];
 }
 
+static int holds_half_dot(const Term *t);
 /* The four lanes of an operand. Those that the operation does not have follow from its kind. */
 /* The lanes of the reader that takes the first lane for a whole vector, or 0. */
 static unsigned repeated_out(const Term *t) {
@@ -7162,7 +7167,8 @@ static void complete_lanes(const Term *t, unsigned k, uint8_t *lane) { /* see al
         int natural = plain && sum && !u->negative ? 1 : is_float_texel(u) && sum && !u->negative ? 0 : (plain || (u->moved && !same)) && (t->paired == 3 || !repeated_out(t)), upper = first == LANE_Z && second == LANE_W && ((sum && !u->negative) || t->paired == 3);
         lane[2] = (uint8_t)(natural || upper ? LANE_Z : t->paired == 3 ? LANE_X : first);
         lane[3] = (uint8_t)(natural || upper ? LANE_W : t->paired == 3 ? LANE_X : first);
-        if (plain && !natural && t->paired < 3) for (unsigned i = repeated_out(t); i < 4; ++i) if (i > 1) lane[i] = (uint8_t)i; /* the reader has no more lanes */
+        int turned = first == LANE_Y && second == LANE_X && (t->kind == TERM_MIN || t->kind == TERM_MAX);
+        if ((plain || turned) && !natural && t->paired < 3) for (unsigned i = repeated_out(t); i < 4; ++i) if (i > 1) lane[i] = (uint8_t)i; /* the reader has no more lanes */
         if (first == LANE_Y && is_float_texel(u) && sum && !u->negative) { lane[2] = second == LANE_Z ? LANE_W : LANE_X; lane[3] = second == LANE_Z ? LANE_0 : LANE_X; }
         return;
     }
@@ -7294,6 +7300,7 @@ static void read_operand(Select *s, const Term *t, unsigned k, const Piece *q, u
         return;
     }
     if (((t->ahead || t->nested || t->paired == 2) && term_is_pair(t)) || (t->paired && t->paired < 3 && (is_half(t) || (t->kind == TERM_MAD && k))) || (t->sparse && t->kind == TERM_MAD && q->count == 1)) scalar = 1;
+    if (t->kind == TERM_ADD && t->paired == 1 && !is_half(t) && s->p->cg->fragment && !s->early && t->in[!k].negative && !u->negative && u->of->kind == TERM_LITERAL && repeated_out(t) != 4) scalar = 1; /* a vector of four takes the constant of the hardware */
     if (t->kind == TERM_MAD && k == 1 && t->width == 4 && !is_half(t) && u->of->kind == TERM_LITERAL && is_even(t->in,4) && is_even(u,4) && term_stays(s->p,t->product)) scalar = 1; /* the product was one of single lanes */
     for (unsigned i = 0; i < s->cg->hints.joined && term_is_pair(t) && t->width == 1; ++i) scalar |= s->cg->hints.joins[i] == term_key(t);
     if (is_half(t) && u->of->kind == TERM_LITERAL && u->of->base == BASE_HALF) {
@@ -7380,8 +7387,9 @@ static void read_operand(Select *s, const Term *t, unsigned k, const Piece *q, u
         if (upper > 2) r->before = 1;
         else if (t->target->width != 3 || (t->target->users.count && t->target->users.items[0]->kind == TERM_ONE)) r->behind[0] = LANE_W;
     }
-    if (t->width == 1 && t->base == BASE_FLOAT && (term_is_pair(t) || t->kind == TERM_FRACTION) && s->p->cg->fragment && !s->early && t->target && t->target->web && r->lane[shift] <= LANE_W && upper < 4 &&
+    if (t->width == 1 && t->base == BASE_FLOAT && (term_is_pair(t) || t->kind == TERM_FRACTION) && s->p->cg->fragment && !s->early && t->target && t->target->web && r->lane[shift] <= LANE_W && upper < 4 && !holds_half_dot(t->target) &&
         (upper != 2 || t->target->width != 3 || (t->target->users.count && t->target->users.items[0]->kind == TERM_ONE))) r->at = (uint8_t)(upper+1);
+    if (!k && t->width == 1 && t->shift == 1 && (t->kind == TERM_MIN || t->kind == TERM_MAX) && t->target && holds_half_dot(t->target) && !u->negative) { r->behind[0] = LANE_Z; r->behind[1] = LANE_W; } /* they keep their places */
     if (t->taken && q->count == 1 && q->lane[0]+upper == 1) r->at = 2;
     if (t->aligned == 4 && !k) { /* a part of a row whose other lanes are known */
         memcpy(r->behind,t->beyond[0],2);
@@ -9835,6 +9843,27 @@ static int is_mad_factor(const Term *t) {
     for (uint32_t i = 0; i < t->users.count; ++i) if (t->users.items[i]->kind == TERM_MAD && t->users.items[i]->width > 2 && !is_half(t->users.items[i])) return 1;
     return 0;
 }
+/* A dot product of a vector of halves that another one reads as floats is one of floats too, because the vector lies in an internal register then. */
+static void follow_format(Select *s, Term *t) {
+    if (is_register(s,t) || t->kind != TERM_DOT || !t->half || t->width != 1 || t->color || t->secondary) return;
+    for (unsigned k = 0; k < 2; ++k) {
+        const Term *x = t->in[k].of;
+        if (is_leaf(s,x) || x->secondary || !holds_half(s,x) || t->in[0].of == t->in[1].of) continue;
+        for (uint32_t i = 0; i < x->users.count; ++i) {
+            const Term *y = x->users.items[i];
+            if (y == t || y->kind != TERM_DOT || y->half || y->in[0].of == y->in[1].of) continue;
+            t->half = 0;
+            t->formed = FORMED_FLOAT;
+            return;
+        }
+    }
+}
+/* Two numbers side by side, one of them from a dot product of halves, which only an internal register takes as a float. */
+static int holds_half_dot(const Term *t) {
+    if (t->kind != TERM_JOIN || t->width != 2 || t->base != BASE_FLOAT) return 0;
+    for (unsigned k = 0; k < 2; ++k) if (t->in[k].of->kind == TERM_DOT && is_half(t->in[k].of)) return 1;
+    return 0;
+}
 static void select_stream(Select *s) {
     if (s->p->cg->fragment && !s->early) {
         count_users(s);
@@ -9854,6 +9883,10 @@ static void select_stream(Select *s) {
     }
     walk(s,order_operands);
     walk(s,choose_format);
+    if (s->p->cg->fragment && !s->early) {
+        count_users(s);
+        walk(s,follow_format);
+    }
     walk(s,extend_dot);
     walk(s,store_filled);
     walk(s,exchange_halves);
@@ -9893,7 +9926,7 @@ static void select_stream(Select *s) {
     for (uint32_t i = 0; i < s->order.count; ++i) {
         Term *t = s->order.items[i];
         if (t->rooted || t->inside || !(t->width == 2 || t->kind == TERM_JOIN) || t->target || spans(s,t) || is_wide_map(t) || is_matrix_operand(t) || is_mad_factor(t) || !readers_allow(s,t,0)) continue;
-        if (feeds_halves(s,t)) continue;
+        if (feeds_halves(s,t) || holds_half_dot(t)) continue;
         int outputs = 1; /* a whole operation prefers a wide operand in an internal register */
         for (uint32_t k = 0; k < t->users.count; ++k) outputs = outputs && t->users.items[k]->rooted;
         if (t->width > 2 && !outputs && !t->outside) continue;

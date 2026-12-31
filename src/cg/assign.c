@@ -95,7 +95,11 @@ static int is_map(const Term *t) {
     return read;
 }
 /* Two dot products side by side, of which the first one is there before the vector of the second. */
-static int is_dot_pair(const Term *t) { return t->kind == TERM_JOIN && t->width == 2 && t->base == BASE_FLOAT && !t->secondary && t->in[0].of->kind == TERM_DOT && t->in[1].of->kind == TERM_DOT; }
+static int is_dot_pair(const Term *t) {
+    if (t->kind != TERM_JOIN || t->width != 2 || t->base != BASE_FLOAT || t->secondary) return 0;
+    for (unsigned k = 0; k < 2; ++k) if (t->in[k].of->kind != TERM_DOT && t->in[k].of->kind != TERM_MIN) return 0;
+    return 1;
+}
 /* A half value in unified registers keeps an internal one from the vectors. */
 static int is_shadow(const Web *w) {
     if (w && w->phantom) return !w->placed;
@@ -682,6 +686,10 @@ static int reads_replaced(const Assign *a) {
     }
     return 0;
 }
+/* Whether z writes the first of two numbers in unified registers and y the second one, which cannot come before it. */
+static int writes_before(const Step *z, const Step *y) {
+    return z->web && z->web == y->web && !is_inside(y->web) && y->web->bank != BANK_ANY && y->web->term && is_dot_pair(y->web->term) && z->mask < y->mask;
+}
 /* Joins every step with one of the next steps, which moves up, or else moves down to it. */
 static int ends_block(const Step *s) { return s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_BRANCH || s->op == MOP_LABEL; }
 /* An operation on halves that one of the next steps could be issued with if it read internal registers is a float in the next attempt. */
@@ -776,7 +784,7 @@ static void find_pairs(Assign *a) {
                     if (!((widens(a,x,y,m,&whole) || spreads(a,x,y,&whole)) && joined(a,x,&whole,&pair))) continue;
                 }
                 int blocked = down && is_part(x) && !(a->p->cg->fragment && !a->secondary && is_function(y->op));
-                for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : depends(s->items+z,y);
+                for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : depends(s->items+z,y) || writes_before(s->items+z,y);
                 if (blocked) continue;
                 memcpy(saved,s->items,s->count*sizeof *saved);
                 uint32_t first = n;
