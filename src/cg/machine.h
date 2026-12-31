@@ -31,10 +31,11 @@ typedef enum {
     MOP_TEST,       /* relation of source 0 to source 1, detail is a TestKind */
     MOP_AND, MOP_OR, MOP_XOR, MOP_SHL, MOP_ROL, MOP_SHR, MOP_ASR,
     MOP_SAMPLE,     /* coordinate, sampler words, level or gradients */
-    MOP_LOAD, MOP_STORE
+    MOP_LOAD, MOP_STORE,
+    MOP_LABEL       /* where a branch goes to, no instruction */
 } MachineOp;
 
-typedef enum { TEST_COMPARE, TEST_ADD, TEST_MUL, TEST_AND } TestKind;
+typedef enum { TEST_COMPARE, TEST_ADD, TEST_MUL, TEST_AND, TEST_MIN, TEST_MAX } TestKind;
 
 /* Predicates in the order of the wide field. */
 enum { WHEN_ALWAYS, WHEN_P0, WHEN_P1, WHEN_P2, WHEN_P3, WHEN_NOT_P0, WHEN_NOT_P1 };

@@ -38,7 +38,7 @@ The major opcode is bits 63 through 59. The table uses decimal values. Each row 
 | 6 | VRCP, VRSQ, VLOG, VEXP | Source component, source and destination formats |
 | 7 | VMOV, VMOVC, VMOVCU8 | Conditional source, comparison and both alternatives. Move selector 3 is reserved |
 | 8 | VPCK | Source and destination types, register pair for F32, encoded component selectors and scale |
-| 9, 15 | VTST, VTSTMSK | ALU operation, sign and zero tests, destination predicate or mask, channel and write enable |
+| 9, 15 | VTST, VTSTMSK | ALU operation (the SDK uses add, multiply, subtract, `min` and `max`), sign and zero tests, destination predicate or mask, channel and write enable |
 | 10–13 | AND, OR, XOR, SHL, ROL, SHR, ASR | U16/U32, immediate and register operands |
 | 14 | RLP | Partial. U16/U32, destination, source, predicate operand and repeat field |
 | 16–18 | SOP2, SOP3, SOP2M | Separate color and alpha operations, selector and modifier fields, masked destination |
@@ -241,7 +241,7 @@ For a natural loop, the header dominates its back-edge sources (latches). The an
 Run `gxp_optimize_ssa(&graph, reads, read_count)` after `gxp_ssa_reads`. Supply the same outgoing read requests. The optimizer rewrites edges and requested IDs in place, retaining node indices. The caller may seed finite F32 literal inputs with `known` and `constant`. Rebuild C and C++ clients with the updated `GxpSsaNode` layout.
 
 - Follow the rewritten read IDs and emit nodes with `live` set. Known values are leaves even when their original operand edges remain in the buffer. The pass keeps side effects live, including branches and opaque operations. An empty read list requests only those effects and their dependencies.
-- The pass forwards unmodified same-format moves and packs, plus OR with an immediate zero. It revisits joins after forwarding and simplifies identical select arms, single-source phis and phis with bit-identical constants.
+- The pass forwards unmodified same-format moves and packs, plus OR with an immediate zero, which also copies a hardware constant as a word. It revisits joins after forwarding and simplifies identical select arms, single-source phis and phis with bit-identical constants.
 - Scalar F32 moves, additions and multiplications can fold when all inputs are known. The pass checks that the double result round-trips through float and skips non-finite values and nonzero subnormal results. It leaves half conversions, modified operands and fused operations explicit.
 - The CLI runs this pass for structured source generation. `gxputils ssa` remains the original register graph. The separate linear expression pass still uses `gxp_simplify_values`.
 
@@ -263,7 +263,7 @@ Non-dependent texture queries produce one `tex2D` before the primary body. A dep
 
 SDK 3.5 waits for a dependent read with the word `f920000000000000`. Bit 32 selects the counter, DRC0 or DRC1, of the preceding sample or load. Bit 43 is NoSched. The listing prints `SMP_SPEC` directly after a sample on the same counter in the primary program and `WDF` elsewhere, for example after LDA. The formatter treats a wait after a sample as part of its sequence and rejects branches into the second word.
 
-This path accepts float and half shaders with resolved inputs, supported arithmetic, conversions and simple floating-point VTST predicates. It rejects unknown live values, unsupported side effects, unbounded regions with no static exit, irreducible cycles and nonlocal transfers. The formatter bounds instruction count, SSA storage and nesting depth. `values` still shows the linear analysis. `pseudocode` displays structured Cg on success and falls back to the partial listing on failure.
+This path accepts float and half shaders with resolved inputs, supported arithmetic, conversions and floating-point VTST predicates of a sum, difference, product, minimum or maximum. It rejects unknown live values, unsupported side effects, unbounded regions with no static exit, irreducible cycles and nonlocal transfers. The formatter bounds instruction count, SSA storage and nesting depth. `values` still shows the linear analysis. `pseudocode` displays structured Cg on success and falls back to the partial listing on failure.
 
 Run `ctest --preset desktop -R "regions|structured" --output-on-failure` after building. The [region tests](../tests/regions.c) independently check dominance by removing each block and recomputing reachability. The [source tests](../tests/structured.py) exercise branch arms, separate exits, predication and loops. With `GXP_PSP2CGC` configured they also compile an original Cg loop, reconstruct it, export GLSL and SPIR-V and recompile the Cg. This checks compiler acceptance and GXP structure. Execution and binary identity require separate checks.
 

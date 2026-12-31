@@ -229,6 +229,18 @@ static uint32_t calculate(Builder *b, const GxpIrOperation *op, unsigned lane) {
 /* OR with zero copies all 32 bits, whether they hold one word or two halves. */
 static int copy_word(Builder *b, const GxpIrOperation *op) {
     const GxpOperand *src = &op->sources[0], *dst = &op->destination;
+    if (src->bank == GXP_BANK_CONSTANT) { /* the bits of a hardware constant */
+        GxpOperand word = *src;
+        GxpValue v = {0};
+        word.format = GXP_FMT_F32;
+        v.kind = GXP_VALUE_CONSTANT;
+        v.format = GXP_FMT_F32;
+        uint32_t id = gxp_constant(&word, 0, &v.constant) ? emit(b, v) : 0;
+        word = *dst;
+        word.format = GXP_FMT_F32;
+        write_lane(b, word, 0, id);
+        return id != 0;
+    }
     const Word *from = address(b, src->bank, src->value, 0, 0);
     Word *to = address(b, dst->bank, dst->value, 0, 0);
     if (!from || !to) {

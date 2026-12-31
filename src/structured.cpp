@@ -414,10 +414,11 @@ struct Shader {
         case GXP_IR_TEST_MASK:
         case GXP_IR_TEST: {
             const auto& t = op.details.test;
-            require(!t.group && (op.kind == GXP_IR_TEST_MASK ? !t.mask_type || t.mask_type == 2 : !t.write_back) && (t.alu == 2 || t.alu == 13 || t.alu == 14) &&
+            require(!t.group && (op.kind == GXP_IR_TEST_MASK ? !t.mask_type || t.mask_type == 2 : !t.write_back) && (t.alu == 2 || t.alu == 13 || t.alu == 14 || t.alu == 9 || t.alu == 10) &&
                     t.sign < 3 && t.zero < 3 && (t.sign || t.zero), "unsupported predicate test");
             static constexpr const char* compare[3][3] = {{"","==","!="},{"<","<=","<"},{">",">=",">"}};
             string sum = a + (t.alu == 2 ? " + " : t.alu == 13 ? " * " : " - ") + b;
+            if (t.alu == 9 || t.alu == 10) sum = (t.alu == 9 ? "min(" : "max(") + a + ", " + b + ")";
             if (subtract) sum = b + " - " + a;
             sum = "(" + sum + ") " + compare[t.sign][t.zero] + " 0.0";
             return t.mask_type == 2 ? "(" + sum + ") ? 1.0 : 0.0" : sum;

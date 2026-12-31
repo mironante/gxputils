@@ -59,6 +59,69 @@ static int check_workspace(void) {
     return 0;
 }
 
+/* Conditions on bool and int uniforms: the products that run for given values, with the decoded tests of the program. */
+typedef struct { const char *name; uint32_t value; } Setting;
+typedef struct {
+    const Setting *settings;
+    uint32_t value[256];
+    uint8_t known[256];
+    unsigned lanes;
+    int p0, bad;
+} Switches;
+static void bind_switch(const GxpBinding *b, void *context) {
+    Switches *s = context;
+    if (b->bank != GXP_BANK_SECONDARY || b->first >= 256) return;
+    if (b->kind == GXP_BIND_LITERAL) { s->value[b->first] = b->literal_bits; s->known[b->first] = 1; }
+    for (const Setting *x = s->settings; b->kind == GXP_BIND_PARAMETER && x->name; ++x)
+        if (!strcmp(b->parameter.name,x->name)) { s->value[b->first] = x->value; s->known[b->first] = 1; }
+}
+static void run_switch(uint32_t block, uint32_t pc, const GxpIrPacket *ir, void *context) {
+    Switches *s = context;
+    (void)block; (void)pc;
+    int allowed = ir->condition == GXP_PRED_ALWAYS || (ir->condition == GXP_PRED_P0 && s->p0) || (ir->condition == GXP_PRED_NOT_P0 && !s->p0);
+    if (ir->condition != GXP_PRED_ALWAYS && ir->condition != GXP_PRED_P0 && ir->condition != GXP_PRED_NOT_P0) s->bad = 1;
+    for (unsigned k = 0; k < ir->operation_count && allowed; ++k) {
+        const GxpIrOperation *op = ir->operations+k;
+        if (op->kind == GXP_IR_BRANCH) s->bad = 1;
+        for (unsigned l = 0; l < 4; ++l) s->lanes += op->kind == GXP_IR_MUL && op->write_mask>>l & 1; /* a product is computed at once or by halves */
+        if (op->kind != GXP_IR_TEST) continue;
+        const GxpOperand *a = op->sources, *b = op->sources+1;
+        if (a->bank != GXP_BANK_SECONDARY || b->bank != GXP_BANK_SECONDARY || a->value >= 256 || b->value >= 256 || !s->known[a->value] || !s->known[b->value]) { s->bad = 1; return; }
+        int equal = s->value[a->value] == s->value[b->value];
+        if (op->details.test.sign || (op->details.test.zero != 1 && op->details.test.zero != 2)) s->bad = 1; /* equal or not */
+        s->p0 = op->details.test.zero == 1 ? equal : !equal;
+    }
+}
+static int count_products(const char *body, uint32_t on, uint32_t alt, uint32_t mode) {
+    const Setting settings[] = {{"on",on},{"alt",alt},{"mode",mode},{NULL,0}};
+    char source[512];
+    unsigned char program_bytes[4096];
+    size_t size, room = (size_t)1 << 22, count;
+    void *memory = malloc(room);
+    GxpBasicBlock blocks[64];
+    GxpDependencyScratch scratch[64];
+    GxpProgram program;
+    Switches s = {0};
+    s.settings = settings;
+    snprintf(source,sizeof source,"float4 main(float4 c:COLOR0, uniform float4 u, uniform bool on, uniform bool alt, uniform int mode):COLOR { float4 g=c; %s return g; }",body);
+    int good = memory && gxp_compile_cg_sdk(GXP_STAGE_FRAGMENT,source,strlen(source),"a.cg",memory,room,program_bytes,sizeof program_bytes,&size,NULL,NULL) == GXP_SUCCESS &&
+        gxp_parse(&program,program_bytes,size) == GXP_SUCCESS && gxp_visit_bindings(&program,bind_switch,&s) == GXP_SUCCESS &&
+        gxp_control_flow(program.primary,GXP_PRIMARY,blocks,64,&count) == GXP_SUCCESS &&
+        gxp_visit_ir(program.primary,GXP_PRIMARY,blocks,count,scratch,64,run_switch,&s) == GXP_SUCCESS && !s.bad;
+    free(memory);
+    return good && !(s.lanes%4) ? (int)s.lanes/4 : -1;
+}
+static int check_switches(void) {
+    for (uint32_t i = 0; i < 16; ++i) {
+        uint32_t on = i & 1, alt = i>>1 & 1, mode = i>>2;
+        CHECK(count_products("if (on) g=g*u; if (mode==2) g=g*u;",on,alt,mode) == (int)(on+(mode == 2)));
+        CHECK(count_products("if (!on) g=g*u; if (mode!=0) g=g*u;",on,alt,mode) == (int)(!on+(mode != 0)));
+        CHECK(count_products("if (mode==1 || mode==3) g=g*u;",on,alt,mode) == (int)(mode == 1 || mode == 3));
+        CHECK(count_products("if (mode!=0 && mode!=2) g=g*u; if (alt) g=g*u;",on,alt,mode) == (int)((mode != 0 && mode != 2)+alt));
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     unsigned char output[8192];
     size_t n, pos;
@@ -77,6 +140,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     CHECK(!check_workspace());
+    CHECK(!check_switches());
     const char *source = "/* renamed */ float4 main(float4 point:POSITION):POSITION{return point;}";
     size_t length = strlen(source);
     CHECK(gxp_compile_cg(GXP_STAGE_VERTEX,source,length,NULL,0,&n,NULL) == GXP_INSUFFICIENT_STORAGE);

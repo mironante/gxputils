@@ -254,6 +254,24 @@ def sources():
                                        "uniform float4 a) : COLOR { return tex2D(s,uv)*a; }"),
         ("texcoord_color", "fragment", "uniform sampler2D s : TEXUNIT0; float4 main(float4 c : COLOR0, float2 uv : TEXCOORD0) "
                                        ": COLOR { return tex2D(s,uv); }"),
+        # Colors that take their lanes from several variables of halves.
+        ("half_alpha", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.rgb,d.a); }"),
+        ("half_front", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.r,d.gba); }"),
+        ("half_texel_alpha", "fragment", "uniform sampler2D s; half4 main(half3 n : COLOR0, float2 uv : TEXCOORD0) : COLOR "
+                                         "{ half4 h=tex2D(s,uv); return half4(n,h.a); }"),
+        ("half_texel_lane", "fragment", "uniform sampler2D s; half4 main(half3 n : COLOR0, float2 uv : TEXCOORD0) : COLOR "
+                                        "{ half4 h=tex2D(s,uv); return half4(n,h.r); }"),
+        ("half_words", "fragment", "uniform sampler2D s; half4 main(half3 n : COLOR0, float2 uv : TEXCOORD0) : COLOR "
+                                   "{ half4 h=tex2D(s,uv); return half4(n.xy,h.zw); }"),
+        # What a discard reads stays in its register, and the color is put together behind it.
+        *((f"alpha_test{i}", "fragment", "uniform sampler2D s, t; float4 main(float2 uv : TEXCOORD0, float2 q : TEXCOORD1, "
+           "float4 c : COLOR0, float x : TEXCOORD2, uniform float a, uniform float b) : COLOR "
+           f"{{ float4 g=tex2D(s,uv), w=tex2D(t,q); if ({test}) discard; return {color}; }}") for i, (test, color) in enumerate((
+               ("g.a<0.5", "float4(g.rgb,1)"), ("g.a<0.5", "float4(g.gba,0)"), ("g.a<0.5", "float4(g.rgb,g.a*a)"),
+               ("g.a<0.5", "float4(g.rgb,(g.a-b)*a)"), ("g.a<0.5", "float4(c.rgb,g.a*a)"), ("c.a<0.5", "float4(c.rgb,c.a*x)"),
+               ("x<0.5", "float4(g.rgb,x)"), ("x<0.5", "float4(g.rgb,sqrt(x)*a)"), ("x<0.5", "float4(g.rgb,w.a)"),
+               ("x<0.5", "float4(g.rgb,w.a*a)"), ("w.a<0.5", "float4(g.rgb,g.a*x)"), ("w.a<g.a", "w*g.a"),
+               ("max(q.x,q.y)>0", "c"), ("min(q.x-a,q.y-b)<0", "g"), ("max(c.y,x)<0", "g*c")))),
     ):
         yield name, stage, text
     # Globals declared const are uniforms, and a shader may change its copy of one.
@@ -368,6 +386,27 @@ def sources():
         ("halves_and_negated", "half4 h=tex2D(T,uv),k=tex2D(T,a.xy); o=float4(h.xy,-x*s,1);"),
         ("halves_around_value", "half4 h=tex2D(T,uv),k=tex2D(T,a.xy); o=float4(h.x,x*s,h.zw);"),
         ("halves_around_other", "half4 h=tex2D(T,uv),k=tex2D(T,a.xy); o=float4(h.y,k.x*k.y,h.zw);"),
+        ("guard_other_mad", "o=c*(x>s?1:x*r+s);"),
+        ("guard_halves", "float4 g=u; if (x>s) g=c*d+a; o=g;"),
+        ("guard_halves_shared", "float4 g=u; if (x>s) g=c*x+d; o=g*x;"),
+        ("guard_halves_constant", "float4 g=1; if (x>s) g=1-c*0.5; o=g;"),
+        ("guard_uniform_factors", "float4 g=c; if (x>s) g=g+u*r; o=g;"),
+        ("guard_uniform_constant", "float4 g=c; if (x>s) g=g-u*0.5; o=g;"),
+        ("guard_uniform_vectors", "float4 g=c; if (x>s) g.xyz=g.xyz+u.xyz*v.xyz; o=g;"),
+        ("guard_in_place", "float4 g=c; if (x>s) g=g*2-1; o=g;"),
+        ("guard_replaced", "float4 g=c*s; if (x>r) g=a*u; o=g*c;"),
+        ("guard_all", "float4 g=c; if (x>s && a.x>r) g=g*u; o=g*d;"),
+        ("guard_any", "float4 g=c; if (x>s || a.x>r || uv.y<0.5) g=u; o=g;"),
+        ("block", "float4 g=c; if (x>s) g=(g+d)*u-a; o=g;"),
+        ("block_both", "float4 g; if (x>s) g=(c+d)*u; else g=c*d*r+a; o=g*a;"),
+        ("block_scalar", "float k=x; if (a.y>s) k=(k+r)*x+s; o=c*float4(k,k,k,1);"),
+        ("block_unread_lane", "float4 g=c; if (x>s) { g.xyz=g.xyz*d.xyz; g.w=exp2(x)*r+s; } o=float4(g.xyz,1);"),
+        ("block_lanes", "float4 g=c*d; if (x>s) { g.xyz=g.xyz*a.xyz+u.xyz; g.w=0.5; } o=g;"),
+        ("texels_added", "float4 t=tex2D(T,uv),w=tex2D(T,a.xy); o=float4(t.xyz+w.xyz,1);"),
+        ("texels_overlay", "float3 t=tex2D(T,uv).xyz,w=tex2D(T,a.xy).xyz; o=float4(t<0.5?2*t*w:1-2*(1-t)*(1-w),1);"),
+        ("alpha_flag", "float4 t=tex2D(T,uv); o=float4(t.xyz*u.xyz,s>0?t.w:1);"),
+        ("alpha_flag_lane", "float4 t=tex2D(T,uv); o=float4(t.xyz,u.w>0?t.w:t.y);"),
+        ("alpha_threshold", "float4 t=tex2D(T,uv); o=float4(t.xyz,t.w>s?t.w:0);"),
     ):
         yield f"color_{name}", "fragment", (
             "void main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXCOORD0, float x : TEXCOORD1, float2 uv : TEXCOORD2, "

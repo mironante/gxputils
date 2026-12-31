@@ -24,7 +24,9 @@ typedef enum {
     TERM_KEEP,      /* the place in the order where an output gets a value that was computed before */
     TERM_TEST,      /* sets the predicate of a discard from two single lanes */
     TERM_GUARD,     /* the second operand, over which the third one is computed when the test in the first one says so */
-    TERM_MASK_EQ, TERM_MASK_NE, TERM_MASK_LT, TERM_MASK_LE, TERM_MASK_GT, TERM_MASK_GE, /* not zero when the first operand has this relation to the second */
+    TERM_MASK_EQ, TERM_MASK_NE, TERM_MASK_LT, TERM_MASK_LE, TERM_MASK_GT, TERM_MASK_GE, /* not zero when the first operand has this relation to the second.
+                     * A third one is the mask of the part of the condition that is tested before it, and `when` tells what that has to be */
+    TERM_JUMP, TERM_LABEL, /* leaves the program for a label under the condition `when`, and that place */
     TERM_KINDS
 } TermKind;
 
@@ -86,6 +88,7 @@ struct Term {
     Term *under;        /* the value whose register this copy completes, which is computed before it */
     Term *mate;         /* the other operand, whose register has the only copy of a variable that both read */
     uint8_t upper;      /* a copy to the second word of a register pair, which a uniform may lie in already */
+    uint8_t parted;     /* the first value of a guard, of which each half is copied in front of the operation that replaces it */
     uint8_t reread;     /* operands that are read for it behind the last of these selections */
     uint8_t mask_lane;  /* one more than the lane in which a mask is computed */
     uint8_t moves;      /* of a copy into the first lane: by a move (1) or for the word (2), of a value of a selection to the lanes that it reads (3),
@@ -93,6 +96,17 @@ struct Term {
     uint8_t spread;     /* a copy of one uniform lane to all lanes that may stay in the register of that lane */
     uint8_t folded;     /* the test includes a sum or product, whose literals come from the pool */
     uint32_t turn;      /* one more than the number of the first test that needs this value */
+    uint8_t doubles;    /* a product that a sum computes again while others still read it */
+    Term *jump, *exit;  /* of a guarded value: what leaps over its operations, and where. The latter also of the jump itself */
+    Term *leave, *other;    /* when both values have a block: the jump behind the first one and the place of the second one */
+    uint8_t settled;    /* a texel whose coordinate only became a plain varying when its sum was folded */
+    uint8_t rewrites;   /* a copy of lanes to their own places that is kept */
+    uint8_t flips;      /* lanes of a row of ones that are negated behind the copy */
+    uint8_t replicated; /* a lane that a color repeats and its constant, whose operands repeat their lanes unless they are xyz1 */
+    uint8_t weighs;     /* registers of a uniform value when the main program is ordered, see note_weights */
+    uint32_t readers;   /* operations of both programs that read this value, see note_weights */
+    Term *old_product;  /* the product of others that this sum computes again */
+    uint32_t rank;      /* one more than the place among the values that the main program reads from the secondary one */
     uint8_t stored;     /* computed into unified registers and then read like a variable */
     uint8_t summed;     /* a dot product that was a sum of products */
     uint8_t widens;     /* a texel of halves that an operation on floats reads */
@@ -241,6 +255,7 @@ struct Web {
     uint8_t parted;         /* the lanes z and w lie apart, in the registers from upper on in upper_bank */
     uint8_t upper_bank;
     uint8_t literal;        /* in the literal pool */
+    uint8_t parts;          /* a pair of lanes from a vector of constants that a selection reads by halves */
     uint8_t even;           /* there from an even register on */
     uint8_t half;           /* two lanes in every register */
     uint8_t held;           /* lanes of the texel that are lanes of the color */
@@ -322,6 +337,7 @@ typedef struct {
     uint8_t apart;          /* its operands keep their registers a step longer */
     Read in[3];
     const Term *term;
+    const Term *exit;       /* label of a branch */
     uint32_t time;
 } Step;
 typedef LIST(Step) Steps;
@@ -397,6 +413,8 @@ static inline int term_is_leaf(const Term *t) { return t->kind <= TERM_QUERY; }
 static inline int term_is_scalar(const Term *t) { return t->kind >= TERM_SQRT && t->kind <= TERM_EXP; }
 static inline int term_is_choice(const Term *t) { return t->kind >= TERM_IF_EQ && t->kind <= TERM_IF_LE; }
 static inline int term_is_mask(const Term *t) { return t->kind >= TERM_MASK_EQ && t->kind <= TERM_MASK_GE; }
+/* Whether a comparison or test is the last one of several that decide together. */
+static inline int term_is_chain(const Term *t) { return (term_is_mask(t) || t->kind == TERM_TEST) && t->count == 3; }
 static inline uint32_t term_key(const Term *t) { return t->place<<6 | t->kind; }
 static inline int term_is_pair(const Term *t) { return t->kind >= TERM_MUL && t->kind <= TERM_MAX; }
 /* The lanes operand k has. */
@@ -423,6 +441,8 @@ static inline int term_is_block(const Program *p, uint32_t place) { return place
 /* Whether the computation of a lane reads the value x, or a lane behind it when `below` is set. */
 int term_knows(const Term *t, unsigned lane, const Ref *x, int below);
 Term *term_make(Program *p, TermKind kind, unsigned base, unsigned width, const Use *in, unsigned count, uint32_t place);
+/* A row of ones in which the lanes of the mask are minus one. */
+Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place);
 Ref term_literal(Program *p, unsigned base, uint32_t bits);
 Term *term_constants(Program *p, unsigned base, const uint32_t *bits, unsigned width);
 /* The value of a literal lane or constant selector. Returns 0 for other lanes. */
