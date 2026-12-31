@@ -535,6 +535,17 @@ def sources():
         ("clamped_two", "float k=saturate(dot(d.xyz,l)), m=saturate(dot(c.xyz,l)); g=float4(tex2D(T,uv).xyz*k+m,1);"),
         ("clamped_lanes", "float k=max(x*s,0); g=float4(k,k,k,d.w)*c;"), ("clamped_lanes_sign", "float k=-max(x*s,0); g=float4(k,k,k,s)*c;"),
         ("number_lanes", "float k=dot(c.xyz,l)*s+x; g=float4(k,k,k,r);"), ("number_lanes_lerp", "g.xyz=lerp(dot(g.xyz,l),g.xyz,s);"),
+        # Clamped numbers that are computed together although one needs more steps, or is a varying.
+        ("lights", "float3 a=normalize(c.xyz), b=normalize(d.xyz); g=float4(u.xyz*max(dot(a,l),0)+max(dot(b,l),0),1);"),
+        ("light_shine", "g=float4(u.xyz*max(dot(c.xyz,l),0)+pow(saturate(dot(d.xyz,l)),16),1);"),
+        ("light_rim", "float3 a=normalize(c.xyz), b=normalize(d.xyz); g=float4(u.xyz*max(dot(a,l),0)+pow(1-saturate(dot(b,l)),3),1);"),
+        ("light_fog", "g=tex2D(T,uv); g.xyz*=saturate(dot(c.xyz,l)); g.xyz=lerp(g.xyz,u.xyz,saturate(x));"),
+        ("light_fog_sum", "g=float4(d.xyz*max(x,0)+max(dot(c.xyz,l),0),1);"),
+        ("light_nested", "float k=max(dot(c.xyz,l),0); g=float4(d.xyz*k+max(k*x-s,0),1);"),
+        ("light_far", "float k=saturate(dot(c.xyz,l)); g=float4(u.xyz*pow(k,s)*x+saturate(dot(d.xyz,l)),1);"),
+        ("light_half", "float3 n=tex2D(T,uv).xyz*2-1, h=normalize(c.xyz); g=float4(d.xyz*max(dot(n,h),0)+saturate(x),1);"),
+        ("light_half_two", "float3 n=tex2D(T,uv).xyz*2-1, h=normalize(c.xyz); g=float4(d.xyz*max(dot(n,h),0)+saturate(dot(n,l)),1);"),
+        ("light_inverse", "g=float4(u.xyz*(1-saturate(dot(c.xyz,l)))+(1-saturate(dot(d.xyz,l))),1);"),
         # Normal maps of halves, which lie in internal registers when a load is issued with them.
         ("normal_color", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=dot(n,l);"),
         ("normal_clamped", "float3 n=normalize(tex2D(T,uv).xyz*2-1); g.xyz*=saturate(dot(n,l));"),
