@@ -275,6 +275,49 @@ def sources():
         ("waiting_factor", "fragment", "uniform sampler2D s; uniform float3 l; uniform float3 a; uniform float3 k; uniform float g; "
                                        "float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1) : COLOR { float4 c=tex2D(s,uv); "
                                        "float d=max(dot(n,l),0); c.rgb*=a+k*d; c.a*=-g; return c; }"),
+        # A dot product of halves has to stay in an internal register while three vectors are in use.
+        ("crowded_half_dot", "fragment", "uniform sampler2D s; uniform sampler2D m; uniform float3 l; "
+                                         "float4 main(float2 uv : TEXCOORD0, float4 k : COLOR0, float3 v : TEXCOORD1) : COLOR "
+                                         "{ float4 c=tex2D(s,uv)*k; float3 n=tex2D(m,uv).xyz*2-1; float d=dot(n,l)*0.5+0.5; d=d*d*(3-2*d); "
+                                         "c.rgb*=d; c.rgb+=pow(saturate(dot(n,normalize(l+normalize(v)))),32)*0.5; return c; }"),
+        # The length of a vector is issued with a difference, which only the last internal register allows.
+        ("length_beside_rim", "fragment", "uniform sampler2D s; uniform float3 a; uniform float3 k; uniform float3 r; "
+                                          "float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1, float3 l : TEXCOORD2, float3 v : TEXCOORD3) : COLOR "
+                                          "{ float4 c=tex2D(s,uv); float d=dot(n,normalize(l))*0.5+0.5; c.rgb*=a+k*d; "
+                                          "c.rgb+=r*pow(1-saturate(dot(n,normalize(v))),3); return c; }"),
+        # The sign of a vector goes into each of its functions or stays with the operation that reads them.
+        ("negative_root", "fragment", "uniform float3 l; float4 main(float4 c : COLOR0, float4 d : COLOR1) : COLOR { float3 g=sqrt(d.xyz); return c*dot(-g,l); }"),
+        ("negative_root_color", "fragment", "float4 main(float4 d : COLOR1) : COLOR { float3 g=sqrt(d.xyz); return float4(-g,1); }"),
+        ("negative_function_color", "fragment", "float4 main(float4 d : COLOR1) : COLOR { float3 g=exp2(d.xyz); return float4(-g,1); }"),
+        ("negative_root_twice", "fragment", "float4 main(float4 c : COLOR0, float4 d : COLOR1) : COLOR { float3 g=sqrt(d.xyz); return c*dot(-g,g); }"),
+        ("negative_root_signs", "fragment", "float4 main(float x : TEXCOORD2) : COLOR { float g=1/x; return float4(-g,g,-g,1); }"),
+        ("negative_root_position", "vertex", "void main(float4 p : POSITION, float4 n : NORMAL, uniform float4 k, out float4 o : POSITION) { float3 g=sqrt(p.xyz); o=n*dot(-g,k.xyz); }"),
+        # A number of all lanes with a sign keeps the constant behind it.
+        ("negative_number_zero", "fragment", "uniform float3 l; float4 main(float4 c : COLOR0, float x : TEXCOORD2) : COLOR { float k=dot(c.rgb,l)*x; return float4(-k.xxx,0); }"),
+        ("negative_number_half", "fragment", "uniform float3 l; float4 main(float4 c : COLOR0, float x : TEXCOORD2) : COLOR { float k=dot(c.rgb,l)*x; return float4(-k.xxx,0.5); }"),
+        ("absolute_number_one", "fragment", "uniform float3 l; float4 main(float4 c : COLOR0, float x : TEXCOORD2) : COLOR { float k=dot(c.rgb,l)*x; return float4(abs(k).xxx,1); }"),
+        # An exponent that is written to several lanes leaves the alpha which waits in the same register.
+        ("exponent_beside_alpha", "fragment", "uniform sampler2D s; uniform float3 l; uniform float3 h; uniform float3 k; uniform float b; uniform float a; "
+                                              "float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1) : COLOR { float4 c=tex2D(s,uv); float d=max(0,dot(n,l)); "
+                                              "c.rgb*=k*d; c.rgb+=pow(saturate(dot(n,h)),16); c.rgb*=b; c.a*=a; return c; }"),
+        # A half vector from a light that the normal meets as well, and a color that leaves its register to neither of them.
+        ("light_before_normal", "fragment", "uniform sampler2D s; uniform float3 k; "
+                                            "float4 main(float2 uv : TEXCOORD0, float4 t : COLOR0, float3 n : TEXCOORD1, float3 l : TEXCOORD2, float3 v : TEXCOORD3) : COLOR "
+                                            "{ float4 c=tex2D(s,uv)*t; float3 m=normalize(n); float3 g=normalize(l); c.rgb*=max(dot(m,g),0); "
+                                            "c.rgb+=k*pow(saturate(dot(m,normalize(g+normalize(v)))),32); return c; }"),
+        ("color_beside_normal", "fragment", "uniform sampler2D s; uniform float3 k; uniform float3 l; "
+                                            "float4 main(float2 uv : TEXCOORD0, float4 t : COLOR0, float3 n : TEXCOORD1, float3 v : TEXCOORD2) : COLOR "
+                                            "{ float4 c=tex2D(s,uv)*t; float3 m=normalize(n); c.rgb*=dot(m,l)*0.5+0.5; "
+                                            "c.rgb+=k*pow(saturate(dot(m,normalize(l+normalize(v)))),16); return c; }"),
+        # A number times a constant is added to a vector, and a color is written over its input.
+        ("number_beside_vector", "fragment", "uniform float3 l; uniform float a; float4 main(float4 c : COLOR0, float3 n : TEXCOORD0, float3 e : TEXCOORD1) : COLOR "
+                                             "{ c.rgb*=dot(n,l); c.rgb+=max(dot(n,e),0)*a+e; return c; }"),
+        ("color_over_input", "fragment", "uniform float3 l; uniform float g; float4 main(float4 c : COLOR0, float3 n : TEXCOORD0, float3 v : TEXCOORD1) : COLOR "
+                                         "{ c.rgb*=max(dot(n,l),0); c.rgb+=pow(saturate(dot(n,normalize(l+normalize(v)))),g); return c; }"),
+        # Three reciprocals and a clamped number that both factors of the color read.
+        ("number_beside_reciprocals", "fragment", "uniform sampler2D s; uniform float4 k; uniform float3 l; uniform float a; "
+                                                  "float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1) : COLOR { float4 c=tex2D(s,uv)*k; "
+                                                  "c.rgb*=max(dot(n,l),0); c.rgb=c.rgb/(c.rgb+1); return c*a; }"),
         # Colors that take their lanes from several variables of halves.
         ("half_alpha", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.rgb,d.a); }"),
         ("half_front", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.r,d.gba); }"),
