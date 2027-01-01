@@ -2179,6 +2179,14 @@ static int is_tree(const Term *t) { return !term_is_leaf(t) && (t->users.count !
 /* A fraction reads its operand twice. It is computed before other values. */
 static int is_twofold(const Term *t) { return t->kind == TERM_FRACTION && t->in[0].of == t->in[1].of; }
 /* As in select.c, before anything moves to the secondary program. Joins are no instructions here. */
+static int is_repeated(const Use *u, unsigned width) {
+    for (unsigned l = 1; l < width; ++l) if (u->lane[l] != u->lane[0]) return 0;
+    return 1;
+}
+/* A vector with the product of two numbers, which stays one of single lanes. */
+static int adds_number(const Term *t) {
+    return t->kind == TERM_MAD && t->width > 2 && t->base == BASE_FLOAT && is_repeated(t->in,t->width) && is_repeated(t->in+1,t->width) && !is_repeated(t->in+2,t->width) && t->in[0].of != t->in[1].of;
+}
 static int label(Term *t);
 static unsigned need_of_operands(const Term *t, int *lowest, int *highest) {
     int low = 0, high = 0;
@@ -2189,6 +2197,7 @@ static unsigned need_of_operands(const Term *t, int *lowest, int *highest) {
         int value;
         while (j < k && t->in[j].of != x) ++j;
         if (j < k) continue;
+        if (k < 2 && term_is_uniform(x) && adds_number(t)) continue;
         if (x->kind == TERM_LITERAL) value = 0;
         else if (x->turn && !t->turn && x->kind != TERM_UNIFORM) value = 1; /* it stands ready behind the discard */
         else if (x->users.count != 1 || x->put_out) continue;
@@ -2281,9 +2290,18 @@ static void take_turn(Term *t, uint32_t turn) {
     t->turn = turn;
     for (unsigned k = 0; k < t->count; ++k) take_turn(t->in[k].of,turn);
 }
+/* Whether a value reads a uniform that other operations read as well. It is loaded for all of them, which waits for everything else. */
+static int waits_for_uniform(const Term *t) {
+    for (unsigned k = 0; k < t->count; ++k) {
+        const Term *x = t->in[k].of;
+        if (x->kind == TERM_UNIFORM ? x->width > 1 && x->users.count > 1 : !term_is_leaf(x) && !is_tree(x) && waits_for_uniform(x)) return 1;
+    }
+    return 0;
+}
 static int comes_before(const Fusion *f, Term *a, Term *b) {
     if (a->turn != b->turn) return a->turn-1u < b->turn-1u;
     if (label(a) != label(b)) return label(a) > label(b);
+    if (f->cg->fragment && waits_for_uniform(a) != waits_for_uniform(b)) return waits_for_uniform(b);
     if (!f->cg->fragment || !a->users.count || !b->users.count) return 0;
     return a->height > b->height || (a->height == b->height && a->place < b->place);
 }

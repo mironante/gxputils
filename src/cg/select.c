@@ -2551,11 +2551,18 @@ static unsigned same_source(const Term *join, unsigned l) {
 }
 static int crosses(unsigned mask) { return mask & 3 && mask & 12; }
 static unsigned lane_total(unsigned mask) { return (mask & 1)+(mask>>1 & 1)+(mask>>2 & 1)+(mask>>3 & 1); }
+/* Whether the register w is read below t. */
+static int finds_web(const Select *s, const Term *t, const Web *w, Search q) {
+    if (is_register(s,t)) return t->web == w;
+    if (!enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_web(s,t->in[k].of,w,q)) return 1;
+    return 0;
+}
 /* The lanes of a varying from which the given lanes of a value are computed, all of them when that is hard to tell. */
 static unsigned lanes_behind(const Select *s, const Term *t, unsigned lanes, const Web *w, unsigned depth) {
     unsigned out = 0;
     if (is_register(s,t)) return t->web == w ? lanes : 0;
-    if (!depth) return 15;
+    if (!depth) return finds_web(s,t,w,new_search(t)) ? 15 : 0;
     for (unsigned k = 0; k < t->count; ++k) {
         unsigned mask = 0;
         for (unsigned l = 0; l < term_reads(t); ++l) if ((t->kind == TERM_DOT || t->width == 1 || lanes>>l & 1) && t->in[k].lane[l] <= LANE_W) mask |= 1u<<t->in[k].lane[l];
@@ -3741,6 +3748,7 @@ static unsigned spread_width(const Term *t) {
         if (y->sparse && y->kind == TERM_MAD) return 1;
         if (y->kind == TERM_COPY && y->secondary && y->spread) return 1;
         if (adds_last_lane(y)) return 1;
+        if (y->numeric && (y->in[0].of == t || y->in[1].of == t)) return 1;
         if (y->kind == TERM_JOIN && y->width == 2 && y->secondary && t->width == 1 && y->in[0].of != y->in[1].of) return 1;
         for (unsigned k = 0; k < y->count; ++k) if (y->in[k].of == t) {
             unsigned n = 0;
@@ -3993,6 +4001,10 @@ static int scales_vectors(const Term *t) {
     }
     return 1;
 }
+/* A vector with the product of two numbers, which stays one of single lanes. */
+static int adds_number(const Select *s, const Term *t) {
+    return s->p->cg->fragment && t->kind == TERM_MAD && t->width > 2 && t->base == BASE_FLOAT && is_even(t->in,t->width) && is_even(t->in+1,t->width) && !is_even(t->in+2,t->width) && t->in[0].of != t->in[1].of;
+}
 /* A dot product or an operation on uniforms that is only read as a vector writes all lanes of it. */
 static void widen(Select *s, Term *t) {
     unsigned width = 0;
@@ -4018,7 +4030,7 @@ static void widen(Select *s, Term *t) {
                 continue;
             }
             for (unsigned k = 0; k < y->count; ++k) if (y->in[k].of == t) {
-                if (y->kind == TERM_MAD && y->width > 2 && k < 2 && s->p->cg->fragment && t->kind != TERM_DOT && is_even(y->in+1-k,y->width)) return; /* a product of single lanes */
+                if (y->kind == TERM_MAD && y->width > 2 && k < 2 && s->p->cg->fragment && (t->kind != TERM_DOT || adds_number(s,y)) && is_even(y->in+1-k,y->width)) return; /* a product of single lanes */
                 int factor = k < 2 && y->kind == TERM_MAD && t->kind == TERM_DOT && t->base == BASE_HALF && y->width == 4 && s->p->cg->fragment && y->in[1-k].of->base == BASE_HALF; /* of the color */
                 unsigned n = y->kind == TERM_JOIN || y->kind == TERM_DOT || y->widened || (y->base != t->base && !factor) || (t->kind != TERM_DOT && !added && !term_is_spread(y,k) && !is_subtracted(y,k)) ? 0 : repeated_lanes(t,y->in+k,y->width);
                 if (n < 2 || (width && n != width)) return;
@@ -5547,6 +5559,7 @@ static int label_of_lane(Select *s, const Term *t, unsigned l) {
     return !n ? 1 : n == 1 ? high : high+(high == low);
 }
 /* Counts the operands of t that matter and finds the lowest and the highest of their labels. */
+static int adds_number(const Select *s, const Term *t);
 static unsigned need_of_operands(Select *s, const Term *t, int *lowest, int *highest) {
     int low = 0, high = 0;
     unsigned n = 0;
@@ -5556,6 +5569,7 @@ static unsigned need_of_operands(Select *s, const Term *t, int *lowest, int *hig
         unsigned j = 0;
         while (j < k && seen(t->in[j].of) != x) ++j;
         if (j < k) continue;
+        if (k < 2 && is_uniform(x) && !s->early && adds_number(s,t)) continue; /* the product is a number by then */
         if (x->kind == TERM_LITERAL || is_apart(s,x)) value = 0;
         else if (!t->turn && stands_ready(s,x)) value = 1;
         else if (is_split(s,x)) {
@@ -6626,6 +6640,21 @@ static int shares_uniform(const Select *s, const Term *t) {
     }
     return 0;
 }
+/* Whether a value or what belongs to its tree reads a uniform vector that others read as well. It is loaded for all of them, which waits
+ * for everything else. */
+static int finds_loaded(const Select *s, const Term *t, Search q) {
+    if (is_register(s,t) || !enters(visit_of(t),q,0)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) {
+        const Term *x = t->in[k].of;
+        if (x->kind != TERM_UNIFORM || !is_leaf(s,x)) {
+            if (!is_register(s,x) && !is_tree_root(s,x) && finds_loaded(s,x,q)) return 1;
+            continue;
+        }
+        if (x->users.count > 1 && !t->in[k].unified && x->width > 1) return 1;
+    }
+    return 0;
+}
+static int waits_for_uniform(const Select *s, const Term *t) { return finds_loaded(s,t,new_search(t)); }
 /* A number computed from a lane of a uniform that another operation reads as well. */
 static int reads_shared_uniform(const Select *s, const Term *t) {
     if (t->width > 1) return 0;
@@ -6676,7 +6705,7 @@ static int comes_before(Select *s, const Term *a, const Term *b) {
     if (shared_a && meets_loaded(s,a) != meets_loaded(s,b)) return meets_loaded(s,a);
     if (label(s,(Term *)a) != label(s,(Term *)b)) return label(s,(Term *)a) > label(s,(Term *)b);
     if (shared_a && !s->early && s->p->cg->fragment && a->kind != TERM_SAMPLE && b->kind != TERM_SAMPLE && !shares_uniform(s,a) && !shares_uniform(s,b)) {
-        if ((a->kind == TERM_MAD) != (b->kind == TERM_MAD) && a->need && b->need && a->need != b->need) return a->need < b->need;
+        if (waits_for_uniform(s,a) != waits_for_uniform(s,b)) return waits_for_uniform(s,b);
         if (a->height != b->height) return a->height > b->height;
     }
     if (shared_a && !s->early && s->p->cg->fragment && !s->p->discards && (a->kind == TERM_SAMPLE) != (b->kind == TERM_SAMPLE)) { /* halves from another texel come before a lookup */
@@ -6686,7 +6715,7 @@ static int comes_before(Select *s, const Term *a, const Term *b) {
     if (shared_a && (a->kind == TERM_MAD) != (b->kind == TERM_MAD) && !(s->p->cg->fragment && !s->early && a->need && a->need == b->need && reads_shared_uniform(s,a->kind == TERM_MAD ? b : a))) return b->kind == TERM_MAD;
     if (shared_a && !s->early && s->p->cg->fragment && (a->kind == TERM_SAMPLE) != (b->kind == TERM_SAMPLE)) { /* a lookup against a computed value */
         const Term *x = a->kind == TERM_SAMPLE ? b : a;
-        if (shares_uniform(s,x)) return x != a;
+        if (waits_for_uniform(s,x)) return x != a;
         if (a->need && b->need && a->need != b->need) return a->need < b->need;
     }
     else if (shared_a && !s->early && s->p->cg->fragment && a->base != BASE_HALF && b->base != BASE_HALF && shares_operand(s,a) != shares_operand(s,b)) return shares_operand(s,b);
@@ -7466,15 +7495,52 @@ static void turn_tinted(const Select *s, Term *t) {
     t->in[1] = x;
 }
 /* A single number that all of its readers can take from the unified registers leaves its internal one to the vector t. */
+static int can_yield(Select *s, const Term *x) {
+    return s->p->cg->fragment && !s->early && !is_leaf(s,x) && x->width == 1 && x->base == BASE_FLOAT && !is_half(x) && !x->target && !x->rooted && !term_is_mask(x) && !term_is_choice(x) && readers_allow(s,x,0);
+}
 static int yield_number(Select *s, Slot *slot, Term *t, uint32_t p) {
     for (int r = 0; r < 3 && s->p->cg->fragment && !s->early; ++r) {
         Term *x = slot[r].term;
-        if (!x || is_leaf(s,x) || x->width != 1 || x->base != BASE_FLOAT || is_half(x) || x->target || x->rooted || term_is_mask(x) || term_is_choice(x) || !readers_allow(s,x,0)) continue;
+        if (!x || !can_yield(s,x)) continue;
         x->yields = 1;
         slot[r] = (Slot){t,p,0};
         return 1;
     }
     return 0;
+}
+static int can_lie_outside(const Select *s, const Term *t);
+static int is_left_outside(const Select *s, const Term *t);
+/* A number for which no register is left beside a color lies outside in the next attempt, that which is needed last. */
+static void leave_number(Select *s, const Slot *slot, const Term *x, uint32_t p, int loaded) {
+    Hints *h = &s->cg->hints;
+    const Term *best = NULL;
+    uint32_t last = 0;
+    if (!s->p->cg->fragment || s->early || h->settled || h->direct || h->loose || h->outside >= 8) return;
+    for (unsigned r = 0; r < 4; ++r) {
+        const Term *y = r < 3 ? slot[r].term : x;
+        uint32_t next = FAR;
+        if (!y || (r == 3 && loaded) || is_leaf(s,y) || y->width > 2 || !can_lie_outside(s,y) || is_left_outside(s,y)) continue;
+        for (uint32_t i = 0; i < y->users.count; ++i) if (y->users.items[i]->at >= p+!loaded && y->users.items[i]->at < next) next = y->users.items[i]->at;
+        if (next == FAR || (loaded && next == p)) continue;
+        if (!best || next > last) { best = y; last = next; }
+    }
+    if (!best) return;
+    h->numbers |= (uint8_t)(1u<<h->outside);
+    h->from[h->outside] = 0;
+    h->outs[h->outside++] = term_key(best);
+    cg_retry(s->cg);
+}
+/* They do not help when the color leaves all the same. */
+static void recall_numbers(Hints *h) {
+    unsigned n = 0;
+    for (unsigned k = 0; k < h->outside; ++k) {
+        if (h->numbers>>k & 1) continue;
+        h->outs[n] = h->outs[k];
+        h->until[n] = h->until[k];
+        h->from[n++] = h->from[k];
+    }
+    h->outside = (uint8_t)n;
+    h->numbers = 0;
 }
 /* Finds an internal register for x, which is loaded for the operation at p or is its result. */
 static int occupy(Select *s, Slot *slot, Term *x, uint32_t p, int loaded, int careful) {
@@ -7504,10 +7570,13 @@ static int occupy(Select *s, Slot *slot, Term *x, uint32_t p, int loaded, int ca
     }
     if ((best.cost || (chosen >= 0 && s->order.items[p]->kind == TERM_MAD && !loaded)) && yield_number(s,slot,x,p)) return 1;
     Term *y = chosen < 0 ? x : slot[chosen].term;
+    if (!loaded && chosen >= 0 && best.cost && can_yield(s,x)) { x->yields = 1; return 1; }
     if (careful && !s->cg->hints.direct && best.cost && !is_leaf(s,y) && leaves_alpha(y)) return 0; /* a single number rather makes room than a color */
+    if (best.cost && !is_leaf(s,y) && leaves_alpha(y)) leave_number(s,slot,x,p,loaded);
     if (chosen >= 0 && is_leaf(s,y)) *PUSH(s->cg,s->holds) = (Hold){y,p,loaded ? x : NULL};
-    if (!is_leaf(s,y) && !careful && s->asides && leaves_alpha(y) && !s->cg->hints.settled && !s->cg->hints.direct) {
+    if (!is_leaf(s,y) && !careful && (s->asides || s->cg->hints.numbers) && leaves_alpha(y) && !s->cg->hints.settled && !s->cg->hints.direct) {
         s->cg->hints.direct = 1;
+        recall_numbers(&s->cg->hints);
         cg_retry(s->cg);
     }
     if (!is_leaf(s,y)) { move_out(s,y,0); y->split = 1; turn_tinted(s,y); }
@@ -7662,9 +7731,10 @@ static void leave_vector(Select *s, const Slot *slot, const Term *x, uint32_t p)
         uint32_t end = p;
         if (!y || is_leaf(s,y) || !can_lie_outside(s,y) || is_left_outside(s,y)) continue;
         for (uint32_t i = 0; i < y->users.count; ++i) if (y->users.items[i]->at > end) end = y->users.items[i]->at;
-        if (!best || end > last) { best = y; last = end; }
+        if (!best || (!h->loose && leaves_alpha(y) != leaves_alpha(best) ? leaves_alpha(best) : end > last)) { best = y; last = end; }
     }
     if (!best) return;
+    h->from[h->outside] = 0;
     h->outs[h->outside++] = term_key(best);
     cg_retry(s->cg);
 }
@@ -10468,7 +10538,7 @@ static int is_left_outside(const Select *s, const Term *t) {
     return 0;
 }
 static int can_lie_outside(const Select *s, const Term *t) {
-    return !is_leaf(s,t) && !t->target && !t->rooted && t->width > 1 && t->base == BASE_FLOAT && (term_is_pair(t) || t->kind == TERM_MAD || t->kind == TERM_JOIN) && !t->web;
+    return !is_leaf(s,t) && !t->target && !t->rooted && t->base == BASE_FLOAT && (term_is_pair(t) || t->kind == TERM_MAD || (t->width > 1 ? t->kind == TERM_JOIN : is_function(t) || t->kind == TERM_DOT)) && !t->web;
 }
 static void store_values(Select *s) {
     for (uint32_t i = 0; i < s->order.count && s->cg->hints.outside && s->p->cg->fragment && !s->early; ++i) { /* it lies in registers like a variable, and what reads it loads it */
@@ -13702,6 +13772,17 @@ static void lead_constant(Select *s, Term *t) {
     }
 }
 /* A uniform beside a constant is a vector of the secondary program, which does not lie over the uniform. */
+/* The constant factor of such a number lies in the literal pool. */
+static void pool_factor(Select *s, Term *t) {
+    t->numeric = (uint8_t)adds_number(s,t);
+    for (unsigned k = 0; k < 2 && adds_number(s,t); ++k) {
+        if (t->in[k].of->kind != TERM_LITERAL || t->in[k].of->pooled) continue;
+        Term *x = NEW(s->cg,Term);
+        *x = *t->in[k].of;
+        x->pooled = 1;
+        t->in[k].of = x;
+    }
+}
 static Use filled_uniform(Select *s, Use u) {
     uint8_t negative = u.negative;
     u.negative = 0;
@@ -14807,6 +14888,7 @@ void cg_select(Program *p) {
     walk(&main,find_single);
     for (uint32_t i = 0; i < p->results.count; ++i) if (p->results.items[i].width > 1) for (unsigned l = 0; l < p->results.items[i].width; ++l) p->results.items[i].lane[l].of->single = 1;
     walk(&main,widen);
+    walk(&main,pool_factor);
     if (p->cg->fragment) walk(&main,note_bounded);
     if (main.edge) walk(&main,note_late);
     if (p->cg->fragment) {

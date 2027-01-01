@@ -246,6 +246,7 @@ struct Term {
                              * is its first source) or one after the other (3) */
     uint8_t wide;       /* equal lanes are computed in all places */
     uint8_t single;     /* also read as a single lane */
+    uint8_t numeric;    /* adds the product of two numbers to a vector, see adds_number */
     uint8_t widened;    /* the number of lanes in which a single one is computed */
     uint8_t apart;      /* does not take the register of its operand */
     uint8_t beyond[2][2]; /* the lanes z and w of the row that the operands of its part would read */

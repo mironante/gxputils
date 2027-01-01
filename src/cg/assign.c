@@ -311,16 +311,18 @@ static int encodes_with(const Assign *a, const Step *s, Web *of) {
     uint16_t index = of->index;
     if (bank == BANK_NONE) { of->bank = BANK_TEMP; of->index = 0; }
     Web *open[4];
+    uint8_t banks[4];
     unsigned n = 0;
     for (unsigned k = 0; k < 4; ++k) { /* the others may lie in any register so far */
         Web *w = k == 3 ? s->web : s->in[k].used ? s->in[k].web : NULL;
-        if (!w || w == of || w->placed || w->bank != BANK_ANY) continue;
+        if (!w || w == of || w->placed || (w->bank != BANK_ANY && w->bank != BANK_NONE)) continue;
+        banks[n] = w->bank;
         w->bank = BANK_TEMP;
         open[n++] = w;
     }
     Instruction form = cg_form(s,0);
     int good = cg_encodes(a->cg,&form,a->secondary);
-    while (n > 0) open[--n]->bank = BANK_ANY;
+    while (n-- > 0) open[n]->bank = banks[n];
     of->bank = bank;
     of->index = index;
     return good;
@@ -460,7 +462,15 @@ static int load_later(Assign *a, uint32_t i, const Web *w) {
     }
     return 0;
 }
-/* When nothing gives a register back, the vector that is needed longest is computed in unified registers by the next attempt. */
+/* Whether t is a color whose other lanes are written over it. */
+static int is_written_over(const Term *t) {
+    for (uint32_t i = 0; i < t->users.count && t->width == 4; ++i) {
+        const Term *join = t->users.items[i];
+        if (join->kind == TERM_JOIN && join->width == 4 && join->in[3].of == t && join->in[3].lane[0] == LANE_W && !join->in[3].negative && !join->in[3].absolute && join->in[0].of != t) return 1;
+    }
+    return 0;
+}
+/* When nothing gives a register back, the vector that is needed longest, a color last, is computed in unified registers by the next attempt. */
 static void leave_vector(Assign *a, const Web *w) {
     Hints *h = &a->cg->hints;
     const Web *best = NULL;
@@ -469,9 +479,21 @@ static void leave_vector(Assign *a, const Web *w) {
         int known = 0;
         if (!x->used || !is_inside(x) || (x != w && !(x->placed && overlap(w,x))) || !x->term || term_is_leaf(x->term) || x->term->width < 2) continue;
         for (unsigned k = 0; k < h->outside; ++k) known |= h->outs[k] == term_key(x->term);
-        if (!known && (!best || x->dies > best->dies)) best = x;
+        if (!known && (!best || (!h->loose && is_written_over(x->term) != is_written_over(best->term) ? is_written_over(best->term) : x->dies > best->dies))) best = x;
+    }
+    if (!best && !h->settled && !h->loose && h->outside) {
+        h->loose = 1;
+        h->outside = h->numbers = 0;
+        cg_retry(a->cg);
     }
     if (best) {
+        int held = 0; /* a loaded variable keeps its register for the next one that is loaded: the number takes it, and that one the register of the vector */
+        for (uint32_t i = 0; i < a->steps->count && w->words == 1; ++i) for (unsigned k = 0; k < 2; ++k) {
+            const Web *x = a->steps->items[i].ends[k];
+            held = held || (x && x->placed && overlap(w,x));
+        }
+        h->until[h->outside] = best != w && best->placed && w->term ? term_key(w->term) : 0;
+        h->from[h->outside] = (uint8_t)(h->until[h->outside] && !h->loose ? best->index+1+4*held : 0);
         h->outs[h->outside++] = term_key(best->term);
         cg_retry(a->cg);
     }
@@ -538,12 +560,42 @@ static int scales_lanes(const Term *t) {
 }
 /* The reciprocals of three lanes one after the other. */
 static int is_reciprocals(const Web *w) { return !w->half && w->words > 2 && w->term && w->term->kind == TERM_JOIN && w->term->width == 3 && w->term->in[0].of->kind == TERM_RCP; }
+static int is_length(const Assign *a, const Step *s);
+/* A vector that lies outside because another value needed its register keeps that one until then. */
+static void reserve_registers(Assign *a) {
+    const Hints *h = &a->cg->hints;
+    for (unsigned k = 0; k < h->outside && a->p->cg->fragment && !a->secondary; ++k) {
+        const Web *of = NULL, *until = NULL;
+        if (!h->from[k] || a->haunted == COUNT(a->ghosts)) continue;
+        for (uint32_t i = 0; i < a->steps->count; ++i) {
+            const Web *w = a->steps->items[i].web;
+            if (!w || !w->term) continue;
+            if (!of && term_key(w->term) == h->outs[k]) of = w;
+            else if (of && !until && term_key(w->term) == h->until[k]) {
+                for (until = w; h->from[k] > 3 && until->words < 3 && ++i < a->steps->count;) if (a->steps->items[i].web && is_inside(a->steps->items[i].web)) until = a->steps->items[i].web;
+            }
+        }
+        if (!of || !until || of->bank != BANK_NONE || of->half || of->words < 3) continue;
+        Web *x = NEW(a->cg,Web);
+        x->bank = BANK_INTERNAL;
+        x->index = (uint16_t)((h->from[k]-1) & 3);
+        x->words = 4;
+        x->lanes = 15;
+        x->placed = 1;
+        *PUSH(a->cg,a->p->webs) = x;
+        a->ghosts[a->haunted].web = x;
+        a->ghosts[a->haunted].of = of;
+        a->ghosts[a->haunted++].until = until;
+    }
+    find_lives(a);
+}
 static void place_vectors(Assign *a) {
     LIST(Web *) shadows = {0};
     LIST(uint8_t) banks = {0};
     LIST(Web *) own = {0};
     LIST(uint8_t) before = {0};
     find_lives(a);
+    reserve_registers(a);
 again:
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         Web *w = a->steps->items[i].web;
@@ -601,6 +653,17 @@ again:
                 take_back(shadows.items[k],banks.items[k]);
                 good = place_inside(a,w);
             }
+            for (uint32_t k = 0; k < shadows.count && a->p->cg->fragment && !good; ++k) { /* a number that is read later gives way before a varying that is loaded for the product with a scale */
+                const Web *scale = shadows.items[k];
+                if (!scale->placed || !is_scale(scale) || !overlap(w,scale)) continue;
+                for (uint32_t m = 0; m < shadows.count && !good; ++m) {
+                    Web *x = shadows.items[m];
+                    if (!x->placed || x->half || x->words != 1 || is_scale(x) || !overlap(w,x)) continue;
+                    take_back(x,banks.items[m]);
+                    good = place_inside(a,w);
+                }
+                break;
+            }
             for (uint32_t k = 0; k < shadows.count && !good; ++k) if (shadows.items[k]->placed && is_scale(shadows.items[k]) && overlap(w,shadows.items[k])) { good = give_back(a,i,w,1,NULL); break; } /* a varying gives way to it */
             for (uint32_t k = 0; k < shadows.count && !good; ++k) if (shadows.items[k]->placed && shadows.items[k]->term->ahead == 1 && overlap(w,shadows.items[k])) { /* once more without it */
                 ((Term *)shadows.items[k]->term)->ahead = 2;
@@ -634,6 +697,29 @@ again:
         uint16_t index = w->index;
         w->placed = 0;
         if (!place_inside(a,w)) { w->index = index; w->placed = 1; }
+    }
+}
+
+/* The length of a loaded varying lies in an internal register. When all are taken what is left to read the copy reads the variable. */
+static void release_varyings(Assign *a) {
+    Step *s = a->steps->items;
+    for (uint32_t i = 0; i < a->steps->count && a->p->cg->fragment && !a->secondary; ++i) {
+        const Web *w = s[i].web, *x = s[i].in[0].web;
+        uint32_t m = i;
+        if (s[i].op != MOP_DOT || !w || w->bank != BANK_ANY || w->words != 1 || !x || x != s[i].in[1].web || !is_inside(x) || !x->placed || x->dies == w->born || !is_length(a,s+i) || taken_with(a,w,0) != 7) continue;
+        while (m > 0 && s[m].web != x) --m;
+        const Web *of = s[m].in[0].used ? s[m].in[0].web : NULL;
+        int good = s[m].op == MOP_MOVE && !s[m].when && s[m].web == x && of && of->bank == BANK_PA && !of->half && !of->parted && !s[m].in[0].negative && !s[m].in[0].absolute;
+        for (uint32_t n = m+1; n < a->steps->count && good; ++n) {
+            good = s[n].web != x && s[n].op != MOP_BRANCH && s[n].op != MOP_LABEL;
+            for (const Web *y = s[n].web; y && good; y = y->over) good = y != of;
+        }
+        if (!good) continue;
+        Step *saved = cg_alloc(a->cg,(a->steps->count+1)*sizeof *saved);
+        memcpy(saved,s,a->steps->count*sizeof *saved);
+        for (uint32_t n = i+1; n < a->steps->count && good; ++n) good = read_variable(a,s+n,s+m);
+        if (!good) memcpy(s,saved,a->steps->count*sizeof *saved);
+        find_lives(a);
     }
 }
 
@@ -1423,7 +1509,7 @@ static void find_pairs(Assign *a) {
                     if (!((widens(a,x,y,m,&whole) || spreads(a,x,y,&whole)) && joined(a,x,&whole,&pair)) && !(!down && !reuses && copies_last(a,y) && x->op == MOP_MUL && x->web != y->web && widens(a,y,x,n,&wider) && joined(a,&wider,y,&pair))) continue;
                 }
                 if (a->p->cg->fragment && !a->secondary && outlasts_block(a,&pair)) continue;
-                int blocked = down && is_part(x) && !(a->p->cg->fragment && !a->secondary && is_function(y->op));
+                int blocked = down && is_part(x) && !(a->p->cg->fragment && !a->secondary && is_function(y->op) && (x->op == MOP_MOVE || (x->op == MOP_DOT && y->op == MOP_RSQ)));
                 for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : copies_last(a,y) ? crosses_copy(s->items+z,y) : depends(s->items+z,y) || writes_before(s->items+z,y);
                 if (blocked) continue;
                 memcpy(saved,s->items,s->count*sizeof *saved);
@@ -2923,6 +3009,7 @@ void cg_assign(Program *p) {
         if (!n) arrange_rows(a);
         place_vectors(a);
         if (n && p->cg->fragment) split_results(a);
+        release_varyings(a);
         find_pairs(a);
         check_neighbours(a,a->steps);
         place_scalars(a);

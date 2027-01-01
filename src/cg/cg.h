@@ -170,6 +170,10 @@ typedef struct {
     uint8_t unguarded;      /* two conditions would need the same predicate */
     uint8_t outside;        /* vectors that lie in unified registers, because the internal ones are not enough */
     uint32_t outs[8];
+    uint32_t until[8];      /* and the values for which they have left the internal register in front */
+    uint8_t from[8];        /* one more than that register */
+    uint8_t numbers;        /* those of them that are numbers which make room for a color, by their bit */
+    uint8_t loose;          /* a color is a vector like others and no register is kept for those that have left, because there was no way to do so */
     uint8_t turned;         /* lookups that are evaluated before the one that they follow in the order of the texels */
     struct { uint16_t first, second; } turns[8];
     uint8_t floated;        /* operations on halves that are computed as floats, because they are issued together with another one then */
