@@ -1906,6 +1906,16 @@ static Item *join_rows(Rewrite *r, Item *x) {
 /* To terms ----------------------------------------------------------------- */
 
 static Use value_of(Rewrite *r, Item *x);
+/* Functions have one lane, so one of a vector is one for each of them. */
+static Use function_of(Rewrite *r, const Item *x, const Use *in) {
+    Ref lane[4];
+    for (unsigned i = 0; i < x->width; ++i) {
+        uint8_t from = (uint8_t)i;
+        Use one = term_pick(in,&from,1);
+        lane[i] = (Ref){term_make(r->p,(TermKind)x->op,x->base,1,&one,1,x->place),0,0,0,0,0};
+    }
+    return term_use(r->p,lane,x->width);
+}
 static Use whole(Term *t) { return (Use){t,{0,(uint8_t)(t->width > 1),(uint8_t)(t->width > 2 ? 2 : 0),(uint8_t)(t->width > 3 ? 3 : 0)},0,0,0,0,0,0,NULL,0,0}; }
 
 /* An operand of an operation of the given width. */
@@ -2011,10 +2021,10 @@ static Use build_value(Rewrite *r, Item *x) {
     }
     case ITEM_NEGATE:
         a = unsigned_item(x,flip);
-        if (flip[0] && a->op == TERM_RCP) {
-            u = operand(r,a->in[0],1);
+        if (flip[0] && a->op == TERM_RCP && a->uses <= 1) {
+            u = operand(r,a->in[0],a->width);
             u.negative ^= 1;
-            return made(r,a,TERM_RCP,&u,1);
+            return a->width > 1 ? function_of(r,a,&u) : made(r,a,TERM_RCP,&u,1);
         }
         u = value_of(r,a);
         u.negative ^= (uint8_t)flip[0];
@@ -2125,16 +2135,7 @@ static Use build_value(Rewrite *r, Item *x) {
             if (t) { t->settled |= t->place == like.place; return whole(t); }
             return whole(term_sample(r->p,&like,in,x->count));
         }
-        if (x->width > 1 && x->op >= TERM_SQRT && x->op <= TERM_EXP) {
-            /* These operations have one lane. */
-            Ref lane[4];
-            for (unsigned i = 0; i < x->width; ++i) {
-                uint8_t from = (uint8_t)i;
-                Use one = term_pick(in,&from,1);
-                lane[i] = (Ref){term_make(r->p,(TermKind)x->op,x->base,1,&one,1,x->place),0,0,0,0,0};
-            }
-            return term_use(r->p,lane,x->width);
-        }
+        if (x->width > 1 && x->op >= TERM_SQRT && x->op <= TERM_EXP) return function_of(r,x,in);
         return made(r,x,(TermKind)x->op,in,x->count);
     }
 }

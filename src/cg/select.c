@@ -1035,6 +1035,47 @@ static int row_operand(const Select *s, const Term *t) {
     }
     return good[1] ? 1 : good[0] ? 0 : -1;
 }
+/* The signs of a color go into the reciprocals that give its lanes, unless they differ. */
+static int negate_reciprocals(Select *s, const Ref *lanes, unsigned width, Ref *out) {
+    unsigned found = 0;
+    for (unsigned l = 0; l < width; ++l) if (lanes[l].of->kind == TERM_RCP && !lanes[l].negative) return 0;
+    for (unsigned l = 0; l < width; ++l) {
+        const Ref *r = lanes+l;
+        out[l] = *r;
+        if (r->of->kind != TERM_RCP || r->absolute || r->of->users.count || only_uniforms(r->of)) continue;
+        out[l].of = NULL;
+        for (unsigned k = 0; k < l; ++k) if (lanes[k].of == r->of) out[l].of = out[k].of;
+        if (!out[l].of) {
+            out[l].of = NEW(s->cg,Term);
+            *out[l].of = *r->of;
+            out[l].of->in[0].negative ^= 1;
+        }
+        out[l].negative = 0;
+        ++found;
+    }
+    return found > 0;
+}
+/* The sign of a color with constant lanes goes into the product that gives the others. */
+static int negate_product(Select *s, const Ref *lanes, unsigned width, Ref *out) {
+    const Ref *first = NULL;
+    unsigned constants = 0;
+    for (unsigned l = 0; l < width; ++l) {
+        const Ref *r = lanes+l;
+        if (r->of->kind == TERM_LITERAL) { ++constants; continue; }
+        if (!first) first = r;
+        if (r->of != first->of || !r->negative || r->absolute) return 0;
+    }
+    if (!constants || !first || first->of->kind != TERM_MUL || only_uniforms(first->of) || first->of->users.count) return 0;
+    Term *y = NEW(s->cg,Term);
+    *y = *first->of;
+    y->in[0].negative ^= 1;
+    for (unsigned l = 0; l < width; ++l) {
+        out[l] = lanes[l];
+        if (lanes[l].of->kind != TERM_LITERAL) { out[l].of = y; out[l].negative = 0; }
+        else if (!(lanes[l].of->bits[lanes[l].lane]<<1)) out[l] = term_literal(s->p,lanes[l].of->base,0); /* it has the sign of the others */
+    }
+    return 1;
+}
 /* A color with constant lanes is a product with one, or the operation itself when the constants fit into it. NULL for other colors. */
 static Term *fill_constants(Select *s, const Ref *lanes, unsigned width) { /* NULL if they stay apart */
     const Ref *first = NULL;
@@ -1045,7 +1086,7 @@ static Term *fill_constants(Select *s, const Ref *lanes, unsigned width) { /* NU
         Use u = term_use(s->p,lanes,values);
         if (u.of->kind == TERM_JOIN && !only_uniforms(u.of)) {
             memcpy(whole,lanes,sizeof whole);
-            for (unsigned l = 0; l < values; ++l) whole[l] = (Ref){u.of,u.lane[l],0,0,0,0};
+            for (unsigned l = 0; l < values; ++l) whole[l] = (Ref){u.of,u.lane[l],u.negative,u.absolute,0,0};
             lanes = whole;
         }
     }
@@ -1055,10 +1096,10 @@ static Term *fill_constants(Select *s, const Ref *lanes, unsigned width) { /* NU
     for (unsigned l = 0; l < width; ++l) {
         const Ref *r = lanes+l;
         if (r->of->kind == TERM_LITERAL) {
-            int c = cg_constant_lane(r->of->bits[0]);
+            int c = cg_constant_lane(r->of->bits[0]<<1 ? r->of->bits[0] : 0); /* a zero may have taken the sign of the others */
             if (c < 0) return NULL;
             constant[l] = (uint8_t)c;
-            zeros += !r->of->bits[0];
+            zeros += !(r->of->bits[0]<<1);
             ++constants;
             continue;
         }
@@ -1070,7 +1111,7 @@ static Term *fill_constants(Select *s, const Ref *lanes, unsigned width) { /* NU
     if (!first || !constants || (!is_texel(first->of) && first->of->base != BASE_FLOAT && is_leaf(s,first->of))) return NULL;
     Term *of = first->of, *y;
     int second = own == 3 && of->width == 1 && (of->kind == TERM_MUL || of->kind == TERM_ADD) ? row_operand(s,of) : 1;
-    if (of->width == 1 && own > 1 && !lanes[0].of->bits[0] && lanes[0].of == of && (of->kind == TERM_MUL || of->kind == TERM_ADD) && second >= 0 && ((own == 3 && of->kind == TERM_ADD) || !of->in[!second].negative) && !of->in[second].negative && !of->in[0].absolute && !of->in[1].absolute) {
+    if (of->width == 1 && own > 1 && of->base == BASE_FLOAT && !first->negative && !lanes[0].of->bits[0] && lanes[0].of == of && (of->kind == TERM_MUL || of->kind == TERM_ADD) && second >= 0 && ((own == 3 && of->kind == TERM_ADD) || !of->in[!second].negative) && !of->in[second].negative && !of->in[0].absolute && !of->in[1].absolute) {
         /* the lane and the constants are computed together */
         Use u = {0};
         y = NEW(s->cg,Term);
@@ -1102,10 +1143,11 @@ static Term *fill_constants(Select *s, const Ref *lanes, unsigned width) { /* NU
         if (!second) { Use x = y->in[0]; y->in[0] = y->in[1]; y->in[1] = x; }
         if (own == 3 && y->in[1].of->kind == TERM_INPUT && words_read(s,y->in[1].of) == 1) leaf_web(s,y->in[1].of)->even = 1;
         if (!second && of->kind == TERM_ADD) for (unsigned l = own; l < width; ++l) { y->in[0].lane[l] = LANE_0; y->in[1].lane[l] = LANE_1; }
+        u.absolute = first->absolute;
         u.of = y;
         y = copy_of(s,&u,width);
         y->in[0].unified = 0;
-        make_color(y);
+        if (!u.absolute) make_color(y);
         return y;
     }
     if (row && !is_leaf(s,of) && of->width == own && !first->negative && !first->absolute && (y = absorb(s,of,constant,width)) != NULL) return y;
@@ -1277,7 +1319,7 @@ static int ends_color(const Select *s, const Use *u, unsigned n) {
         if (!of->tested && of->kind == TERM_MAD) u->of->outside = 1; /* its operands are read where they are */
         return 0;
     }
-    return !is_leaf(s,of) && has_half_form(of) && !only_uniforms(of) && (of->width == n ? in_order(u,n) : of->width == 1 && of->kind != TERM_DOT) && !of->users.count && !u->absolute && (!u->negative || of->kind == TERM_MUL);
+    return !is_leaf(s,of) && has_half_form(of) && !only_uniforms(of) && (of->width == n ? in_order(u,n) : of->width == 1 && of->kind != TERM_DOT && !has_constant(u,n)) && !of->users.count && !u->absolute && (!u->negative || of->kind == TERM_MUL);
 }
 static void color_choice(Select *s, Term *t);
 static int is_all_half(const Select *s, const Term *t);
@@ -2260,6 +2302,8 @@ static void add_color(Select *s, const Ref *lanes, unsigned width) {
         for (unsigned l = 0; l < 4; ++l) apart[l] = (Ref){y,(uint8_t)l,0,0,0,0};
         lanes = apart;
     }
+    Ref plain[4];
+    if (s->p->cg->fragment && (negate_reciprocals(s,lanes,width,plain) || negate_product(s,lanes,width,plain))) lanes = plain;
     Term *filled = fill_constants(s,lanes,width);
     if (filled) {
         if (filled->base != BASE_HALF && !filled->color) {
