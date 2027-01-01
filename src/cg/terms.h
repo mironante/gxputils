@@ -117,6 +117,9 @@ struct Term {
     uint8_t judged;     /* the condition of such a selection */
     uint32_t product;   /* where the product of a sum stood */
     uint8_t ahead;      /* one lane that is computed in front of a selection for what stands behind it */
+    uint8_t spilled;       /* a factor of a color that waits in unified registers until the other one is there */
+    Term *lends;           /* the other factor of a color: a variable is loaded into its register for both */
+    uint8_t lent;          /* its register has held the whole variable, of which it keeps the last lane */
     Term *leads;        /* the color whose first lanes are written in front of this value */
     uint8_t led;        /* which lanes of it, all that are copied when that is 0 */
     uint8_t holds;      /* of such a color: operations below it read the copies of its variables */
@@ -235,6 +238,7 @@ struct Term {
     const Term *chosen;     /* the selection that reads this row, three or four lanes of a uniform */
     const Term *ghost;      /* the comparison that had a copy of it before another value needed the register */
     uint32_t phantom_ends;
+    uint32_t returns;      /* until this operation a variable would have been loaded beside the vector */
     uint32_t pair_at;
     uint8_t exchanged;      /* its readers put the lanes in order */
     uint8_t behind;         /* how the last two lanes of a color, from two uniforms, are moved: by a pack of both (2 when the second one

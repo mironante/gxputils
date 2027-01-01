@@ -230,9 +230,26 @@ static uint32_t needed_at(const Program *p, const Web *w) {
     }
     return first;
 }
+/* Two numbers are clamped together. What is done with the first one alone came before the second one was clamped: that step, or 0. */
+static uint32_t clamped_beside(const Steps *steps, uint32_t at) {
+    const Step *s = steps->items+at;
+    for (unsigned k = 0; k < 2; ++k) for (uint32_t i = at; s->in[k].used && s->in[k].web && !s->in[k].web->literal && i-- > 0;) {
+        const Step *x = steps->items+i;
+        if (x->web != s->in[k].web) continue;
+        if (x->op != MOP_MAX || !x->term || x->term->width != 2 || (x->term->paired != 1 && x->term->paired != 2) || s->in[k].lane[0] != LANE_X) return 0;
+        for (uint32_t j = i; j-- > 0;) {
+            const Step *y = steps->items+j;
+            if (y->web == x->in[0].web && y->op == MOP_MIN && y->mask & 2 && y->in[1].web && y->in[1].web->literal) return j;
+        }
+        return 0;
+    }
+    return 0;
+}
 /* When the literals of a step were met: products of halves join a sum of floats later. */
 static uint32_t met_at(const Steps *steps, uint32_t at) {
     const Term *t = steps->items[at].term;
+    uint32_t clamp = t && t->width == 1 && term_is_pair(t) ? clamped_beside(steps,at) : 0;
+    if (clamp) return 2*clamp;
     return t && t->kind == TERM_MAD && t->fused == 1 ? 2*begin_of(steps,at,t->in[2].of) : 2*at+1;
 }
 

@@ -610,7 +610,7 @@ static void number_item(Rewrite *r, Item *x) {
         number_items(r,in);
     }
     x->numbered = 1;
-    x->id = is_masked(x) ? 3u*LATE+ ++r->next : ++r->next+x->late; /* a selection by a mask comes behind the other operands */
+    x->id = is_masked(x) ? 3u*LATE+ ++r->next : ++r->next+(x->op == TERM_MUL && x->width == 1 && x->in[0] == x->in[1] && r->cg->fragment ? x->in[0]->late : x->late); /* a selection by a mask comes behind the other operands, a square is numbered like its factor */
     if (x->op == ITEM_LEAF) for (unsigned n = 1; n <= (is_query(x) ? 1u : 2u) && n < x->width; ++n) {
         Item *y = new_item(r,ITEM_SWIZZLE,n,&x,1);
         y->lane[1] = n > 1 ? LANE_Y : 0;
@@ -1170,14 +1170,33 @@ static Item *product_row(Rewrite *r, Item *a, Item *b) {
     }
     return NULL;
 }
+/* Three lanes of a varying beside another variable. */
+static int leads_row(Item *x) {
+    uint8_t lane[4];
+    if (x->op != TERM_JOIN || x->width != 4) return 0;
+    Item *of = register_of(x->in[0],lane);
+    return of && of->leaf->kind == TERM_INPUT && of->width == 4 && lane[0] == LANE_X && register_of(x->in[3],lane) != of && of == register_of(x->in[1],lane) && of == register_of(x->in[2],lane);
+}
+/* One number in the first three lanes. */
+static int repeats_number(Rewrite *r, Item *x) {
+    return x->op == TERM_JOIN && x->width == 4 && lane_of(r,x,0) == lane_of(r,x,1) && lane_of(r,x,0) == lane_of(r,x,2);
+}
+static int stays_there(const Item *x, int tests);
+/* A variable or a texel of which a discard has read a lane. */
+static int is_read_before(const Item *x) {
+    while (x->op == ITEM_SWIZZLE) x = x->in[0];
+    return x->op == ITEM_LEAF ? x->leaf->tested && !term_is_uniform(x->leaf) : x->op == TERM_SAMPLE && x->tested;
+}
 static Item *merged(Rewrite *r, Item *p, Item *w) {
     unsigned op = p->op, first = 0, alone = 0;
     Item *in[2] = {NULL,NULL}, *y;
     uint8_t lane[4];
     int shared_lane = r->cg->fragment && !w->uniform && w->base == BASE_FLOAT && w->uses > 1; /* what others read as well is not taken apart */
     if (!shared_lane && (is_chain(op) || op == ITEM_SUBTRACT) && w->op == op) {
+        int cross = 0; /* a variable whose last lane a discard has read stays whole */
+        for (unsigned k = 0; k < 2 && op == TERM_MUL && r->cg->fragment; ++k) cross |= (is_read_before(w->in[!k]) || (stays_there(w->in[!k],0) && !is_number(p->in[!k]))) && !completes(r,p->in[k],w->in[k],0) && completes(r,p->in[k],w->in[!k],0);
         for (unsigned k = 0; k < 2; ++k) {
-            Item *a = p->in[k], *b = w->in[k];
+            Item *a = p->in[k], *b = w->in[k^(unsigned)cross];
             if (r->cg->fragment && is_sum(op) && p->base == BASE_FLOAT && a->op == TERM_MUL && b->op == TERM_MUL) {
                 alone = 1;
                 if (!(in[k] = product_row(r,a,b))) in[k] = row_of(r,a,b);
@@ -1206,6 +1225,7 @@ static Item *merged(Rewrite *r, Item *p, Item *w) {
         }
     }
     if (!in[0]) return NULL;
+    if (r->cg->fragment && op == TERM_MUL && leads_row(in[1]) && repeats_number(r,in[0])) { Item *x = in[0]; in[0] = in[1]; in[1] = x; }
     y = two(r,op,in[0],in[1],p->place > w->place ? p : w);
     y->joined = 1;
     y->alone = (uint8_t)alone;
