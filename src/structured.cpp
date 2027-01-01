@@ -699,7 +699,14 @@ struct Shader {
                 (op.opcode == GXP_OP_WDF && op.details.memory.drc == sample.details.sample.drc)) return true;
             for (unsigned k = 0; k < inst.operation_count; ++k) {
                 const auto& other = inst.operations[k];
-                if (overlaps(other.destination,other.repeat_count,written_words(other))) return false;
+                unsigned repeats = other.repeat_count, words = written_words(other);
+                if ((other.opcode == GXP_OP_VDP3 || other.opcode == GXP_OP_VDP4) && other.destination.format == GXP_FMT_F32) {
+                    unsigned mask = 0; // every repeat writes the next lane of the same register
+                    for (unsigned i = 0; i <= repeats; ++i) mask |= (other.write_mask << i % 4 | other.write_mask >> (4 - i % 4)) & 15u;
+                    words = unsigned(std::bit_width(mask));
+                    repeats = 0;
+                }
+                if (overlaps(other.destination,repeats,words)) return false;
                 for (unsigned j = 0; j < other.source_count; ++j)
                     if (overlaps(other.sources[j],other.repeat_count,read_words(other,j))) return false;
             }
