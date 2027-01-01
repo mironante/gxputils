@@ -295,7 +295,7 @@ static void place_literals(Program *p) {
         if (j == list.count) *PUSH(p->cg,list) = (Constant){r->web,r->web->words,1,0,0xffffffffu,0,0,s->web && s->web->bank == BANK_OUTPUT && s->op != MOP_MUL && s->op != MOP_ADD && s->op != MOP_MAD,0,0};
         Constant *c = list.items+j;
         uint32_t met = n<<30 | met_at(streams[n],i)<<2 | k;
-        if (!n && (samples || (p->cg->fragment && s->term && s->term->width == 1 && s->term->kind == TERM_ADD && s->term->base == BASE_FLOAT)) && s->web) met = 1u<<30 | needed_at(p,s->web)<<3 | k; /* before the work was moved to the secondary program */
+        if (!n && (samples || !p->cg->fragment || (p->cg->fragment && s->term && s->term->width == 1 && s->term->kind == TERM_ADD && s->term->base == BASE_FLOAT)) && s->web) met = 1u<<30 | needed_at(p,s->web)<<3 | k; /* before the work was moved to the secondary program */
         if (!n && s->op == MOP_TEST && p->cg->fragment) met |= 2u<<30; /* the condition is in front of the values */
         if (s->op == MOP_TEST && (s->from == FORMAT_S32 || s->from == FORMAT_U8)) r->web->parts = 1; /* so do numbers that switches are compared with */
         if (r->web->parts) met = (n+1u)<<30 | (0x3fffffffu-(met & 0x3fffffffu)); /* the parts of a vector keep their order */
@@ -530,19 +530,29 @@ static void place_varyings(Program *p) {
 }
 
 /* Whether t is computed from the texel x. */
-static int reads_texel(const Term *t, const Term *x) {
+static int enters(Visit *v, const Term *of, uint32_t walk) { /* once in every search */
+    if (v->of == of && v->walk == walk) return 0;
+    v->of = of;
+    v->walk = walk;
+    return 1;
+}
+static int finds_texel(Term *t, const Term *x, uint32_t walk) {
     if (t == x || t->viewed == x) return 1;
-    for (unsigned k = 0; k < t->count; ++k) if (reads_texel(t->in[k].of,x)) return 1;
+    if (!enters(&t->visit,x,walk)) return 0;
+    for (unsigned k = 0; k < t->count; ++k) if (finds_texel(t->in[k].of,x,walk)) return 1;
     return 0;
 }
+static int reads_texel(Term *t, const Term *x) { return finds_texel(t,x,++((Term *)x)->walks); }
 /* Whether t is only read for the coordinate of a lookup. */
-static int is_only_for(const Term *t, const Term *coordinate, const Term *lookup) {
+static int ends_there(Term *t, Term *coordinate, const Term *lookup, uint32_t walk) {
+    if (!enters(&t->plain,lookup,walk)) return 1;
     for (uint32_t i = 0; i < t->users.count; ++i) {
-        const Term *user = t->users.items[i];
-        if (user != lookup && (!reads_texel(coordinate,user) || !is_only_for(user,coordinate,lookup))) return 0;
+        Term *user = t->users.items[i];
+        if (user != lookup && (!reads_texel(coordinate,user) || !ends_there(user,coordinate,lookup,walk))) return 0;
     }
     return 1;
 }
+static int is_only_for(const Term *t, Term *coordinate, const Term *lookup) { return ends_there((Term *)t,coordinate,lookup,++((Term *)lookup)->walks); }
 /* The lookups in the order in which the program finds the words of their samplers: one whose coordinate is computed from a texel
  * comes in front of that, and the first value of a selection in front of the other one. */
 typedef struct { const Step *at; int seen; } Find;

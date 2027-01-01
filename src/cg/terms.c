@@ -473,15 +473,21 @@ static int is_repeated(const Term *a, const Term *b) {
     if (a->kind != b->kind || a->width != b->width || a->count != b->count || a->base != b->base || term_is_leaf(a) || a->leaf != b->leaf || a->lookup != b->lookup) return 0;
     for (unsigned k = 0; k < a->count; ++k) {
         if (a->in[k].negative != b->in[k].negative || a->in[k].absolute != b->in[k].absolute || memcmp(a->in[k].lane,b->in[k].lane,4)) return 0;
-        if (a->in[k].of != b->in[k].of && !is_repeated(a->in[k].of,b->in[k].of)) return 0;
+        int met = a->in[k].of == b->in[k].of;
+        for (unsigned j = 0; j < k; ++j) met = met || (a->in[j].of == a->in[k].of && b->in[j].of == b->in[k].of);
+        if (!met && !is_repeated(a->in[k].of,b->in[k].of)) return 0;
     }
     return 1;
 }
-static int is_repeated_in(const Term *a, const Term *b) {
+static int finds_repeated(const Term *a, Term *b, const Term *of, uint32_t walk) {
+    if (b->visit.of == of && b->visit.walk == walk) return 0;
+    b->visit.of = of;
+    b->visit.walk = walk;
     if (is_repeated(a,b)) return 1;
-    for (unsigned k = 0; k < b->count && !term_is_leaf(b); ++k) if (is_repeated_in(a,b->in[k].of)) return 1;
+    for (unsigned k = 0; k < b->count && !term_is_leaf(b); ++k) if (finds_repeated(a,b->in[k].of,of,walk)) return 1;
     return 0;
 }
+static int is_repeated_in(const Term *a, Term *b) { return finds_repeated(a,b,b,++b->walks); }
 /* Operations of the source behind a place, up to two, apart from those of the condition. */
 static unsigned computes_behind(const Term *t, uint32_t place, const Ref *a, const Ref *b) {
     unsigned n = t->kind == TERM_SQRT || t->kind == TERM_FLOOR || t->kind == TERM_SIN || t->kind == TERM_COS || t->kind == TERM_SAMPLE ? 2 : t->kind != TERM_JOIN && t->kind != TERM_COPY && t->kind != TERM_ONE;
@@ -1109,6 +1115,14 @@ static void add_tests(Program *p, Lane l, int holds, unsigned when) {
 }
 
 static int is_unset(const Graph *g, Lane l) { const Node *n = cg_node(g,l); return n->op == OP_CONSTANT && n->detail; }
+/* The outputs in the order of their last assignments, the parts of a structure in that of the declaration. */
+#define NO_OUTPUT 0xffffffffu
+static int comes_later(const Graph *g, uint32_t a, uint32_t b) { return g->outputs.items[a].assigned != g->outputs.items[b].assigned ? g->outputs.items[a].assigned > g->outputs.items[b].assigned : a > b; }
+static uint32_t next_output(const Graph *g, uint32_t last) {
+    uint32_t next = NO_OUTPUT;
+    for (uint32_t i = 0; i < g->outputs.count; ++i) if ((last == NO_OUTPUT || comes_later(g,i,last)) && (next == NO_OUTPUT || comes_later(g,next,i))) next = i;
+    return next;
+}
 void cg_terms(Program *p) {
     const Graph *g = p->graph;
     settle_roundings(p);
@@ -1123,7 +1137,7 @@ void cg_terms(Program *p) {
         ++p->discards;
     }
     if (p->tests.count) p->tests.items[p->tests.count-1].last = 1;
-    for (uint32_t i = 0; i < g->outputs.count; ++i) {
+    for (uint32_t i = next_output(g,NO_OUTPUT); i != NO_OUTPUT; i = next_output(g,i)) {
         const Output *o = g->outputs.items+i;
         unsigned width = o->io.type->columns ? o->io.type->columns : 1, first = 0, end;
         for (; !p->cg->fragment && first < width; first = end+1) { /* vertex outputs are written as far as the source does */

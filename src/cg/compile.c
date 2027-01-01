@@ -73,9 +73,9 @@ GxpResult gxp_compile_cg_sdk(GxpStage stage, const char *source, size_t length, 
     first.length = length;
     first.fragment = stage == GXP_STAGE_FRAGMENT;
     GxpResult result = attempt_all(cg,&first,source_name,output,capacity,size);
-    if (result != GXP_SUCCESS && first.fragment) {
+    for (uint8_t single = 1; result != GXP_SUCCESS && single <= (first.fragment ? 1 : 2); ++single) {
         memset(&first.hints,0,sizeof first.hints);
-        first.hints.single = 1;
+        first.hints.single = single;
         result = attempt_all(cg,&first,source_name,output,capacity,size);
     }
     if (result != GXP_SUCCESS) {

@@ -194,6 +194,7 @@ struct Term {
     uint8_t unfused;    /* does not join a product */
     uint8_t firm;       /* a product that a discard has read as a whole: no sum takes it in */
     uint8_t nested;     /* one operation of two lanes inside a coordinate, which reads its literals from the pool */
+    uint8_t triple;     /* one number for the first three lanes of a vector */
     uint8_t copied_last;     /* a row whose last lane is copied behind the operation that gives the others */
     uint8_t gathered;   /* literals that are put together in the secondary program, the second one from the hardware constants (2),
                          * or lanes of two texels that share a register (GATHER_TEXELS, of a vector of the source GATHER_VECTOR), and the copies for that */
@@ -376,6 +377,7 @@ typedef struct {
     uint8_t at;             /* the lane of the vector that a single operation gives, counted from one, or 0 */
     uint8_t natural;        /* these selectors are those of their own lanes, or the first one of the register (2), also in front (3) */
     uint8_t before;         /* the lane below the written one selects lane z */
+    uint8_t lowest;         /* or the first one of an output that begins with the second lane */
     uint8_t second;         /* the second operand of the operation, its swizzle is one of a table */
     uint8_t swapped;        /* it would go second beside a plain one */
     uint8_t negative, absolute, used;
@@ -397,6 +399,7 @@ typedef struct {
     uint8_t broad;          /* the last one is computed as well, but nothing reads it */
     uint8_t predicate;      /* that a test sets */
     uint8_t edge;           /* a copy between inputs and outputs, which no other instruction joins */
+    uint8_t alone;          /* never half of a pair */
     uint8_t sync;           /* as in Instruction */
     uint8_t kept;           /* copies a value to its output, nothing if it is there already */
     uint8_t row;            /* place in the vector */

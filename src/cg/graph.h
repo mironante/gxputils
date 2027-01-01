@@ -70,6 +70,7 @@ typedef struct {
     Interface io;
     Operand value;
     uint8_t written;    /* lanes the program assigned */
+    uint32_t assigned;  /* number of the last assignment to its variable */
 } Output;
 
 typedef struct {

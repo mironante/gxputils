@@ -578,6 +578,7 @@ static void create(Lower *l, Variable *v) {
 /* Writes lanes[i] of the variable. The list may name lanes in any order. */
 static void store(Lower *l, Variable *v, const uint32_t *lanes, uint32_t count, const Lane *from) {
     if (l->block == NO_BLOCK) return;
+    v->assigned = ++l->stores;
     const uint32_t *map = v->state;
     for (uint32_t i = 0; i < count;) {
         uint16_t cell = (uint16_t)(map[lanes ? lanes[i] : i]>>2);
@@ -1414,6 +1415,7 @@ static void add_output(Lower *l, const Type *t, Name *name, Name *semantic, cons
     if (!semantic) cg_fail(l->cg,at,"an output needs a semantic");
     Output *o = PUSH(l->cg,l->graph->outputs);
     o->io = (Interface){name,semantic,t,at};
+    o->assigned = l->output->assigned;
     memcpy(o->value.lane,lanes,columns(t)*sizeof(Lane));
 }
 
@@ -1529,9 +1531,10 @@ void cg_lower(Cg *cg, Graph *graph, const char *entry) {
         if (halves) graph->finish = finish;
     }
     if (l->block == NO_BLOCK) cg_fail(cg,f->at,"the program does not reach its end");
+    l->output = l->result;
     if (l->result) each_leaf(l,f->result,f->result->base == BASE_STRUCT ? NULL : f->name,f->semantic,f->at,load(l,l->result).lanes,NULL,add_output);
     for (Variable *p = f->parameters; p; p = p->next)
-        if (p->flags & IS_OUT && !(p->flags & IS_UNIFORM)) each_leaf(l,p->type,p->name,p->semantic,p->at,load(l,p).lanes,NULL,add_output);
+        if (p->flags & IS_OUT && !(p->flags & IS_UNIFORM)) { l->output = p; each_leaf(l,p->type,p->name,p->semantic,p->at,load(l,p).lanes,NULL,add_output); }
     remove_trivial_phis(graph);
     for (uint32_t i = 0; i < l->arms.count; ++i) *PUSH(cg,graph->arms) = l->arms.items[i];
 }

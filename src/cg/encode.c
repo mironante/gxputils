@@ -1071,7 +1071,7 @@ static int find_increment(const int *v, unsigned n, int stride_first, Increment 
     }
     int step = v[1]-v[0], strides = even && step >= -128 && step <= 127, close = high-low <= 3;
     memset(out,0,sizeof *out);
-    if (strides && (stride_first || !close)) { out->step = (int16_t)step; return 1; }
+    if (strides && (stride_first || !close || step < 0)) { out->step = (int16_t)step; return 1; }
     if (!close) return 0;
     out->offsets = 1;
     out->count = (uint8_t)n;
@@ -1262,11 +1262,11 @@ static int keeps_order(const Encoder *e, const Word *a, const Word *b) {
     return x->vector && x->vector == y->vector && x->row < y->row;
 }
 /* Moves later words up that repeat the first one when nothing between depends on them. */
-static unsigned gather(const Encoder *e, Word *w, uint32_t count) {
+static unsigned gather(const Encoder *e, Word *w, uint32_t count, int saved) {
     unsigned moved = 0, used, mode;
     Increments need = default_increments;
     unsigned n = run_length(e,w,count,&need,&used,&mode);
-    if (w->layout != WORD_MOVE && w->layout != WORD_DOT && w->layout != WORD_MAD && !(w->layout == WORD_PACK && n > 1 && e->cg->fragment)) return 0;
+    if (w->layout != WORD_MOVE && w->layout != WORD_DOT && w->layout != WORD_MAD && !(w->layout == WORD_PACK && (e->cg->fragment ? n > 1 : n == 1 && saved > 0 && w->first >= 0 && e->in[w->first].dst.bank == BANK_INTERNAL))) return 0;
     for (uint32_t u = n+1; u < count && n < 4; ++u) {
         int blocked = w[u].layout != w->layout || w[u].issues != 1;
         for (uint32_t v = n; v < u && !blocked; ++v) blocked = w[v].first >= 0 && e->in[w[v].first].when; /* no word passes one with a predicate */
@@ -1277,7 +1277,7 @@ static unsigned gather(const Encoder *e, Word *w, uint32_t count) {
         w[n] = x;
         unsigned longer = run_length(e,w,count,&need,&used,&mode);
         /* Copies stay where they are when that needs other increments. */
-        if (longer > n && ((w->layout != WORD_MOVE && !(w->layout == WORD_PACK && w->first >= 0 && e->in[w->first].dst.bank != BANK_INTERNAL)) || is_default(&need))) { moved += 1; n = longer; continue; }
+        if (longer > n && ((w->layout != WORD_MOVE && !(w->layout == WORD_PACK && w->first >= 0 && e->in[w->first].dst.bank != BANK_INTERNAL)) || is_default(&need) || (!e->cg->fragment && w->layout == WORD_PACK && saved > 0))) { moved += 1; n = longer; continue; }
         memmove(w+n,w+n+1,(u-n)*sizeof x);
         w[u] = x;
     }
@@ -1295,7 +1295,7 @@ static void merge_block(Encoder *e, Word *w, uint32_t count, WordList *out, int 
         unsigned used = 0, mode = 3, n;
         Word *before = cg_alloc(e->cg,(count-i)*sizeof *before);
         memcpy(before,w+i,(count-i)*sizeof *before);
-        int gathered = gather(e,w+i,count-i) > 0;
+        int gathered = gather(e,w+i,count-i,*saved) > 0;
 retry:
         need = default_increments;
         n = run_length(e,w+i,count-i,&need,&used,&mode);

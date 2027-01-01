@@ -104,6 +104,7 @@ struct Variable {
     Variable *hidden, *scope;      /* the variable this one shadows, the previous one of the scope */
     uint32_t offset;               /* of a struct field, in lanes */
     void *state;                   /* current lanes, owned by the lowering pass */
+    uint32_t assigned;             /* number of its last assignment */
 };
 
 typedef enum {
@@ -183,7 +184,7 @@ typedef struct {
     uint8_t plain;          /* halves stay halves, because the internal registers were not enough for floats */
     uint8_t hosted;  /* the color is put together in the internal copy of a varying, 2 if there is no room for that */
     uint8_t unsplit; /* a color that a discard has read is loaded as a whole */
-    uint8_t single;  /* clamps are computed one by one, because nothing else has led to a program */
+    uint8_t single;  /* clamps are computed one by one and the last lanes of outputs on their own, because nothing else has led to a program. 2 if outputs do not stay in internal registers for dot products either */
     uint8_t steered; /* vectors that an instruction pair needs in a certain internal register */
     struct { uint32_t key; uint8_t at; } steers[8];
     uint8_t direct;  /* a color leaves its internal register at once, because numbers that make room for it do not help in the end */

@@ -2101,7 +2101,7 @@ static Use build_value(Rewrite *r, Item *x) {
             if (m->uniform != x->uniform) {
                 u = value_of(r,m);
                 u.of->kept = 1;
-                if (k && flip[1] && (x->width > 1 ? !flip[0] : r->cg->fragment) && u.of->kind == TERM_MUL && m->width == x->width) negated = u.of; /* its product is computed with the other sign */
+                if (k && flip[1] && (x->width == 1 || !flip[0]) && u.of->kind == TERM_MUL && m->width == x->width) negated = u.of; /* its product is computed with the other sign */
                 break;
             }
             for (unsigned i = 0; i < 2; ++i) {
@@ -2257,10 +2257,15 @@ static void order_tree(Fusion *f, Term *t) {
     t->at = f->order.count;
     *PUSH(f->cg,f->order) = t;
 }
+/* Whether an operand stands in front of this one already. A value that is read twice is visited once. */
+static int is_met(const Term *t, unsigned k) {
+    for (unsigned j = 0; j < k; ++j) if (t->in[j].of == t->in[k].of) return 1;
+    return 0;
+}
 static int is_ready(const Term *t) {
     for (unsigned k = 0; k < t->count; ++k) {
         const Term *x = t->in[k].of;
-        if (term_is_leaf(x)) continue;
+        if (term_is_leaf(x) || is_met(t,k)) continue;
         if (is_tree(x) ? !x->issued : !is_ready(x)) return 0;
     }
     return 1;
@@ -2312,7 +2317,7 @@ static void take_turn(Term *t, uint32_t turn) {
 static int waits_for_uniform(const Term *t) {
     for (unsigned k = 0; k < t->count; ++k) {
         const Term *x = t->in[k].of;
-        if (x->kind == TERM_UNIFORM ? x->width > 1 && x->users.count > 1 : !term_is_leaf(x) && !is_tree(x) && waits_for_uniform(x)) return 1;
+        if (x->kind == TERM_UNIFORM ? x->width > 1 && x->users.count > 1 : !term_is_leaf(x) && !is_met(t,k) && !is_tree(x) && waits_for_uniform(x)) return 1;
     }
     return 0;
 }
@@ -2372,6 +2377,7 @@ static void exchange_factors(Fusion *f) {
             if (j == 2 || (!term_is_leaf(o.of) && o.of->at > u.of->at)) continue;
             Use in[2] = {inner_use(&u,0,m->width),inner_use(&u,1,m->width)}, v = in[j];
             in[j] = o;
+            if (!j && m->width == 1 && m->base == BASE_FLOAT && !term_is_leaf(v.of) && v.of->width > 1) { in[0] = in[1]; in[1] = o; } /* a lane of a vector that is computed elsewhere */
             if (f->cg->fragment && j && m->width == 4 && in[0].of->width == 1 && term_is_leaf(in[0].of) && (o.of->width == 1 || o.lane[3] > LANE_W) && !in[0].negative && !in[0].absolute && !o.negative && !o.absolute) { /* the later one of two numbers comes first */
                 in[1] = in[0];
                 in[0] = o;
