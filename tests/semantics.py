@@ -724,6 +724,18 @@ def sources():
         ("mixed_number", "o=mul(m,p); v=n; u=e; k=saturate(dot(n,l)); k.rgb=lerp(k.rgb,d.rgb,c.y); f=s;"),
         ("tinted", "o=mul(m,p); v=n; u=e; k=c*dot(n,l); k.rgb*=d.rgb; f=s;"),
         ("scaled_alpha", "o=mul(m,p); v=n; u=e; k=h+b*dot(n,l); k.a*=s; f=s;"),
+        # Outputs that begin in the second register of a pair, and others that read them.
+        ("copied_behind", "o=mul(m,p); v=e-p.xyz; u=n; k=c; f=o.z;"),
+        ("number_behind", "o=mul(m,p); v=n; u=c.rgb; k=c; f=h.y;"),
+        ("read_behind", "o=mul(m,p); u=n*c.rgb; v=u*n+e; k=b; f=c.y;"),
+        ("squared_behind", "o=mul(m,p); u=n*c.rgb+n; v=u*u; k=float4(u*c.rgb,s); f=s;"),
+        ("turned_behind", "o=mul(m,p); u=mul(q,n); v=u*c.rgb; k=float4(u*0.5+0.5,1); f=o.w;"),
+        ("reflected_behind", "o=mul(m,p); v=normalize(mul(q,n)); u=reflect(-normalize(e-p.xyz),v); k=c*s; f=n.x*s;"),
+        # Cubes, squares and clamps that share registers with the rows of the position.
+        ("rim_changed", "p.xyz+=n*h.w; o=mul(m,p); v=normalize(n); u=e; k=c*(dot(v,l)*0.5+0.5); k.rgb+=d.rgb*pow(1-saturate(dot(v,e-p.xyz)),3); f=exp(-o.w*h.x);"),
+        ("rim_turned", "o=mul(m,p); v=normalize(mul(q,n)); u=normalize(e-p.xyz); k=b+d*max(dot(v,l),0); k.rgb+=d.rgb*pow(1-saturate(dot(v,u)),3); f=saturate((o.w-h.x)*h.y);"),
+        ("chained_colors", "o=mul(m,p); v=n; u=p.xyz; k=c*b*d*s; k.a=c.a; f=exp(-o.w*h.x*o.w);"),
+        ("uniform_color", "o=mul(m,p); v=n*s; u=e; k=b*float4(d.rgb,s); f=s;"),
     ):
         yield f"registers_{name}", "vertex", (
             "void main(float4 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, uniform float4x4 m, uniform float4x4 r, uniform float3x3 q, "

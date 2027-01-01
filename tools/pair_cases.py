@@ -377,9 +377,33 @@ def vertex_changes():
         yield vertex_program(f"o=mul(m,p); {other} k=b*max(dot(n,l),0); {change}")
 
 
+def vertex_rims():
+    """Lit colors with a rim light: the clamp and the cube for the rim beside the clamped light, and where the normal and the view vector lie."""
+    normals = ("n", "normalize(n)", "mul(q,n)", "normalize(mul(q,n))")
+    views = ("e", "e-p.xyz", "normalize(e-p.xyz)")
+    light = "dot(normal,l)"
+    colors = ("k=c;", "k=b;", f"k=c*max({light},0);", f"k=c*saturate({light});", f"k=c*({light}*0.5+0.5);", f"k=b*max({light},0);", f"k=b+d*max({light},0);",
+              f"k=b+d*({light}*0.5+0.5);", f"k=c*(b+d*max({light},0));", f"k.rgb=b.rgb*max({light},0); k.a=c.a;", f"k=float4(b.rgb*max({light},0),1);",
+              f"k=float4(c.rgb*max({light},0),c.a*s);")
+    for normal, view, color in product(normals, views, colors):
+        yield vertex_program(f"o=mul(m,p); float3 normal={normal}; float3 view={view}; {color} k.rgb+=d.rgb*pow(1-saturate(dot(normal,view)),3);")
+
+
+def vertex_starts():
+    """Outputs that begin in the second register of a pair: how they are copied or computed, and how others read them."""
+    first = ("v=e-p.xyz;", "v=normalize(e-p.xyz);", "v=mul(q,n);", "v=normalize(mul(q,n));", "v=n;", "v=l;", "v=n*s;", "v=c.rgb;", "v=p.xyz;", "t=uv; v=e-p.xyz;")
+    second = ("w=n;", "w=c.rgb;", "w=l;", "f=c.y;", "f=c.x;", "f=s;", "f=h.y;", "f=1;", "w=n*s;", "w=n+e;", "w=normalize(n);", "w=mul(q,n);", "w=normalize(mul(q,n));",
+              "f=uv.x*s;", "f=o.w*h.x+h.y;")
+    for one, other in product(first, second):
+        yield vertex_program(f"o=mul(m,p); {one} {other}")
+    for one, other in product(("w=n*c.rgb;", "w=n+e;", "w=e-p.xyz;", "w=n*s;"), ("v=w*n;", "v=w*s;", "v=w+e;", "v=w*n+e;", "v=w*w;", "v=w*n; k.rgb=w*c.rgb; k.a=s;")):
+        yield vertex_program(f"o=mul(m,p); {one} {other}")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
             samples, branches, loops, vertex_outputs,
-            vertex_forms, vertex_views, vertex_colors, vertex_normals, vertex_clamps, vertex_changes)
+            vertex_forms, vertex_views, vertex_colors, vertex_normals, vertex_clamps, vertex_changes,
+            vertex_rims, vertex_starts)
 
 
 def cases():
