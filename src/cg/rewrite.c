@@ -2752,9 +2752,13 @@ static void mark_needed(const Fusion *f, Term *t, uint32_t first) {
     }
     for (unsigned k = 0; k < t->count; ++k) mark_needed(f,t->in[k].of,first);
 }
-/* Two clamped numbers are computed together when the second one needs at most four of the operations between them and there are at most three others. */
-static int are_near(Fusion *f, const Term *x, const Term *y) {
+static int is_root(const Fusion *f, const Term *t);
+/* Two clamped numbers are computed together when the second one needs at most four (limit) of the operations between them and there are at most three others,
+ * and none when one operation has clamped both before. */
+static int are_near(Fusion *f, const Term *x, const Term *y, unsigned limit) {
     unsigned needed = 0, others = 0;
+    const Term *a = x->in[x->in[0].of->kind == TERM_LITERAL].of, *b = y->in[y->in[0].of->kind == TERM_LITERAL].of;
+    unsigned most = !f->cg->fragment && a == b && a->width == 2 && a->paired && (a->kind == TERM_MIN || a->kind == TERM_MAX) && !is_root(f,x) && !is_root(f,y) ? 0 : 3; /* two lanes that were joined before */
     if (!is_listed(f,x) || !is_listed(f,y)) return 0;
     uint32_t first = x->station < y->station ? x->station : y->station, last = x->station < y->station ? y->station : x->station;
     f->order.items[first]->bound_up = 1;
@@ -2765,7 +2769,7 @@ static int are_near(Fusion *f, const Term *x, const Term *y) {
         note_bound(f,i,first);
         if (i == last) return !z->bound_up;
         if (term_is_uniform(z) || z->kind == TERM_JOIN) continue;
-        if (z->needed ? ++needed > 4 : ++others > 3) return 0;
+        if (z->needed ? ++needed > limit : ++others > most) return 0;
     }
     return 0;
 }
@@ -2790,6 +2794,42 @@ static void list_pair(Fusion *f, Term *t, const Term *a, const Term *b) {
 }
 /* Clamps are taken in the order of evaluation, the others in that of the source. */
 static uint32_t order_of(const Fusion *f, const Term *t) { return is_clamp(t) && is_listed(f,t) ? t->station : t->place; }
+/* The operations a and b become one. With `turned`, the operands of the second one are exchanged. */
+static Term *form_pair(Fusion *f, Term *a, Term *b, unsigned turned) {
+    for (unsigned k = 0; k < 2 && is_clamp(a); ++k) if (joins_input(b->in+(k^turned),a->in+k)) { Term *x = a; a = b; b = x; break; } /* the varying takes the first lane */
+    Term *t = NEW(f->cg,Term);
+    *t = *a;
+    t->width = 2;
+    t->live = 3;
+    t->paired = 1;
+    t->kept = 1;
+    for (unsigned k = 0; k < a->count; ++k) {
+        t->in[k] = pair_operand(f,a,a->in+k,b->in+(k < 2 ? k^turned : k));
+        if (t->in[k].of->paired) t->in[k].of->paired = 2;
+    }
+    const Use *u = t->in, *n = t->in+1;
+    int texel = (u->of->kind == TERM_QUERY || (u->of->kind == TERM_JOIN && u->of->gathered == GATHER_TEXELS)) && u->of->base == BASE_FLOAT;
+    if (t->kind == TERM_MAD && texel && n->of->kind == TERM_INPUT && (t->in[2].lane[0] == t->in[2].lane[1] || term_is_uniform(t->in[2].of)) && !u->negative && !n->negative) {
+        Use x = *u;
+        t->in[0] = *n;
+        t->in[1] = x;
+    } else if ((t->kind == TERM_MUL || t->kind == TERM_ADD) && texel && !u->negative && !u->absolute &&
+        n->of->kind == TERM_LITERAL && cg_constant_lane(n->of->bits[n->lane[0]]) >= 0 && n->of->bits[n->lane[0]] == n->of->bits[n->lane[1]]) { /* the constant comes first */
+        Use x = *u;
+        t->in[0] = *n;
+        t->in[1] = x;
+    }
+    *PUSH(f->cg,f->p->terms) = t;
+    list_pair(f,t,a,b);
+    for (uint32_t i = 0; i < f->all.count; ++i) for (unsigned k = 0; k < f->all.items[i]->count; ++k) {
+        Use *u = f->all.items[i]->in+k;
+        if (u->of != a && u->of != b) continue;
+        for (unsigned l = 0; l < 4; ++l) if (u->lane[l] <= LANE_W) u->lane[l] = u->of == b;
+        u->of = t;
+    }
+    find_users(f);
+    return t;
+}
 /* Two equal operations on single lanes are one operation on two lanes, the innermost ones first. */
 static void pair_lanes(Fusion *f) {
     for (uint32_t i = 0; i < f->order.count; ++i) f->order.items[i]->station = i;
@@ -2812,7 +2852,7 @@ static void pair_lanes(Fusion *f) {
                     Term *y = f->all.items[k];
                     if (y == x || order_of(f,y) < order_of(f,x) || (order_of(f,y) == order_of(f,x) && k < i) || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
                     n = height(y,walk);
-                    if (limit ? y->kind != x->kind || !are_near(f,x,y) : n != level) continue;
+                    if (limit ? y->kind != x->kind || !are_near(f,x,y,4) : n != level) continue;
                     for (unsigned w = 0; w < 2; ++w) {
                         n = match_lanes(x,y,w);
                         if (n > most || (n && n == most && order_of(f,y) < order_of(f,with))) { most = n; with = y; way = w; }
@@ -2826,39 +2866,110 @@ static void pair_lanes(Fusion *f) {
                 turned = way;
             }
             if (!best) break;
-            for (unsigned k = 0; k < 2 && is_clamp(a); ++k) if (joins_input(b->in+(k^turned),a->in+k)) { Term *x = a; a = b; b = x; break; } /* the varying takes the first lane */
-            Term *t = NEW(f->cg,Term);
-            *t = *a;
-            t->width = 2;
-            t->live = 3;
-            t->paired = 1;
-            t->kept = 1;
-            for (unsigned k = 0; k < a->count; ++k) {
-                t->in[k] = pair_operand(f,a,a->in+k,b->in+(k < 2 ? k^turned : k));
-                if (t->in[k].of->paired) t->in[k].of->paired = 2;
-            }
-            const Use *u = t->in, *n = t->in+1;
-            int texel = (u->of->kind == TERM_QUERY || (u->of->kind == TERM_JOIN && u->of->gathered == GATHER_TEXELS)) && u->of->base == BASE_FLOAT;
-            if (t->kind == TERM_MAD && texel && n->of->kind == TERM_INPUT && (t->in[2].lane[0] == t->in[2].lane[1] || term_is_uniform(t->in[2].of)) && !u->negative && !n->negative) {
-                Use x = *u;
-                t->in[0] = *n;
-                t->in[1] = x;
-            } else if ((t->kind == TERM_MUL || t->kind == TERM_ADD) && texel && !u->negative && !u->absolute &&
-                n->of->kind == TERM_LITERAL && cg_constant_lane(n->of->bits[n->lane[0]]) >= 0 && n->of->bits[n->lane[0]] == n->of->bits[n->lane[1]]) { /* the constant comes first */
-                Use x = *u;
-                t->in[0] = *n;
-                t->in[1] = x;
-            }
-            *PUSH(f->cg,f->p->terms) = t;
-            list_pair(f,t,a,b);
-            for (uint32_t i = 0; i < f->all.count; ++i) for (unsigned k = 0; k < f->all.items[i]->count; ++k) {
-                Use *u = f->all.items[i]->in+k;
-                if (u->of != a && u->of != b) continue;
-                for (unsigned l = 0; l < 4; ++l) if (u->lane[l] <= LANE_W) u->lane[l] = u->of == b;
-                u->of = t;
-            }
-            find_users(f);
+            form_pair(f,a,b,turned);
         }
+    }
+}
+
+/* Whether an output takes the value as it is. */
+static int is_root(const Fusion *f, const Term *t) {
+    for (uint32_t i = 0; i < f->roots.count; ++i) if (f->roots.items[i] == t) return 1;
+    return 0;
+}
+static int is_open_clamp(const Fusion *f, const Term *t) {
+    if (t->users.count && is_root(f,t)) return 0; /* a color that is a number changes behind it */
+    if ((t->kind != TERM_MIN && t->kind != TERM_MAX) || t->width != 1 || t->base != BASE_FLOAT || t->abreast || term_is_uniform(t) || !is_listed(f,t)) return 0;
+    for (uint32_t i = 0; i < t->users.count; ++i) if (t->users.items[i]->kind == TERM_JOIN || t->users.items[i]->kind == TERM_TEST || term_is_choice(t->users.items[i])) return 0;
+    return 1;
+}
+/* The operand that is clamped to zero from below, or -1. */
+static int clamped_operand(const Term *t) {
+    for (int k = 0; k < 2; ++k) if (t->kind == TERM_MAX && t->in[1-k].of->kind == TERM_LITERAL && !t->in[1-k].of->bits[t->in[1-k].lane[0]] && !term_is_uniform(t->in[k].of)) return k;
+    return -1;
+}
+/* An output that is clamped to zero beside such a number: each of them stays an operation of its own, but they read one register pair, and the
+ * output comes first. */
+static int stands_beside(const Term *a, const Term *b) {
+    int k = clamped_operand(a), j = clamped_operand(b);
+    if (k < 0 || j < 0) return 0;
+    const Term *x = a->in[k].of, *y = b->in[j].of;
+    return x == y || ((x->kind == TERM_INPUT || (x->width == 1 && x->users.count == 1)) && (y->kind == TERM_INPUT || (y->width == 1 && y->users.count == 1)));
+}
+/* In a product the clamped number comes first. */
+static void lead_factors(Term *t) {
+    for (uint32_t i = 0; i < t->users.count; ++i) {
+        Term *y = t->users.items[i];
+        if (y->kind != TERM_MUL || y->width == 1 || y->in[1].of != t || y->in[0].of == t) continue;
+        Use u = y->in[0];
+        y->in[0] = y->in[1];
+        y->in[1] = u;
+    }
+}
+static void stand_beside(Fusion *f, Term *a, Term *b) {
+    Use *u = a->in+clamped_operand(a), *v = b->in+clamped_operand(b);
+    if (u->of != v->of) {
+        Ref lane[2] = {{u->of,u->lane[0],0,0,0,0},{v->of,v->lane[0],0,0,0,0}};
+        Use both = term_use(f->p,lane,2);
+        both.of->abreast = 1;
+        u->of = v->of = both.of;
+        memset(u->lane,both.lane[0],4);
+        memset(v->lane,both.lane[1],4);
+    }
+    a->abreast = b->abreast = 1;
+    a->partner = b;
+    find_users(f);
+}
+/* The clamps of a vertex program are joined in the order of evaluation that the attempt before has found. */
+static void pair_clamps(Fusion *f) {
+    const Hints *h = &f->cg->hints;
+    Term **all = f->order.items;
+    uint32_t count = f->order.count, n = 0;
+    for (uint32_t i = 0; i < count; ++i) all[i]->sequence = i+1;
+    if (!h->clamped) return;
+    f->order.items = cg_alloc(f->cg,(count+1)*sizeof *all);
+    for (unsigned k = 0; k < h->clamped; ++k) {
+        if (h->clamps[k] > count) continue;
+        if (!h->clamps[k]) { /* an operation on something else */
+            Term *t = NEW(f->cg,Term), *x = NEW(f->cg,Term);
+            x->kind = TERM_INPUT;
+            t->kind = TERM_ONE;
+            t->count = 1;
+            t->in[0].of = x;
+            f->order.items[n++] = t;
+        }
+        else f->order.items[n++] = all[h->clamps[k]-1];
+    }
+    f->order.count = n;
+    for (uint32_t i = 0; i < n; ++i) f->order.items[i]->station = i;
+    for (uint32_t i = 0; i < f->order.count; ++i) {
+        Term *x = f->order.items[i], *with = NULL;
+        unsigned most = 0, turned = 0;
+        if (!is_open_clamp(f,x)) continue;
+        for (uint32_t k = i+1; k < f->order.count; ++k) {
+            Term *y = f->order.items[k];
+            if (y->kind != x->kind || !is_open_clamp(f,y) || (is_root(f,x) && is_root(f,y)) || !are_near(f,x,y,is_root(f,y) ? 1 : 4)) continue; /* an output that needs more stays where it is */
+            if (is_root(f,x) || is_root(f,y)) {
+                if (!most && (is_root(f,x) ? stands_beside(x,y) : stands_beside(y,x))) { most = 1; with = y; }
+                continue;
+            }
+            for (unsigned way = 0; way < 2; ++way) if (match_lanes(x,y,way) > most) { most = match_lanes(x,y,way); with = y; turned = way; }
+        }
+        if (!with) continue;
+        if (is_root(f,x)) stand_beside(f,x,with);
+        else if (is_root(f,with)) stand_beside(f,with,x);
+        else {
+            Term *t = form_pair(f,x,with,turned);
+            lead_factors(t);
+            for (unsigned k = 0; k < 2; ++k) {
+                Term *y = t->in[k].of;
+                if (y->kind == TERM_JOIN) y->abreast = 1;
+                if (y->kind != TERM_LITERAL || !y->bits[t->in[k].lane[0]]) continue;
+                t->in[k].of = NEW(f->cg,Term);
+                *t->in[k].of = *y;
+                t->in[k].of->pooled = 1; /* the bound comes from the literal pool */
+            }
+        }
+        i = UINT32_MAX; /* from the front again */
     }
 }
 
@@ -3062,5 +3173,9 @@ void cg_rewrite(Program *p) {
         for (uint32_t i = 0; i < f->all.count; ++i) note_vector(f,f->all.items[i]);
         order_terms(f);
         pair_lanes(f);
+    } else if (!p->cg->hints.single) {
+        find_users(f);
+        order_terms(f);
+        pair_clamps(f);
     }
 }

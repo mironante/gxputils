@@ -455,6 +455,7 @@ Instruction cg_form(const Step *step, int paired) {
             if (rows) complete_row(x->lane,(unsigned)top+1);
             else if (open && r->natural > 2) for (int l = 0; l < 4; ++l) x->lane[l] = l == top ? x->lane[l] : (uint8_t)l;
             else if (open) for (int l = top+1; l < 4; ++l) x->lane[l] = dot && s->padded ? s->padded > 1 ? LANE_W : LANE_0 : r->behind[l-top-1];
+            if (r->before == 2 && !paired && x->lane[0] == LANE_NONE && x->lane[top] == LANE_W) x->lane[0] = LANE_Z; /* the lane in front of it */
             if (is_last_lane(s,&out,paired,k)) complete_last(s,x->lane);
             continue;
         }
@@ -501,6 +502,7 @@ Instruction cg_form(const Step *step, int paired) {
         if (s->joined && !(s->term && s->term->firm && s->term->width == 1) && !paired && !k && open && !single && s->op != MOP_MAD && out.dst.mask == 2) complete_joined(s,x->lane);
         if (s->term && (s->term->sampled || (s->term->kind == TERM_ONE && s->web && !s->web->half && s->web->coordinate)) && !paired && !k && s->op >= MOP_MUL && s->op <= MOP_MAX && (out.dst.mask == 1 || out.dst.mask == 2)) complete_sampled(s,x->lane,(unsigned)top);
         if (r->lowest && out.dst.mask == 2 && !paired && open) memset(x->lane,x->lane[top],4); /* the lane that it reads is repeated */
+        if (r->before == 3 && !paired && x->lane[0] == LANE_NONE) x->lane[0] = x->lane[top];
         if (r->before && !paired && x->lane[0] == LANE_NONE && r->natural < 3) x->lane[0] = x->lane[top] != LANE_Y ? LANE_Z : low == LANE_X && origin == (int)base+1 ? LANE_W : LANE_0; /* lane z of the variable */
         if (at && (at-1)%2 == (unsigned)top) complete_lane(s,step->op,x->lane,(unsigned)top,s->term->added && (step->op == MOP_MUL || step->op == MOP_ADD) && !r->negative ? 0 : at-1);
         if (s->op >= MOP_MUL && s->op <= MOP_MAX && s->op != MOP_FRACTION && !paired && !k && out.dst.bank == BANK_INTERNAL && out.dst.mask == 8) { /* the last lane of a color */

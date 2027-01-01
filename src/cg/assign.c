@@ -253,6 +253,7 @@ static int feeds_spread(const Term *t) {
 /* A half value in unified registers keeps an internal one from the vectors. */
 static int is_shadow(const Web *w) {
     if (w && w->phantom) return !w->placed;
+    if (w && w->bank == BANK_NONE && !w->half && !w->placed && w->words == 2 && w->term && w->term->kind == TERM_JOIN && w->term->abreast) return 1; /* two numbers that are clamped together */
     if (w && w->bank == BANK_ANY && !w->half && !w->result && !w->placed && w->term && w->term->kind == TERM_DOT && w->term->width == 1 && w->term->in[0].of == w->term->in[1].of && w->term->users.count == 1 && w->term->users.items[0]->kind == TERM_RSQ) return 1; /* the length of a vector */
     if (w && w->bank == BANK_ANY && !w->half && !w->result && !w->placed && w->words == 1 && w->term && w->term->width == 1 && w->term->base == BASE_FLOAT && !w->term->bytes && !term_is_choice(w->term) && !term_is_mask(w->term) &&
         w->term->kind != TERM_COPY && w->term->kind != TERM_FRACTION && w->term->users.count > 1 && !feeds_spread(w->term)) return 1; /* a number that several operations read */
@@ -621,6 +622,8 @@ static void reserve_registers(Assign *a) {
     }
     find_lives(a);
 }
+/* The third lane of a vector that is computed by parts takes its register behind the vectors. */
+static int is_late(const Web *w) { return w->third && w->term && w->term->torn == 1; }
 static void place_vectors(Assign *a) {
     LIST(Web *) shadows = {0};
     LIST(uint8_t) banks = {0};
@@ -670,7 +673,7 @@ again:
             if (!good && a->p->cg->fragment && !w->half && is_scale(w)) good = give_back(a,i,w,1,NULL);
             if (good) { *PUSH(a->cg,shadows) = w; *PUSH(a->cg,banks) = bank; }
         }
-        else if (is_inside(w) && !w->placed) {
+        else if (is_inside(w) && !w->placed && !is_late(w)) {
             int good = 0;
             *PUSH(a->cg,own) = w;
             *PUSH(a->cg,before) = w->bank;
@@ -1584,6 +1587,34 @@ static void split_copy(Assign *a, Steps *s, uint32_t n, uint32_t m) {
     s->items[n+3] = part[1];
     find_lives(a);
 }
+/* The single numbers of a vertex program get their internal registers again when all vectors have theirs, one after the other. */
+static void rename_numbers(Assign *a) {
+    LIST(Web *) list = {0};
+    LIST(uint16_t) index = {0};
+    int torn = 0;
+    if (a->secondary || a->p->cg->fragment) return;
+    for (uint32_t i = 0; i < a->steps->count; ++i) torn = torn || (a->steps->items[i].web && a->steps->items[i].web->term && a->steps->items[i].web->term->torn == 1);
+    for (uint32_t i = 0; i < a->steps->count; ++i) {
+        Web *w = a->steps->items[i].web;
+        if (!w || (!w->placed && !is_late(w)) || !is_inside(w) || w->host || w->phantom || !(w->words == 1 || w->third) || w->born != a->steps->items[i].time) continue;
+        if (!torn && (!w->term || w->term->kind == TERM_MUL)) continue; /* a product keeps its register except beside a divided vector */
+        uint32_t k = 0;
+        while (k < list.count && list.items[k] != w) ++k;
+        if (k < list.count) continue;
+        *PUSH(a->cg,list) = w;
+        *PUSH(a->cg,index) = w->index;
+    }
+    for (uint32_t i = 0; i < list.count; ++i) list.items[i]->placed = 0;
+    uint32_t done = 0;
+    while (done < list.count && place_inside(a,list.items[done])) ++done;
+    if (done == list.count) return;
+    for (uint32_t i = 0; i < list.count; ++i) list.items[i]->placed = 0;
+    for (uint32_t i = 0; i < list.count; ++i) if (!is_late(list.items[i])) { list.items[i]->index = index.items[i]; list.items[i]->placed = 1; }
+    for (uint32_t i = 0; i < list.count; ++i) if (is_late(list.items[i]) && !place_inside(a,list.items[i])) {
+        list.items[i]->bank = BANK_NONE;
+        list.items[i]->words = 1;
+    }
+}
 static void find_pairs(Assign *a) {
     Steps *s = a->steps;
     for (uint32_t i = 0; i < a->p->webs.count; ++i) if (!is_inside(a->p->webs.items[i]) || !a->p->webs.items[i]->lanes) a->p->webs.items[i]->lanes = 0;
@@ -2229,7 +2260,7 @@ static int feeds_second_lanes(const Assign *a, const Web *w) {
         const Step *x = a->p->main.items+i;
         if (!x->in[k].used || x->in[k].web != w) continue;
         int lane = x->mask == 1 ? 0 : x->mask == 2 ? 1 : x->mask == 4 ? 2 : x->mask == 8 ? 3 : -1;
-        if (lane < 0 || !x->web || is_function(x->op) || x->op == MOP_DOT || !(((x->web->bank == BANK_OUTPUT ? x->web->index : 0)+lane) & 1)) return 0;
+        if (lane < 0 || !x->web || is_function(x->op) || x->op == MOP_DOT || (x->web->term && x->web->term->abreast) || !(((x->web->bank == BANK_OUTPUT ? x->web->index : 0)+lane) & 1)) return 0;
         ++copies;
     }
     return copies > 0;
@@ -2469,6 +2500,15 @@ static int holds_clamps(const Web *w) {
     return (t->kind == TERM_MIN || t->kind == TERM_MAX) && t->width == 2 && (t->paired == 1 || t->paired == 2);
 }
 static int goes_ahead(const Assign *a, const Web *y, const Web *w) { return crowd(a,w,y) > crowd(a,y,w); }
+/* Whether the operation a multiplies an attribute by one of the two numbers in t. */
+static int scales_attribute(const Term *a, const Term *t) {
+    int attribute = 0, number = 0;
+    for (unsigned k = 0; k < a->count; ++k) {
+        attribute = attribute || a->in[k].of->kind == TERM_INPUT;
+        number = number || a->in[k].of == t;
+    }
+    return attribute && number;
+}
 static void place_webs(Registers *r) {
     Assign *a = r->a;
     unsigned bank = r->bank;
@@ -2646,6 +2686,12 @@ static void place_webs(Registers *r) {
         if (w->parted && !w->placed && w->settled < 2 && turn == !(w->settled && stays(a,w,2,w->words-2u) >= 0)) place_lanes(r,w,2,w->words-2u);
     }
     for (uint32_t i = list.count; i-- > 0;) if (!list.items[i]->parted && !list.items[i]->chained && is_coordinate(a,list.items[i])) { place_lanes(r,list.items[i],0,list.items[i]->words); list.items[i]->chained = 2; }
+    const Web *divided = NULL;
+    for (uint32_t i = 0; i < list.count; ++i) if (list.items[i]->term && list.items[i]->term->torn == 1) divided = list.items[i];
+    for (unsigned turn = 0; turn < 3; ++turn) for (uint32_t i = list.count; i-- > 0 && !a->secondary && !a->p->cg->fragment;) { /* pairs come before single lanes, the lanes of a divided vector behind the others */
+        Web *w = list.items[i];
+        if (w->words == 2 && turn == (w == divided ? 1u : divided && w->term && (w->term->kind == TERM_MIN || w->term->kind == TERM_MAX) && scales_attribute(divided->term,w->term) ? 2u : 0u) && !w->parted && !w->placed && !w->chained && !w->copied && !w->last && !(w->term && w->term->bytes)) { place_lanes(r,w,0,2); w->chained = 2; }
+    }
     for (unsigned turn = 0; turn < 3; ++turn) for (uint32_t i = list.count; i-- > 0;) { /* the halves that the main program reads come first, a lane beside a row last */
         Web *w = list.items[i];
         if (!w->parted && !w->chained && !w->copied && !w->last && !(w->term && w->term->bytes) && turn == (a->secondary && w->term && w->term->apart > 1 ? 2u : a->secondary && is_lasting(a,w) ? 0u : 1u)) place_lanes(r,w,0,w->words);
@@ -3249,6 +3295,7 @@ void cg_assign(Program *p) {
         release_varyings(a);
         for (uint32_t i = 0; i < a->steps->count && a->secondary && !a->p->cg->fragment; ++i) a->steps->items[i].alone = is_function(a->steps->items[i].op); /* functions of uniforms stand on their own there */
         for (uint32_t i = 0; i < a->steps->count; ++i) if (a->steps->items[i].web && !a->steps->items[i].web->written) a->steps->items[i].web->written = i+1;
+        rename_numbers(a);
         find_pairs(a);
         for (uint32_t i = 0; i < a->p->webs.count && !a->p->cg->fragment && !a->secondary; ++i) { /* rows that no pair needs inside */
             Web *w = a->p->webs.items[i];

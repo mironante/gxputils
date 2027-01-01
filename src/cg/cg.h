@@ -190,6 +190,8 @@ typedef struct {
     uint8_t direct;  /* a color leaves its internal register at once, because numbers that make room for it do not help in the end */
     uint8_t ordered; /* the outputs of a vertex program in the order of their evaluation, in which the secondary program computes what they read */
     uint8_t order[16];
+    uint8_t clamped; /* the operations of a vertex program in the order of their evaluation, when it has clamps that could be computed together */
+    uint8_t clamps[200];
 } Hints;
 
 struct Cg {

@@ -168,6 +168,8 @@ struct Term {
     uint8_t set_aside;  /* a copy that frees an internal register, see put_aside */
     uint8_t floated;    /* one more than the hint that made a float of it */
     uint32_t station;   /* its place in the list of operations while pairs are formed */
+    uint32_t sequence;  /* its number in this list, by which the next attempt finds it */
+    struct Term *partner; /* the clamp that follows this one, which goes to an output */
     uint32_t need;      /* the operation that reads it first when the program is evaluated, counted from one */
     uint32_t rank;      /* one more than the place among the values that the main program reads from the secondary one */
     uint8_t stored;     /* computed into unified registers and then read like a variable */
@@ -203,6 +205,10 @@ struct Term {
     uint8_t number;     /* of a pair of lanes that are copied for one operation, from one */
     uint8_t spot[2];    /* where the lanes of a pair lie that are not neighbours */
     uint8_t origin;     /* the lane of a texel, counted from one, that became the first operand of a pair in another place */
+    uint8_t torn;       /* the first three lanes of a vector whose last one is computed between them (1), and that lane (2), or such a lane without the vector (3),
+                         * a vector whose last lane only passes through (4), and a pair of equal lanes at the end of the color (5), see split_color */
+    uint8_t ready;      /* the operands of its joined clamps are there */
+    uint8_t abreast;    /* two numbers that a vertex program clamps beside each other, and clamps that read them */
     uint8_t paired;     /* two operations on single lanes, 2 inside of another pair, 3 when the source has a vector whose lanes are read one by one */
     Term *beside;       /* the other lane of a coordinate, whose operands give those of this one their places */
     uint8_t whole;      /* computed by one instruction even if it is an output */
@@ -381,7 +387,7 @@ typedef struct {
     uint8_t filled;         /* they also apply to a constant */
     uint8_t at;             /* the lane of the vector that a single operation gives, counted from one, or 0 */
     uint8_t natural;        /* these selectors are those of their own lanes, or the first one of the register (2), also in front (3) */
-    uint8_t before;         /* the lane below the written one selects lane z */
+    uint8_t before;         /* the lane below the written one selects lane z of a variable, also of an internal copy (2), or the same lane (3) */
     uint8_t lowest;         /* or the first one of an output that begins with the second lane */
     uint8_t second;         /* the second operand of the operation, its swizzle is one of a table */
     uint8_t swapped;        /* it would go second beside a plain one */

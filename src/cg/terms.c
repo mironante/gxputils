@@ -1563,6 +1563,7 @@ void cg_trim(Program *p) {
             }
             x->trimmed = t->kind == TERM_SAMPLE ? term_sample(p,t,in,t->count) : term_test(p,(TermKind)t->kind,t->base,t->kind == TERM_DOT ? t->lanes : t->width,in,t->count,t->place,term_part(t));
         }
+        if (!x->trimmed->sequence) x->trimmed->sequence = t->sequence;
     }
     for (uint32_t i = 0; i < p->results.count; ++i) for (unsigned k = 0; k < p->results.items[i].width; ++k) {
         Ref *r = p->results.items[i].lane+k;
