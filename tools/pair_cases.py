@@ -337,9 +337,25 @@ def vertex_colors():
         yield vertex_program(f"o=mul(m,p); {other} k=float4({color},{alpha});")
 
 
+def vertex_normals():
+    """Normals beside view vectors: where both lie, which one gives its register back, and which one is computed first."""
+    normals = ("n", "normalize(n)", "mul(q,n)", "normalize(mul(q,n))")
+    views = ("e-p.xyz", "normalize(e-p.xyz)")
+    for normal, view, text in product(normals, views, ("o=mul(m,p); f=dot({0},{1});", "f=dot({0},{1}); o=mul(m,p);", "o=mul(m,p); v=reflect(-({1}),{0});", "v=reflect(-({1}),{0}); o=mul(m,p);")):
+        yield vertex_program(text.format(normal, view))
+    for first, second, view, text in product(normals, normals, views, ("v={0}; f=dot({1},{2});", "v={0}; w=reflect(-({2}),{1});", "v=reflect(-({2}),{0}); k=c*max(dot({1},l),0);")):
+        yield vertex_program("o=mul(m,p); " + text.format(first, second, view))
+    for transform, text in product(("mul(m,p)", "mul(p,m)"), ("e-p.xyz*s", "n*s+l", "p.xyz*l+e", "e-p.xyz", "n+p.xyz", "max(n,p.xyz)", "reflect(-p.xyz,n)", "normalize(mul(q,n))")):
+        yield vertex_program(f"o={transform}; v=n; w={text};")
+    for change, normal, text in product(("p.xy+=g*s;", "p.xyz*=s;", "p.xyz+=n*s;"), ("normalize(n)", "normalize(mul(q,n))"),
+                                        ("f=dot(normal,l);", "k=c*saturate(dot(normal,l));", "k=b*max(dot(normal,l),0);", "k=float4((b*saturate(dot(normal,l))).rgb,1);",
+                                         "k=float4((b*(dot(normal,l)*0.5+0.5)).rgb,h.w);", "k=c*b*saturate(dot(normal,l));", "k=b+d*max(dot(normal,l),0);")):
+        yield vertex_program(f"{change} float3 normal={normal}; o=mul(m,p); v=normal; {text}")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
             samples, branches, loops, vertex_outputs,
-            vertex_forms, vertex_views, vertex_colors)
+            vertex_forms, vertex_views, vertex_colors, vertex_normals)
 
 
 def cases():

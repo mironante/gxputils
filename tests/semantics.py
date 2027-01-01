@@ -704,6 +704,14 @@ def sources():
         ("world_mirror", "p.xy+=h.xy*s; float4 a=mul(r,p); o=mul(m,a); float3 w=mul(q,n); float3 g=e-a.xyz; v=g; u=reflect(-g,w); "
                          "k=float4((c*b*(dot(w,l)*0.5+0.5)).rgb,c.a*s); f=exp(-o.w*h.z);"),
         ("colored", "p.xyz+=n*s; o=mul(m,p); float3 w=normalize(n); v=w; u=p.xyz; k.rgb=(c*(b+d*(dot(w,l)*0.5+0.5))).rgb; k.a=c.a*s; f=saturate((o.w-h.x)*h.y);"),
+        # Normals beside view vectors. They wait in unified registers, are read at their outputs or go to an odd register lane by lane.
+        ("normals", "o=mul(m,p); u=reflect(-(e-p.xyz),n); v=normalize(mul(q,n)); k=c; f=dot(n,normalize(e-p.xyz));"),
+        ("two_normals", "o=mul(m,p); v=reflect(-(e-p.xyz),normalize(n)); k=c*max(dot(normalize(mul(q,n)),l),0); u=n; f=s;"),
+        ("copied", "o=mul(m,p); v=normalize(mul(q,n)); u=mul(q,n); k=c; f=length(e-p.xyz);"),
+        ("read_back", "o=mul(m,p); v=normalize(n); u=normalize(e-p.xyz); f=dot(normalize(n),normalize(e-p.xyz)); k=c*b;"),
+        ("read_signed", "o=mul(m,p); v=normalize(mul(q,n)); u=normalize(e-p.xyz); k=float4(reflect(-normalize(e-p.xyz),normalize(mul(q,n))),s); f=o.z;"),
+        ("two_lanes", "o=mul(m,p); v=mul(q,n); u=e-p.xyz; f=o.w; k=float4(reflect(-(e-p.xyz),mul(q,n)).xy*0.5+0.5,s,1);"),
+        ("changed", "p.xy+=h.xy*s; o=mul(m,p); v=normalize(n); u=p.xyz*d.xyz+e; k=float4((b*saturate(dot(normalize(n),l))).rgb,h.w); f=exp(-o.w*h.z);"),
     ):
         yield f"registers_{name}", "vertex", (
             "void main(float4 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, uniform float4x4 m, uniform float4x4 r, uniform float3x3 q, "
