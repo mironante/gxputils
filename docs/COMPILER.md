@@ -293,9 +293,23 @@ A vector that is kept over a lookup shares the unified registers with the new te
 
 Two clamps of single numbers, such as those of a light and a highlight, are one operation on two lanes when the second one needs at most four of the operations between them and at most three others are there. The numbers are still evaluated one by one, and everything that does not depend on the pair goes in front of it. When a program finds no registers this way, the compiler starts again and computes the clamps one by one.
 
-When all internal registers are taken, a loaded varying gives its register back and is loaded again later. A color such as `texture * tint` keeps its register before that, because its alpha would need another copy. A single number, or a product that only one operation reads, moves to unified registers instead. When the color has to leave in the end anyway, the compiler starts again and lets it leave at once.
+When all internal registers are taken, a loaded varying gives its register back and is loaded again later. A color such as `texture * tint` keeps its register before that, because its alpha would need another copy. A single number, or a product that only one operation reads, moves to unified registers instead. A number that all of its readers can take from there gives way to any vector that would be computed in halves otherwise. When the color has to leave in the end anyway, the compiler starts again and lets it leave at once.
 
-A normalized vector that is moved out this way is written to unified registers in two instructions, and the last one is never issued together with another instruction. Until other values need its register, no single number takes it. The lanes of a reciprocal, as in `color / (color + 1)`, count as a vector here: a loaded variable that can be read where it lies gives way to them.
+A normalized vector that is moved out this way is written to unified registers in two instructions, and the last one is never issued together with another instruction. Until other values need its register, no single number takes it. The lanes of a reciprocal, as in `color / (color + 1)`, count as a vector here: a single number gives way to them first, then a loaded variable that can be read where it lies.
+
+The first reciprocal is issued together with a load, or with a product that reads only internal registers. All three lie in unified registers then. The last one is issued only with a load that fills the register of its operand.
+
+When all three registers hold computed vectors, a color whose alpha is still needed stays and the vector that is needed longest leaves. A register is kept for that vector until the value for which it has left is there. When a number is in the way of the color, the number lies in unified registers and its readers load it. If no program results from this, the compiler starts again and treats the color like other vectors.
+
+The length of a loaded varying always lies in an internal register. When all of them are taken, the copy of the varying gives way to it, and what is left to read the varying reads its input register.
+
+Values that several operations share are evaluated in the order of the registers that they need. Among equals, those that read a uniform vector which others read as well come last, since this uniform is loaded for all of them. Then the value with the longest way to the end of the program comes first. In `dot(n, l)` beside `dot(n, normalize(l + normalize(v)))` a normalized `n` is therefore computed before the sum when `l` is a uniform, and behind it when `l` is a varying.
+
+A number times a constant that is added to a vector, such as `highlight * 0.5 + glow`, stays a product of single numbers: the constant lies in the literal pool, and the sum needs a register for the number and one for the vector.
+
+Some pairs need a vector in the last internal register. The length of a vector beside an operation that reads a uniform is one of them, as in rim light with a normalized light vector. When a pair cannot be encoded for this reason, the compiler starts again and puts the vector there.
+
+Unified registers are given to the products and sums of pairs first, the last one in the program before the others, and to the lengths that are issued with a reciprocal root. A product beside a dot product comes behind them, and a sum beside one among the values that are not part of a pair.
 
 A number that only multiplies the other lanes of a color lies in the first lane of the register that holds the alpha, unless the color is multiplied again after that.
 
@@ -306,11 +320,17 @@ The length of a vector takes the register of a number that is read again later t
 A light map in `color *= tex2D(lightmap, uv).rgb * 2` is scaled as a half:
 
 - The product with the color works on halves too when the color is computed. It adds a constant as floats.
-- It becomes one of floats when the next instructions contain a load that can be issued with it.
+- It becomes one of floats when the next instructions contain a load that can be issued with it, also when it is part of a sum, or when a function of one number in front of it can move down to it.
 - When the alpha of the color already lies in unified registers, the product is one of floats as well and the color is put together there.
 - A color that gets its alpha from the texture on its own reads this texture first, even when the light map is scaled before that.
 
 Values in half precision lie in unified registers, unless their operation is issued together with a load. A load moves up by five instructions at most, so `normalize(tex2D(n, uv).xyz * 2 - 1)` lies in an internal register or not depending on the number of operations up to the next use of a loaded variable. The compiler notes such operations when it pairs instructions and starts again with them as floats. The same holds for the dot product with such a vector, for the reciprocal of its length beside a product of the color, and for the product with that reciprocal beside the one of the next vector. When the internal registers are not enough for that, the values stay halves.
+
+A normal from a texture also stays a half when its dot product reads the light from a register that another sum has loaded it into, as in `dot(n, l)` beside `normalize(l + normalize(v))`. It is computed first then. Such a vector gives its internal register away before a loaded varying does. The result of a dot product of halves lies in an internal register when an operation on floats reads it.
+
+The sign of a product or a reciprocal goes into its first operand when only the color or one operation reads it. A vector of reciprocals has one sign in each of them. When another operation reads the value without the sign, and for other functions, the reader has the sign. A constant behind such lanes keeps its value.
+
+Literals of nested sums become one constant, except when the inner sum contains a product that is distributed, such as `(x - 0.5) * contrast + 0.5`, and something else reads it.
 
 Two clamps with the same bound, such as `max(a, 0)` and `max(b, 0)`, become one operation on two lanes when at most four other operations stand between them in the order of evaluation and at most three more need the first one. The pair stands where the second one did. A varying beside a computed number is copied into the first lane. The two numbers lie in unified registers, or in an internal one when a dot product of halves gives one of them.
 
@@ -332,9 +352,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 20,300 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 21,600 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 62, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 67, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
