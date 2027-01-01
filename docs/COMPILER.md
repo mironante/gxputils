@@ -77,7 +77,7 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 
 ### Generated schedule cases
 
-`python tools/compare_pairs.py gxputils psp2cgc` compiles 3,836 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
+`python tools/compare_pairs.py gxputils psp2cgc` compiles 4,240 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
 
 | Family | Identical | Coverage |
 | --- | ---: | --- |
@@ -93,11 +93,13 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 | `samples` | 113/113 | One texture query with arithmetic or a varying |
 | `branches` | 72/80 | Early returns, selected values and nested conditions |
 | `loops` | 97/99 | `while` loops updating one lane or a vector |
-| `vertex_outputs` | 652/726 | A position with two of coordinates, normals, colors and fog, in both orders |
+| `vertex_outputs` | 653/726 | A position with two of coordinates, normals, colors and fog, in both orders |
 | `vertex_forms` | 225/270 | Numbers beside an alpha, changed positions, copied attributes, reflections and fog |
 | `vertex_views` | 123/139 | View vectors from a world position, changed positions beside a normal, lit colors with a scaled alpha |
 | `vertex_colors` | 219/262 | Lit and plain colors with an alpha of their own, in different places of the program |
 | `vertex_normals` | 147/186 | Plain, rotated and normalized normals beside view vectors and changed positions |
+| `vertex_clamps` | 131/180 | Two clamped numbers in one program, such as light and fog |
+| `vertex_changes` | 124/224 | Colors of which some lanes change after all four were computed |
 
 Use `--list` to print the differing sources. Most of them are vertex programs that pack several float2 and float3 attributes into their outputs. These compile to a correct program with another order of instructions.
 
@@ -375,7 +377,7 @@ Statements without a branch work in the registers of the variable when that take
 
 The outputs of a vertex program are evaluated in the order of their last assignments, and the members of a returned struct in the order of their declaration. An output whose halves come from one operation is evaluated before the position, one with separate parts in its turn. Plain copies of attributes come first and follow the output registers. Copies to outputs that begin at an odd register write the second part first.
 
-- A vector that a dot product reads beside a uniform or an attribute stays in an internal register. It is copied to its output behind the last operation that reads it there. A sum such as `eye - p.xyz` is written to its output at once when the other factor lies in an internal register, as in `reflect`. An operation that adds two lanes of it which do not begin with an even register reads a copy of them.
+- A vector that a dot product reads beside a uniform or an attribute stays in an internal register. It is copied to its output behind the last operation that reads it there. A sum such as `eye - p.xyz` is written to its output at once when the other factor lies in an internal register, as in `reflect`. An operation that adds two lanes of it which do not begin with an even register reads a copy of them. A normalized view vector goes to its output at once as well when several operations read the normal beside it.
 - In a dot product of two computed vectors, one of them lies in unified registers. A vector that goes to an output is written there at once and read from there, the one that is computed first if both do. Otherwise it is the rotated normal in `dot(mul(q, n), normalize(view))`. It stays in an internal register only when the dot product can be issued together with another operation. A sign, as in `reflect(-view, normal)`, belongs to the vector in unified registers, and a normalized vector that is only read with a sign is multiplied with it.
 - `eye - p.xyz` in front of the position shares the loaded position with the matrix product when three registers are enough for everything between them. Otherwise `eye` is loaded and the position is read where it lies. Until another value needs it, the register counts as taken, so the values between them get the same registers in both cases. The rows of a rotated normal and the normal itself hold theirs in the same way.
 - Three lanes that cannot be computed together go to an output that begins at an odd register in the order y, x, z. A copy to such an output that would be issued with another operation takes the first two lanes to a free register pair, from which they are copied one by one.
@@ -392,10 +394,15 @@ The outputs of a vertex program are evaluated in the order of their last assignm
 - Lanes of an attribute that change their place are copied from the loaded attribute when there is one.
 - `float4(a.xyz * b.xyz, c.w * d)` is one operation when its operands can be put side by side. Uniforms are put together in the secondary program for that.
 - The product with a constant last lane, such as `float4(c.rgb * k, 1)`, is one operation on four lanes when the vector is a whole variable.
+- Two numbers that are clamped to the same bound, such as the light of two lamps, become one operation on two lanes. The second one may need at most four of the operations between them, and at most three others may stand there. A clamped number that goes to an output, such as fog, stays an operation of its own beside one that is used again. Both read one register pair then, the output first. Their operands are computed one after the other, the first lane first. The compiler knows the order of all operations after the first attempt and joins the clamps in the second one.
+- A color that changes in some lanes after all four were computed, as in `k = c * d; k.rgb += u.rgb * r`, is computed by parts: the first two lanes in a register pair, the last one in the output, the third one in an internal register. The last lane is an operation of its own in front of the others when it reads nothing but variables, or when the sum takes the product in.
+- A plain vector or number that changes some lanes of a computed color, as in `k.rgb += u.rgb` or `k.a *= s`, gets a zero or a one in the other lanes, so that one operation changes all four.
+- A color that is one clamped or scaled number has two equal halves. In `k = max(d, 0); k.rgb += u.rgb * r` the last two lanes are computed in the output, and the sum reads the number from there.
+- Register pairs are given out before the registers of single lanes, the pair of a color that is computed by parts behind the others. Single numbers get their internal registers when all vectors have theirs.
 - The shared parts of `sin` and `cos` are computed in front of the position, even when the program assigns their output behind it. The dot product that joins the parts follows the order of the outputs. The copy of one part may be issued together with the first row of the matrix product.
 - When the internal registers are not enough, a loaded attribute gives its register back if only a copy of its last lane still needs it. The copy reads the attribute instead. A variable that can be loaded again gives way before a computed vector does, unless the operation itself reads it. The rows of a rotated normal can be written to unified registers at no cost and leave when nothing is needed later than they are. If that is not enough, the vector that is needed longest is computed in the registers of attributes that nothing reads any more. If nothing helps, further attempts compute the last lanes of outputs on their own, and then write vectors to their outputs at once.
 
-A sample of 1,000 random vertex programs, which were not used to find these rules, contains 846 that match complete SDK files. The compiler refuses none of them. In another sample of 1,000 lit programs, whose alphas and light colors also come from uniforms, 757 match. The others have another order of instructions or other registers and were evaluated against the source.
+A sample of 1,000 random vertex programs, which were not used to find these rules, contains 858 that match complete SDK files. The compiler refuses none of them. In another sample of 1,000 lit programs, whose alphas and light colors also come from uniforms, 763 match. The others have another order of instructions or other registers and were evaluated against the source.
 
 ### Recorded expressions
 

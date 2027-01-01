@@ -54,8 +54,9 @@ The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` fo
 - [ ] Other selections in vertex programs: of uniforms, with computed conditions or beside other outputs. About 15 of 100 random ones are identical.
 - [x] Vertex programs with several outputs: the order of evaluation, vectors that dot products read, attributes that change in place, joined last lanes, and `sin` and `cos`.
 - [x] Numbers beside an alpha, positions that change before `mul(p, m)`, attributes that are copied and read again, and `reflect` with a view vector that is an output.
-- [ ] The remaining vertex programs with several outputs. About 75 of 100 random ones are identical. View vectors from a world position, two normalized vectors, products of four lanes with a number, `sin` beside a normal and the registers of light numbers often differ.
-- [ ] Vertex programs that need a fourth internal register, such as `reflect` with a normalized normal behind `p.xyz *= s`. The SDK keeps a vector in attribute registers. They are refused.
+- [x] Vertex programs with two clamped numbers, such as light and fog, and colors that change in some lanes after all four were computed.
+- [ ] The remaining vertex programs with several outputs. About 80 of 100 random ones are identical. Rim light beside a diffuse light, a number that is clamped in three lanes for fog and light together, `sin` beside a rotated normal and the order of a normalized normal and the position often differ.
+- [ ] Vertex programs that need a fourth internal register, such as `reflect` with a normalized normal behind `p.xyz *= s`. They compile, with a vector in attribute registers, but mostly differ from SDK files.
 - [ ] Branches in vertex programs. They have not been compared systematically.
 - [x] Decompile derivatives and lookups with gradients.
 - [x] Decompile tests of `bool` and `int` uniforms and conditions that are joined as words.
@@ -186,7 +187,7 @@ Look for new gaps with random expressions, check their meaning first and compare
 - [x] Match the SDK for all 42 light count and Fresnel power combinations with both original and combined material, environment and binding changes.
 - [x] Include all 200 named binaries by default in [the SDK comparison](docs/COMPILER.md#ggx-variant-comparisons).
 - [x] Match 77 [standalone SDK binaries](docs/COMPILER.md#standalone-sdk-comparisons) for RGBA arithmetic, early returns, matrix chains, direct texture queries and weighted sums with up to 14 inputs.
-- [x] Match 3,560 of 3,836 [generated cases](docs/COMPILER.md#generated-schedule-cases) for operand order, swizzles, constructors, constants, attribute and varying layouts, texture arithmetic, comparisons, nested branches and loops.
+- [x] Match 3,816 of 4,240 [generated cases](docs/COMPILER.md#generated-schedule-cases) for operand order, swizzles, constructors, constants, attribute and varying layouts, texture arithmetic, comparisons, nested branches and loops.
 - [x] Check the meaning of compiled and decompiled shaders with an [interpreter](tests/semantics.py), including one texture call per sampled coordinate in Cg and GLSL.
 - [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 22,000 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
 - [x] Reconstruct dependent texture reads and selections of half values from SDK files in Cg and GLSL.
