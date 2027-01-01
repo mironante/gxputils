@@ -266,6 +266,15 @@ def sources():
                                        "float f : TEXCOORD2) : COLOR { float4 c=tex2D(s,uv+o); float d=max(dot(n,l),0); d=d*d; c.rgb*=d; "
                                        "c.rgb+=pow(saturate(dot(n,h)),16)*0.5; c.rgb+=tex2D(m,uv).rgb; "
                                        "c.rgb=lerp(c.rgb,a.rgb,f*a.a); return c*g; }"),
+        # Two dot products write neighbouring lanes while the texture is still being read.
+        ("dots_beside_lookup", "fragment", "uniform sampler2D s; uniform float2 r; uniform float3 l; uniform float a; uniform float3 h; "
+                                           "uniform float g; float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1) : COLOR "
+                                           "{ float4 c=tex2D(s,uv*r); float3 m=normalize(n); float d=saturate(dot(m,l)); c.rgb*=d+a; "
+                                           "c.rgb+=pow(saturate(dot(m,h)),32)*0.5; return c*g; }"),
+        # One factor of the color waits outside of the internal registers, and its last lane has a sign.
+        ("waiting_factor", "fragment", "uniform sampler2D s; uniform float3 l; uniform float3 a; uniform float3 k; uniform float g; "
+                                       "float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1) : COLOR { float4 c=tex2D(s,uv); "
+                                       "float d=max(dot(n,l),0); c.rgb*=a+k*d; c.a*=-g; return c; }"),
         # Colors that take their lanes from several variables of halves.
         ("half_alpha", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.rgb,d.a); }"),
         ("half_front", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.r,d.gba); }"),
