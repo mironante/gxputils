@@ -159,6 +159,7 @@ static int is_scalar_factor(const Term *t, unsigned k) {
     return 1;
 }
 typedef struct { Web *web; unsigned size, alignment, weight; uint32_t first; uint8_t repeated, whole, output;     unsigned late;     /* a hardware constant that is only here because its load is half of a pair */
+    int halved;        /* an operation reads two of its three lanes */
 } Constant;
 
 /* The registers of the color, two halves in each. */
@@ -235,6 +236,16 @@ static uint32_t met_at(const Steps *steps, uint32_t at) {
     return t && t->kind == TERM_MAD && t->fused == 1 ? 2*begin_of(steps,at,t->in[2].of) : 2*at+1;
 }
 
+/* Whether an operation of the main program takes w for several lanes. */
+static int spreads_out(const Program *p, const Web *w) {
+    for (uint32_t i = 0; i < p->main.count; ++i) for (unsigned k = 0; k < 3; ++k) {
+        const Read *r = p->main.items[i].in+k;
+        unsigned lanes = 0;
+        for (unsigned l = 0; l < 4; ++l) lanes += r->lane[l] <= LANE_W;
+        if (r->used && r->web == w && lanes > 1) return 1;
+    }
+    return 0;
+}
 static void place_literals(Program *p) {
     LIST(Constant) list = {0};
     const Steps *streams[2] = {&p->early,&p->main};
@@ -258,10 +269,10 @@ static void place_literals(Program *p) {
         }
         if (!r->web->literal) continue;
         while (j < list.count && list.items[j].web != r->web) ++j;
-        if (j == list.count) *PUSH(p->cg,list) = (Constant){r->web,r->web->words,1,0,0xffffffffu,0,0,s->web && s->web->bank == BANK_OUTPUT && s->op != MOP_MUL && s->op != MOP_ADD && s->op != MOP_MAD,0};
+        if (j == list.count) *PUSH(p->cg,list) = (Constant){r->web,r->web->words,1,0,0xffffffffu,0,0,s->web && s->web->bank == BANK_OUTPUT && s->op != MOP_MUL && s->op != MOP_ADD && s->op != MOP_MAD,0,0};
         Constant *c = list.items+j;
         uint32_t met = n<<30 | met_at(streams[n],i)<<2 | k;
-        if (!n && samples && s->web) met = 1u<<30 | needed_at(p,s->web)<<3 | k; /* before the work was moved to the secondary program */
+        if (!n && (samples || (p->cg->fragment && s->term && s->term->width == 1 && s->term->kind == TERM_ADD && s->term->base == BASE_FLOAT)) && s->web) met = 1u<<30 | needed_at(p,s->web)<<3 | k; /* before the work was moved to the secondary program */
         if (!n && s->op == MOP_TEST && p->cg->fragment) met |= 2u<<30; /* the condition is in front of the values */
         if (s->op == MOP_TEST && (s->from == FORMAT_S32 || s->from == FORMAT_U8)) r->web->parts = 1; /* so do numbers that switches are compared with */
         if (r->web->parts) met = (n+1u)<<30 | (0x3fffffffu-(met & 0x3fffffffu)); /* the parts of a vector keep their order */
@@ -281,9 +292,11 @@ static void place_literals(Program *p) {
             for (unsigned l = 0; l < 4; ++l) lanes += r->lane[l] <= LANE_W;
             int single = s->term && s->term->kind == TERM_MAD && s->term->widened; /* the source has one lane */
             if (!single && ((twice && s->op != MOP_TEST && !is_scalar_factor(s->term,k)) || (lanes > 1 && !r->scalar))) c->repeated = 1;
+            if (!n && lanes == 1 && s->op == MOP_MUL && s->web && s->web->half && p->cg->fragment && spreads_out(p,s->web)) c->repeated = 1; /* it was a factor of every lane */
             if (lanes == 4) c->whole = 1;
             if (low < high && is_even_half(s,k)) c->alignment = 2;
         } else if (low < high && c->size != 3) c->alignment = 2;
+        else if (low+1 == high) c->halved = 1;
     }
     unsigned at = 0;
     if (p->reserved_words) { *PUSH(p->cg,p->pool) = 0x0000e000u; ++at; }
@@ -291,7 +304,15 @@ static void place_literals(Program *p) {
         Constant *best = NULL;
         for (uint32_t i = 0; i < list.count; ++i) {
             Constant *c = list.items+i;
+            if (at == 1 && p->reserved_words == 2 && c->halved) continue;
             if (c->web && at%c->alignment == 0 && (!best || constant_before(c,best))) best = c;
+        }
+        if (at == 1 && p->reserved_words == 2 && best && best->size == 3) { /* three words fill the pair and another one */
+            for (uint32_t i = 0; i < p->webs.count; ++i) {
+                Web *w = p->webs.items[i];
+                if (w->bank == BANK_SA && w->index >= p->uniform_words+2 && w->index < p->uniform_words+2+p->sampler_words) w->index = (uint16_t)(w->index+2);
+            }
+            p->reserved_words = 4;
         }
         if (at == 1 && p->reserved_words == 2 && best && best->size > 1) best = NULL; /* one word is free in front of the samplers */
         if (!best) { *PUSH(p->cg,p->pool) = 0xffffffffu; ++at; continue; }

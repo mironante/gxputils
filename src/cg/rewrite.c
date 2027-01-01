@@ -41,6 +41,7 @@ struct Item {
     uint8_t both, returned, difference; /* as in Term */
     Part part;
     uint8_t kept;           /* lanes that are not merged */
+    uint8_t tested;         /* what a discard has read */
     uint8_t taken;          /* as in Term */
     uint8_t alone;          /* a sum of two rows that does not join the products in them */
     uint8_t minus;          /* of the product with the negative term of a distributed difference: one more than the place of that term */
@@ -75,6 +76,7 @@ typedef struct {
     LIST(Again) again;      /* variables in values of a selection and bodies of statements that other ones have read before */
     unsigned arm;           /* the part of the program whose operands are numbered or ordered */
     uint8_t *reads;         /* lanes of the inputs that anything reads */
+    int tests;              /* whether anything is discarded */
 } Rewrite;
 
 static float as_float(uint32_t bits) { float f; memcpy(&f,&bits,sizeof f); return f; }
@@ -1505,12 +1507,20 @@ static Item *with_signs(Rewrite *r, Item *x) {
 /* What the tests of a discard read. */
 static void mark_tested(Item *x) {
     if (x->op == ITEM_LEAF) { x->leaf->tested = 1; return; }
-    for (unsigned k = 0; k < x->count; ++k) mark_tested(x->in[k]);
+    if (!x->tested) x->tested = 1;
+    for (unsigned k = 0; k < x->count; ++k) {
+        Item *y = x->in[k];
+        int first = (is_sum(x->op) || x->op == ITEM_SUBTRACT) && (y->op != ITEM_SWIZZLE || y->lane[0] == LANE_X); /* the sum takes the product in */
+        while (y->op == ITEM_SWIZZLE) y = y->in[0];
+        if (y->op == TERM_MUL && y->width > 1 && !first) y->tested = 2;
+        mark_tested(x->in[k]);
+    }
 }
 /* The last lane stays in its register when the program has read it before a discard. */
-static int stays_there(const Item *x) {
+static int stays_there(const Item *x, int tests) {
     while (x->op == ITEM_SWIZZLE) x = x->in[0];
-    return x->op == ITEM_LEAF && x->leaf->tested && !term_is_uniform(x->leaf);
+    if (x->op == ITEM_LEAF) return (x->leaf->tested || (tests && x->leaf->kind == TERM_QUERY && x->leaf->base == BASE_FLOAT)) && !term_is_uniform(x->leaf);
+    return x->width == 4 && x->base == BASE_FLOAT && !x->uniform && (x->op == TERM_SAMPLE ? tests : x->tested && (x->op == TERM_MUL || x->op == TERM_ADD));
 }
 /* So does the varying that gives a color its first lanes when the last one is computed from a lane that was read before. */
 static int is_computed_there(const Item *first, const Item *last) {
@@ -1518,7 +1528,7 @@ static int is_computed_there(const Item *first, const Item *last) {
     for (unsigned k = 0; k < last->count && (is_chain(last->op) || last->op == ITEM_SUBTRACT); ++k) {
         const Item *x = last->in[k];
         while (x->op == ITEM_SWIZZLE) x = x->in[0];
-        if (x == first && stays_there(x)) return 1;
+        if (x == first && stays_there(x,0)) return 1;
     }
     return 0;
 }
@@ -1611,7 +1621,7 @@ static Item *join_lanes(Rewrite *r, Item *x) {
     if (x->op == TERM_JOIN && x->width == 4 && x->base == BASE_FLOAT && r->cg->fragment) {
         for (uint32_t i = 0; i < r->roots.count; ++i) if (r->roots.items[i]->in[0] == x && (rgb = take_constants(r,y)) != NULL) return finish(r,x,rgb);
     }
-    if (x->op == TERM_JOIN && x->width == 4 && (x->kept || stays_there(y->in[3]) || is_computed_there(y->in[0],y->in[3]))) return finish(r,x,y);
+    if (x->op == TERM_JOIN && x->width == 4 && (x->kept || stays_there(y->in[3],r->tests) || is_computed_there(y->in[0],y->in[3]))) return finish(r,x,y);
     if (x->op == TERM_JOIN && x->width == 4 && r->cg->fragment && is_number(y->in[3]) && is_open_sum(y->in[0])) return finish(r,x,y);
     if (x->op == TERM_JOIN && x->width == 4 && r->cg->fragment) { /* halves are merged when every operand is one row */
         int halves = 0, all = 1;
@@ -1878,6 +1888,7 @@ static Use made(Rewrite *r, const Item *x, TermKind kind, const Use *in, unsigne
     t->wide = x->wide;
     t->taken = x->taken;
     if (x->merged || x->alone) t->unfused = 1;
+    if (x->tested == 2 && r->cg->fragment) t->firm = 1;
     if (x->nested) t->nested = 1;
     if (x->narrow) t->narrow = 1;
     t->alike = x->alike;
@@ -2027,7 +2038,7 @@ static Use build_value(Rewrite *r, Item *x) {
                 after[k] = 1;
             }
             if (x->base == BASE_HALF && after[k] && is_read_again(x->in[k])) continue; /* the converted product is read as it is */
-            if (m->op != TERM_MUL || m->joined || x->merged || (x->joined && (x->base == BASE_HALF || after[k]) && has_constant_lane(o)) || !term_same_block(r->p,m->place,x->place)) continue;
+            if (m->op != TERM_MUL || (m->tested == 2 && r->cg->fragment) || m->joined || x->merged || (x->joined && (x->base == BASE_HALF || after[k]) && has_constant_lane(o)) || !term_same_block(r->p,m->place,x->place)) continue;
             if (m->uniform != x->uniform) {
                 u = value_of(r,m);
                 u.of->kept = 1;
@@ -2131,7 +2142,7 @@ static void find_users(Fusion *f) {
         if (j == k) *PUSH(f->cg,x->users) = t;
     }
 }
-static int is_tree(const Term *t) { return !term_is_leaf(t) && t->users.count != 1; }
+static int is_tree(const Term *t) { return !term_is_leaf(t) && (t->users.count != 1 || t->put_out || t->kind == TERM_SAMPLE); }
 
 /* A fraction reads its operand twice. It is computed before other values. */
 static int is_twofold(const Term *t) { return t->kind == TERM_FRACTION && t->in[0].of == t->in[1].of; }
@@ -2147,7 +2158,8 @@ static unsigned need_of_operands(const Term *t, int *lowest, int *highest) {
         while (j < k && t->in[j].of != x) ++j;
         if (j < k) continue;
         if (x->kind == TERM_LITERAL) value = 0;
-        else if (x->users.count != 1) continue;
+        else if (x->turn && !t->turn && x->kind != TERM_UNIFORM) value = 1; /* it stands ready behind the discard */
+        else if (x->users.count != 1 || x->put_out) continue;
         else value = term_is_leaf(x) ? x->kind != TERM_UNIFORM : label(x);
         if (!n || value < low) low = value;
         if (!n || value > high) high = value;
@@ -2231,22 +2243,37 @@ static int note_height(Term *t) {
     if (height > t->height) t->height = height;
     return t->height;
 }
+/* What a discard needs is evaluated before it. */
+static void take_turn(Term *t, uint32_t turn) {
+    if (t->turn) return;
+    t->turn = turn;
+    for (unsigned k = 0; k < t->count; ++k) take_turn(t->in[k].of,turn);
+}
+static int comes_before(const Fusion *f, Term *a, Term *b) {
+    if (a->turn != b->turn) return a->turn-1u < b->turn-1u;
+    if (label(a) != label(b)) return label(a) > label(b);
+    if (!f->cg->fragment || !a->users.count || !b->users.count) return 0;
+    return a->height > b->height || (a->height == b->height && a->place < b->place);
+}
 static void order_terms(Fusion *f) {
-    for (uint32_t i = 0; i < f->all.count; ++i) f->all.items[i]->height = -1;
+    for (uint32_t i = 0; i < f->all.count; ++i) f->all.items[i]->height = -1, f->all.items[i]->put_out = 0;
+    for (uint32_t i = 0; i < f->roots.count; ++i) f->roots.items[i]->put_out = 1;
     for (uint32_t i = f->roots.count, n = 0; i-- > 0;) if (!term_is_leaf(f->roots.items[i])) f->roots.items[i]->height = f->cg->fragment ? (int)n++ : 0; /* a lane is written behind those before it */
     for (uint32_t i = 0; i < f->all.count; ++i) note_height(f->all.items[i]);
     f->order.count = 0;
+    for (uint32_t i = 0; i < f->all.count; ++i) f->all.items[i]->turn = 0;
+    for (uint32_t i = 0, n = 0; i < f->p->results.count; ++i) for (unsigned k = 0; k < f->p->results.items[i].width; ++k, ++n) if (f->p->results.items[i].test) take_turn(f->roots.items[n],i+1);
     for (;;) {
         Term *best = NULL;
         for (uint32_t i = 0; i < f->all.count; ++i) {
             Term *t = f->all.items[i];
             if (t->issued || !is_tree(t) || !is_ready(t)) continue;
-            if (!best || label(t) > label(best) || (label(t) == label(best) && f->cg->fragment && t->users.count && best->users.count && (t->height > best->height || (t->height == best->height && t->place < best->place)))) best = t;
+            if (!best || comes_before(f,t,best)) best = t;
         }
         if (!best) break;
         if (best->users.count || !order_chain(f)) order_tree(f,best);
     }
-    for (uint32_t i = 0; i < f->all.count; ++i) f->all.items[i]->issued = f->all.items[i]->tall = 0;
+    for (uint32_t i = 0; i < f->all.count; ++i) f->all.items[i]->issued = f->all.items[i]->tall = 0, f->all.items[i]->turn = 0;
 }
 
 /* An operand that is the whole term, or its only lane in all places. */
@@ -2366,7 +2393,7 @@ static void fuse_rest(Fusion *f) {
         if (m->kind != TERM_ADD) continue;
         for (unsigned n = 0; n < 2; ++n) {
             Use u = m->in[1-n], o = m->in[n];
-            if (u.of->kind != TERM_MUL || term_is_uniform(u.of) || !takes_all(&u,m->width) || is_open_half(m,&u,&o) || (m->base == BASE_HALF && u.of->base != BASE_HALF && u.of->users.count > 1) || !term_same_block(f->p,u.of->place,m->place)) continue;
+            if (u.of->kind != TERM_MUL || u.of->firm || term_is_uniform(u.of) || !takes_all(&u,m->width) || is_open_half(m,&u,&o) || (m->base == BASE_HALF && u.of->base != BASE_HALF && u.of->users.count > 1) || !term_same_block(f->p,u.of->place,m->place)) continue;
             if (f->cg->fragment && u.of->width == 1 && m->width > 1 && (u.of->users.count > 1 || is_result(f,u.of))) continue; /* one lane is not computed again for a vector */
             m->kind = TERM_MAD;
             m->count = 3;
@@ -2380,7 +2407,7 @@ static void fuse_rest(Fusion *f) {
         }
         for (unsigned n = 0; n < 2 && m->kind == TERM_ADD && f->cg->fragment && m->base != BASE_HALF; ++n) {
             Use u = m->in[1-n], o = m->in[n];
-            if (!takes_open(&u,m->width) || term_is_uniform(u.of) || !term_same_block(f->p,u.of->place,m->place)) continue;
+            if (!takes_open(&u,m->width) || u.of->firm || term_is_uniform(u.of) || !term_same_block(f->p,u.of->place,m->place)) continue;
             m->kind = TERM_MAD;
             m->count = 3;
             m->product = u.of->place;
@@ -2623,18 +2650,29 @@ static void note_bound(Fusion *f, uint32_t i, uint32_t first) {
     for (unsigned k = 0; k < z->count && !bound; ++k) bound = needs_marked(f,z->in[k].of,first);
     z->bound_up = (uint8_t)bound;
 }
-/* Two clamped numbers are computed together when at most four operations stand between them and at most three others need the first one there. */
+/* Marks what t is computed from behind the place first. */
+static void mark_needed(const Fusion *f, Term *t, uint32_t first) {
+    if (term_is_leaf(t)) return;
+    if (is_listed(f,t)) {
+        if (t->station <= first || t->needed) return;
+        t->needed = 1;
+    }
+    for (unsigned k = 0; k < t->count; ++k) mark_needed(f,t->in[k].of,first);
+}
+/* Two clamped numbers are computed together when the second one needs at most four of the operations between them and there are at most three others. */
 static int are_near(Fusion *f, const Term *x, const Term *y) {
-    unsigned loose = 0, bound = 0;
+    unsigned needed = 0, others = 0;
     if (!is_listed(f,x) || !is_listed(f,y)) return 0;
     uint32_t first = x->station < y->station ? x->station : y->station, last = x->station < y->station ? y->station : x->station;
     f->order.items[first]->bound_up = 1;
+    for (uint32_t i = first; i <= last; ++i) f->order.items[i]->needed = 0;
+    mark_needed(f,f->order.items[last],first);
     for (uint32_t i = first+1; i <= last; ++i) {
         const Term *z = f->order.items[i];
         note_bound(f,i,first);
         if (i == last) return !z->bound_up;
         if (term_is_uniform(z) || z->kind == TERM_JOIN) continue;
-        if (z->bound_up ? ++bound > 3 : ++loose > 4) return 0;
+        if (z->needed ? ++needed > 4 : ++others > 3) return 0;
     }
     return 0;
 }
@@ -2657,6 +2695,8 @@ static void list_pair(Fusion *f, Term *t, const Term *a, const Term *b) {
     --f->order.count;
     for (uint32_t i = first; i < f->order.count; ++i) f->order.items[i]->station = i;
 }
+/* Clamps are taken in the order of evaluation, the others in that of the source. */
+static uint32_t order_of(const Fusion *f, const Term *t) { return is_clamp(t) && is_listed(f,t) ? t->station : t->place; }
 /* Two equal operations on single lanes are one operation on two lanes, the innermost ones first. */
 static void pair_lanes(Fusion *f) {
     for (uint32_t i = 0; i < f->order.count; ++i) f->order.items[i]->station = i;
@@ -2670,26 +2710,26 @@ static void pair_lanes(Fusion *f) {
                 Term *x = f->all.items[i];
                 unsigned n = height(x,walk), way = 0;
                 more |= n > level;
-                if ((is_clamp(x) ? n > level : n != level) || !is_single_lane(f,x)) continue;
-                unsigned own = n;
+                int limit = is_clamp(x);
+                if ((limit ? f->p->cg->hints.single : n != level) || !is_single_lane(f,x)) continue;
                 unsigned most = 0;
                 Term *with = NULL;
-                if (a && x->place >= first) continue;
+                if (a && order_of(f,x) >= first) continue;
                 for (uint32_t k = 0; k < f->all.count; ++k) {
                     Term *y = f->all.items[k];
-                    if (y == x || y->place < x->place || (y->place == x->place && k < i) || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
+                    if (y == x || order_of(f,y) < order_of(f,x) || (order_of(f,y) == order_of(f,x) && k < i) || !is_single_lane(f,y) || !term_same_block(f->p,x->place,y->place)) continue;
                     n = height(y,walk);
-                    if (is_clamp(x) ? y->kind != x->kind || (own > n ? own : n) != level || !are_near(f,x,y) : n != level) continue;
+                    if (limit ? y->kind != x->kind || !are_near(f,x,y) : n != level) continue;
                     for (unsigned w = 0; w < 2; ++w) {
                         n = match_lanes(x,y,w);
-                        if (n > most || (n && n == most && y->place < with->place)) { most = n; with = y; way = w; }
+                        if (n > most || (n && n == most && order_of(f,y) < order_of(f,with))) { most = n; with = y; way = w; }
                     }
                 }
                 if (!with) continue;
                 a = with->at < x->at ? with : x;
                 b = with->at < x->at ? x : with;
                 best = most;
-                first = x->place;
+                first = order_of(f,x);
                 turned = way;
             }
             if (!best) break;
@@ -2886,7 +2926,7 @@ void cg_rewrite(Program *p) {
         forget(r);
         r->reads = cg_alloc(p->cg,p->graph->inputs.count+1);
         for (uint32_t i = 0; i < r->roots.count; ++i) note_reads(r,r->roots.items[i],15);
-        for (uint32_t i = 0; i < r->roots.count; ++i) if (p->results.items[i].test) mark_tested(r->roots.items[i]->in[0]);
+        for (uint32_t i = 0; i < r->roots.count; ++i) if (p->results.items[i].test) { r->tests = 1; mark_tested(r->roots.items[i]->in[0]); }
         count_uses(r);
         run(r,join_lanes);
     } else {
