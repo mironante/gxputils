@@ -194,6 +194,7 @@ struct Term {
     uint8_t unfused;    /* does not join a product */
     uint8_t firm;       /* a product that a discard has read as a whole: no sum takes it in */
     uint8_t nested;     /* one operation of two lanes inside a coordinate, which reads its literals from the pool */
+    uint8_t copied_last;     /* a row whose last lane is copied behind the operation that gives the others */
     uint8_t gathered;   /* literals that are put together in the secondary program, the second one from the hardware constants (2),
                          * or lanes of two texels that share a register (GATHER_TEXELS, of a vector of the source GATHER_VECTOR), and the copies for that */
     uint8_t lifted;     /* an operation on halves that is one on floats to share an instruction */

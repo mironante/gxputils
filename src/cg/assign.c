@@ -1420,13 +1420,19 @@ static int encodes_open(const Assign *a, const Step *s) {
 static void keep_dots(Assign *a, const Pair *pair) {
     Web *w = pair->first.web;
     if (!a->p->cg->fragment || a->secondary || pair->first.op != MOP_DOT || pair->second.op != MOP_MOVE || !w || w->bank != BANK_NONE || w->placed || w->half || w->result || w->words != 2 || !w->term || !is_dot_pair(w->term) ||
-        w->term->in[0].of->kind != TERM_DOT || w->term->in[1].of->kind != TERM_DOT || !place_inside(a,w)) return;
+        !place_inside(a,w)) return;
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         const Step *s = a->steps->items+i;
         if (s->dual || (i && s[-1].dual) || (s->web != w && !reads_web(s,w)) || encodes_open(a,s)) continue;
         w->bank = BANK_NONE;
         w->placed = 0;
         return;
+    }
+    for (uint32_t i = 0; i < a->steps->count; ++i) { /* the lanes behind the second number keep their places */
+        Step *s = a->steps->items+i;
+        if (s->web != w || s->op != MOP_MIN || s->mask != 2 || s->in[0].negative) continue;
+        s->in[0].behind[0] = LANE_Z;
+        s->in[0].behind[1] = LANE_W;
     }
 }
 /* A sum of three lanes that goes to an internal register after all names a texel among its factors the other way round, see turns_third:
@@ -1677,7 +1683,7 @@ static void place_scalars(Assign *a) {
     }
     for (uint32_t i = 0; i < a->steps->count; ++i) { /* the first instruction of a block does not write an internal register when it need not */
         const Step *s = a->steps->items+i;
-        if ((!i || s[-1].op == MOP_BRANCH || s[-1].op == MOP_LABEL) && s->web && s->web->bank == BANK_ANY && !s->dual) s->web->bank = BANK_NONE;
+        if ((!i || s[-1].op == MOP_BRANCH || s[-1].op == MOP_LABEL || s[-1].op == MOP_KILL || (i > 1 && s[-1].op == MOP_NOP && s[-2].op == MOP_KILL)) && s->web && s->web->bank == BANK_ANY && !s->dual) s->web->bank = BANK_NONE;
     }
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         Web *w = a->steps->items[i].web;
@@ -2379,7 +2385,11 @@ static void place_webs(Registers *r) {
             if (!w || w->bank != BANK_NONE || !w->listed || w->chained || (!samples && w->term && w->term->bytes)) continue;
             if (a->p->cg->fragment && a->steps->items[i].op == MOP_SAMPLE && w->words == 4 && first_write(a,w,15) == i && !needs_alpha(a,w,i)) for (uint32_t k = 0; k < i; ++k) { /* texels of three lanes in the order of the lookups */
                 Web *y = a->steps->items[k].web;
-                if (a->steps->items[k].op == MOP_SAMPLE && y != w && y->bank == BANK_NONE && y->listed && !y->chained && !y->parted && !y->placed && y->words == 4 && first_write(a,y,15) == k && overlap(y,w) && !needs_alpha(a,y,i)) place_lanes(r,y,0,y->words);
+                if ((a->steps->items[k].op == MOP_SAMPLE || (y && !y->half && !y->flag && !y->result)) && y != w && y->bank == BANK_NONE && y->listed && !y->chained && !y->parted && !y->placed && y->words == 4 && first_write(a,y,15) == k && overlap(y,w) && !needs_alpha(a,y,i)) place_lanes(r,y,0,y->words);
+            }
+            if (a->p->cg->fragment && a->steps->items[i].op == MOP_SAMPLE && w->words == 4 && !w->half && !w->placed && first_write(a,w,15) == i) for (uint32_t k = 0; k < i; ++k) { /* a color of which only the last lane is there before */
+                Web *y = a->steps->items[k].web;
+                if (y && y != w && y->bank == BANK_NONE && y->listed && !y->chained && !y->parted && !y->placed && !y->half && !y->flag && y->words == 4 && a->steps->items[k].mask == 8 && first_write(a,y,15) == k && first_write(a,y,7) > i && first_write(a,y,7) != NEVER) place_lanes(r,y,0,4);
             }
             if (a->p->cg->fragment && a->steps->items[i].op == MOP_SAMPLE && w->words == 4 && !w->half && !w->placed && first_write(a,w,15) == i) for (uint32_t k = 0; k < i; ++k) { /* a vector that is kept over the lookup */
                 Web *y = a->steps->items[k].web;

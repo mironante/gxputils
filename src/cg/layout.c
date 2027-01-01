@@ -158,6 +158,12 @@ static int is_scalar_factor(const Term *t, unsigned k) {
     for (unsigned l = 1; l < t->width; ++l) if (t->in[!k].lane[l] != t->in[!k].lane[0]) return 0;
     return 1;
 }
+/* A sum whose literal x has been the factor of a single number of halves. */
+static int scales_number(const Term *t, const Term *x) {
+    if (!t || t->kind != TERM_MAD || t->width < 3 || !t->half) return 0;
+    for (unsigned k = 0; k < 2; ++k) if (t->in[k].of == x && t->in[!k].of != x && t->in[!k].of->base == BASE_HALF) return is_scalar_factor(t,k);
+    return 0;
+}
 typedef struct { Web *web; unsigned size, alignment, weight; uint32_t first; uint8_t repeated, whole, output;     unsigned late;     /* a hardware constant that is only here because its load is half of a pair */
     int halved;        /* an operation reads two of its three lanes */
 } Constant;
@@ -308,7 +314,7 @@ static void place_literals(Program *p) {
             unsigned lanes = 0;
             for (unsigned l = 0; l < 4; ++l) lanes += r->lane[l] <= LANE_W;
             int single = s->term && s->term->kind == TERM_MAD && s->term->widened; /* the source has one lane */
-            if (!single && ((twice && s->op != MOP_TEST && !is_scalar_factor(s->term,k)) || (lanes > 1 && !r->scalar))) c->repeated = 1;
+            if (!single && ((twice && s->op != MOP_TEST && !is_scalar_factor(s->term,k)) || (lanes > 1 && !r->scalar && !scales_number(s->term,r->web->term)))) c->repeated = 1;
             if (!n && lanes == 1 && s->op == MOP_MUL && s->web && s->web->half && p->cg->fragment && spreads_out(p,s->web)) c->repeated = 1; /* it was a factor of every lane */
             if (lanes == 4) c->whole = 1;
             if (low < high && is_even_half(s,k)) c->alignment = 2;

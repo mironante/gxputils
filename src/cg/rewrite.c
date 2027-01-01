@@ -46,6 +46,7 @@ struct Item {
     uint8_t alone;          /* a sum of two rows that does not join the products in them */
     uint8_t minus;          /* of the product with the negative term of a distributed difference: one more than the place of that term */
     uint8_t selected;       /* its lanes were selected in its operands: it counts as a value and not as an operation. 2 for repeated lanes */
+    uint8_t copied_last;         /* a row whose last lane is copied behind the operation that gives the others */
     uint8_t torn;           /* lanes of a changed variable or a constructor, a computed value to the SDK */
     uint32_t body;
     uint32_t late;          /* LATE for the bodies of library functions */
@@ -1198,6 +1199,11 @@ static int is_read_before(const Item *x) {
     while (x->op == ITEM_SWIZZLE) x = x->in[0];
     return x->op == ITEM_LEAF ? x->leaf->tested && !term_is_uniform(x->leaf) : x->op == TERM_SAMPLE && x->tested;
 }
+/* Whether x is a lane of a computed color which a discard has read. */
+static int is_tested_product(const Item *x) {
+    while (x->op == ITEM_SWIZZLE) x = x->in[0];
+    return x->op == TERM_MUL && stays_there(x,0);
+}
 static Item *merged(Rewrite *r, Item *p, Item *w) {
     unsigned op = p->op, first = 0, alone = 0;
     Item *in[2] = {NULL,NULL}, *y;
@@ -1206,12 +1212,15 @@ static Item *merged(Rewrite *r, Item *p, Item *w) {
     if (!shared_lane && (is_chain(op) || op == ITEM_SUBTRACT) && w->op == op) {
         int cross = 0; /* a variable whose last lane a discard has read stays whole */
         for (unsigned k = 0; k < 2 && op == TERM_MUL && r->cg->fragment; ++k) cross |= (is_read_before(w->in[!k]) || (stays_there(w->in[!k],0) && !is_number(p->in[!k]))) && !completes(r,p->in[k],w->in[k],0) && completes(r,p->in[k],w->in[!k],0);
+        if (!cross && op == TERM_MUL && r->cg->fragment && (is_read_before(w->in[1]) || stays_there(w->in[1],0)) && !completes(r,p->in[1],w->in[1],0)) cross = 1; /* otherwise it goes with the first factor */
+        for (unsigned k = 0; k < 2 && op == TERM_MUL && r->cg->fragment; ++k) if (is_tested_product(w->in[k])) cross = (int)k; /* that of a computed color always goes with the first factor */
         for (unsigned k = 0; k < 2; ++k) {
             Item *a = p->in[k], *b = w->in[k^(unsigned)cross];
             if (r->cg->fragment && is_sum(op) && p->base == BASE_FLOAT && a->op == TERM_MUL && b->op == TERM_MUL) {
                 alone = 1;
                 if (!(in[k] = product_row(r,a,b))) in[k] = row_of(r,a,b);
-            } else in[k] = vector_of(r,a,b);
+            } else if (op == TERM_MUL && r->cg->fragment && (is_read_before(b) || stays_there(b,0))) (in[k] = row_of(r,a,b))->copied_last = 1; /* the lane is copied */
+            else in[k] = vector_of(r,a,b);
         }
     } else if (op == TERM_MUL || (is_sum(op) && p->in[0]->op != TERM_MUL && p->in[1]->op != TERM_MUL)) {
         while (first < 2 && ((op == ITEM_SUBTRACT && first) || !completes(r,p->in[first],w,is_sum(op)))) ++first;
@@ -2005,6 +2014,12 @@ static int is_shared(const Item *x) {
     while (x->uses <= 1 && (x->op == ITEM_SWIZZLE || x->op == ITEM_SPLAT || x->op == ITEM_NEGATE || x->op == ITEM_CONVERT)) x = x->in[0];
     return x->uses > 1;
 }
+/* Whether x has the first three lanes of a product of floats of which the last one is read as well, see leads_product. */
+static int adds_product(const Rewrite *r, const Item *sum, const Item *x) {
+    if (!r->cg->fragment || sum->width != 3 || sum->uniform || x->op != ITEM_SWIZZLE || x->lane[0] != LANE_X || x->lane[1] != LANE_Y || x->lane[2] != LANE_Z) return 0;
+    x = x->in[0];
+    return x->op == TERM_MUL && x->width == 4 && x->base == BASE_FLOAT && !x->uniform && !x->joined && !x->tested;
+}
 static Use build_value(Rewrite *r, Item *x) {
     Use in[4], u;
     int flip[2] = {0,0};
@@ -2057,7 +2072,9 @@ static Use build_value(Rewrite *r, Item *x) {
             return u;
         }
         for (unsigned i = 0; i < x->count; ++i) { u = value_of(r,x->in[i]); lane[i] = term_ref(r->p,&u,0); }
-        return term_use(r->p,lane,x->width);
+        u = term_use(r->p,lane,x->width);
+        if (x->copied_last && u.of->kind == TERM_JOIN) u.of->copied_last = 1;
+        return u;
     }
     case TERM_ADD: case ITEM_SUBTRACT: {
         if (rounded(r,x,&u)) return u;
@@ -2079,6 +2096,7 @@ static Use build_value(Rewrite *r, Item *x) {
                 after[k] = 1;
             }
             if (x->base == BASE_HALF && after[k] && is_read_again(x->in[k])) continue; /* the converted product is read as it is */
+            if (m->op == TERM_MUL && x->base == BASE_FLOAT && m->base == BASE_HALF && adds_product(r,x,o)) continue; /* the lanes of the product of floats are added to it */
             if (m->op != TERM_MUL || (m->tested == 2 && r->cg->fragment) || m->joined || x->merged || (x->joined && (x->base == BASE_HALF || after[k]) && has_constant_lane(o)) || !term_same_block(r->p,m->place,x->place)) continue;
             if (m->uniform != x->uniform) {
                 u = value_of(r,m);
@@ -2426,6 +2444,11 @@ static int is_result(const Fusion *f, const Term *t) {
     for (uint32_t i = 0; i < f->roots.count; ++i) if (f->roots.items[i] == t) return 1;
     return 0;
 }
+/* The first three lanes of a product of floats of which the last one is read as well. A product of halves is added to them. */
+static int leads_product(const Use *u) {
+    const Term *x = u->of;
+    return x->kind == TERM_MUL && x->width == 4 && x->base == BASE_FLOAT && !x->firm && !term_is_uniform(x) && !u->negative && !u->absolute && u->lane[0] == LANE_X && u->lane[1] == LANE_Y && u->lane[2] == LANE_Z;
+}
 /* A product beside a uniform one joins the sum now. Sums of halves and the last one of a color take the uniform one, unless
  * that repeats a lane. */
 static void fuse_rest(Fusion *f) {
@@ -2453,11 +2476,17 @@ static void fuse_rest(Fusion *f) {
             Use u = m->in[1-n], o = m->in[n];
             if (u.of->kind != TERM_MUL || u.of->firm || term_is_uniform(u.of) || !takes_all(&u,m->width) || is_open_half(m,&u,&o) || (m->base == BASE_HALF && u.of->base != BASE_HALF && u.of->users.count > 1) || !term_same_block(f->p,u.of->place,m->place)) continue;
             if (f->cg->fragment && u.of->width == 1 && m->width > 1 && (u.of->users.count > 1 || is_result(f,u.of))) continue; /* one lane is not computed again for a vector */
+            if (f->cg->fragment && m->base == BASE_FLOAT && m->width == 3 && u.of->base == BASE_HALF && leads_product(&o) && term_same_block(f->p,o.of->place,m->place)) continue;
             m->kind = TERM_MAD;
             m->count = 3;
             m->product = u.of->place;
             m->in[0] = inner_use(&u,0,m->width);
             m->in[1] = inner_use(&u,1,m->width);
+            if (f->cg->fragment && m->base == BASE_FLOAT && m->width == 3 && term_is_uniform(o.of) && o.of->kind == TERM_MUL && m->in[0].of->width == 1 && m->in[1].of->width > 1) { /* the vector was the first factor of the product */
+                Use x = m->in[0];
+                m->in[0] = m->in[1];
+                m->in[1] = x;
+            }
             m->in[1].negative ^= (uint8_t)(m->in[0].negative^u.negative);
             m->in[0].negative = 0;
             m->in[2] = o;

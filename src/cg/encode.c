@@ -1399,7 +1399,7 @@ static void start_program(Encoder *e, uint32_t begin) {
     for (uint32_t i = begin, at = 0; i < ws->count; ++i) {
         const Word *w = ws->items+i;
         int op = word_op(e,w), blocked = 0;
-        if (w->bits == EMIT || op == MOP_BRANCH || op == MOP_KILL || op == MOP_DEPTH || (i > begin && w->label)) break;
+        if (w->bits == EMIT || op == MOP_BRANCH || op == MOP_KILL || op == MOP_DEPTH || (i > begin && op == MOP_SAMPLE) || (i > begin && w->label)) break;
         if (w->first < 0) continue;
         if (at > 1 && w->issues > 1) break;
         if (at++ > 1 && w->issues == 1 && issue_size(e,w) == 1 && !e->in[w->first].edge) {
