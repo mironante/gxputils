@@ -1402,7 +1402,7 @@ static void start_program(Encoder *e, uint32_t begin) {
         if (w->bits == EMIT || op == MOP_BRANCH || op == MOP_KILL || op == MOP_DEPTH || (i > begin && op == MOP_SAMPLE) || (i > begin && w->label)) break;
         if (w->first < 0) continue;
         if (at > 1 && w->issues > 1) break;
-        if (at++ > 1 && w->issues == 1 && issue_size(e,w) == 1 && !e->in[w->first].edge) {
+        if (at++ > 1 && w->issues == 1 && issue_size(e,w) == 1) {
             issue_access(e,w,0,&reads,&writes);
             blocked = internal_cells(&reads) || internal_cells(&writes);
             for (uint32_t k = begin; k < i && !blocked; ++k) blocked = words_conflict(e,ws->items+k,w);

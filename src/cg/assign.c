@@ -1528,7 +1528,8 @@ static void find_pairs(Assign *a) {
         int row = is_matrix(s,n);
         if (row && s->items[n].row) continue;
         if (!can_pair(loads ? &load : s->items+n) || (row && (a->p->cg->fragment || a->secondary))) continue;
-        for (int down = 0; down < 2 - row && !found; ++down) {
+        int stays = row || (!a->p->cg->fragment && !a->secondary && s->items[n].op == MOP_DOT && s->items[n].vector && s->items[n].web && s->items[n].web->bank == BANK_OUTPUT && s->items[n].web->index < 4); /* a row of the position does not move down */
+        for (int down = 0; down < 2 - stays && !found; ++down) {
             for (uint32_t m = n+1, seen = 0; m < s->count && seen < WINDOW && !found; ++m) {
                 if (ends_block(s->items+m)) break; /* internal registers do not outlast it */
                 if (s->items[m].dual) { ++m; ++seen; continue; }

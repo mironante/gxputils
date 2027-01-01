@@ -311,7 +311,7 @@ Instruction cg_form(const Step *step, int paired) {
     out.sync = s->sync;
     out.dual = s->dual;
     out.matrix = s->matrix;
-    out.edge = s->term && s->term->edge;
+    out.edge = s->term && s->term->edge && s->term->edge != 3;
     out.vector = s->vector;
     out.row = s->row;
     if (s->op == MOP_NOP || s->op == MOP_KILL || s->op == MOP_BRANCH) return out;
@@ -489,7 +489,7 @@ Instruction cg_form(const Step *step, int paired) {
         if (s->joined && !(s->term && s->term->firm && s->term->width == 1) && !paired && !k && open && !single && s->op != MOP_MAD && out.dst.mask == 2) complete_joined(s,x->lane);
         if (s->term && (s->term->sampled || (s->term->kind == TERM_ONE && s->web && !s->web->half && s->web->coordinate)) && !paired && !k && s->op >= MOP_MUL && s->op <= MOP_MAX && (out.dst.mask == 1 || out.dst.mask == 2)) complete_sampled(s,x->lane,(unsigned)top);
         if (r->lowest && out.dst.mask == 2 && !paired && open) memset(x->lane,x->lane[top],4); /* the lane that it reads is repeated */
-        if (r->before && !paired && x->lane[0] == LANE_NONE && r->natural < 3) x->lane[0] = x->lane[top] == LANE_Y ? LANE_0 : LANE_Z;
+        if (r->before && !paired && x->lane[0] == LANE_NONE && r->natural < 3) x->lane[0] = x->lane[top] != LANE_Y ? LANE_Z : low == LANE_X && origin == (int)base+1 ? LANE_W : LANE_0; /* lane z of the variable */
         if (at && (at-1)%2 == (unsigned)top) complete_lane(s,step->op,x->lane,(unsigned)top,s->term->added && (step->op == MOP_MUL || step->op == MOP_ADD) && !r->negative ? 0 : at-1);
         if (s->op >= MOP_MUL && s->op <= MOP_MAX && s->op != MOP_FRACTION && !paired && !k && out.dst.bank == BANK_INTERNAL && out.dst.mask == 8) { /* the last lane of a color */
             memset(x->lane,x->lane[3],3);
