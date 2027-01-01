@@ -2422,7 +2422,8 @@ static void join_rows(Steps *s) {
 }
 
 /* An exponent beside a copy of four lanes is written to all lanes when it is read as a vector. */
-static void fill_exponents(Steps *s) {
+static void fill_exponents(Assign *a) {
+    Steps *s = a->steps;
     for (uint32_t i = 0; i+1 < s->count; ++i) {
         const Step *x = s->items+i;
         Step *y = s->items+i+1;
@@ -2456,7 +2457,12 @@ static void fill_exponents(Steps *s) {
                 vector = vector && reads > 1;
             }
         }
-        if (vector) y->mask = x->mask;
+        if (vector) {
+            uint8_t before = y->mask;
+            y->mask = x->mask;
+            if (reads_replaced(a)) y->mask = x->mask & 7; /* the last lane belongs to another value */
+            if (reads_replaced(a)) { y->mask = before; vector = 0; }
+        }
         if (vector && y->op == MOP_MOVE) memset(y->in[0].lane,y->in[0].lane[lane],three ? 3 : 4);
     }
 }
@@ -2545,7 +2551,7 @@ static void write_stream(Assign *a, Instructions *out) {
     for (uint32_t i = 0; i < a->steps->count; ++i) if (is_mixed(a->steps->items+i)) learn_mixed(a,a->steps->items+i);
     for (uint32_t i = 0; i < a->steps->count; ++i) if (is_mixed(a->steps->items+i)) cg_fail(a->cg,NULL,"a value of this precision is not supported here");
     join_rows(a->steps);
-    if (a->p->cg->fragment) fill_exponents(a->steps);
+    if (a->p->cg->fragment) fill_exponents(a);
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         int paired = a->steps->items[i].dual || (i && a->steps->items[i-1].dual);
         if (a->steps->items[i].op == MOP_OR && a->steps->items[i].in[0].web && is_inside(a->steps->items[i].in[0].web)) a->steps->items[i].op = MOP_MOVE; /* it cannot select a lane */
