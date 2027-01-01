@@ -709,6 +709,21 @@ def sources():
             "void main(float4 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, uniform float4x4 m, uniform float4x4 r, uniform float3x3 q, "
             "uniform float4 b, uniform float4 d, uniform float4 h, uniform float3 l, uniform float3 e, uniform float s, "
             f"out float4 o : POSITION, out float3 v : TEXCOORD0, out float3 u : TEXCOORD1, out float4 k : COLOR0, out float f : TEXCOORD2) {{ {text} }}")
+    # Colors that share an operation with their alpha. A factor of the alpha moves to the other side when the program has read it before.
+    for name, text in (
+        ("color_last", "k.rgb=(c*max(dot(n,l),0)).rgb; k.a=c.a*s; t=uv; f=c.y;"),
+        ("color_uniform", "k.rgb=(b*(dot(n,l)*0.5+0.5)).rgb; k.a=c.a*s; t=uv+g*s; f=c.x;"),
+        ("color_shared", "t=uv*s; k.rgb=(c*saturate(dot(n,l))).rgb; k.a=c.a*s; f=s*g.y;"),
+        ("color_signs", "k.rgb=(-c*b*abs(dot(n,l))).rgb; k.a=-c.a*abs(s); t=uv*g; f=b.w;"),
+        ("color_alphas", "f=s*g.x; k=float4(b.rgb*e*max(dot(n,l),0),b.w*d.w); t=uv*b.xy+b.zw;"),
+        ("color_plain", "t=uv; k=float4(b.rgb,d.w*s); f=o.w;"),
+        ("color_products", "f=1; k.rgb=c.rgb*b.rgb*dot(normalize(n),l); k.a=c.a*b.w; t=uv+g*d.y;"),
+        ("color_turn", "k.rgb=c.rgb*(b.rgb+d.rgb*dot(n,l)); k.a=h.w; t=g; f=uv.x*(s*g.y);"),
+    ):
+        yield name, "vertex", (
+            "void main(float4 p : POSITION, float3 n : NORMAL, float2 uv : TEXCOORD0, float4 c : COLOR0, uniform float4x4 m, uniform float4 b, "
+            "uniform float4 d, uniform float4 h, uniform float3 l, uniform float3 e, uniform float2 g, uniform float s, "
+            f"out float4 o : POSITION, out float4 k : COLOR0, out float2 t : TEXCOORD0, out float f : TEXCOORD1) {{ o=mul(m,p); {text} }}")
     yield "chained_lookups", "fragment", fragment("float2 g=uv; " + "g=tex2D(s,g+g.yx*0.5).xy; "*4 + "return float4(g,a.xy);", 2, True)
     for name, text in (
         ("texel", "if (b.x>0) return tex2D(s,uv)*a; return b;"),

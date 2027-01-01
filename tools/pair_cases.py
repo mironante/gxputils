@@ -325,9 +325,21 @@ def vertex_views():
         yield vertex_program(f"o=mul(m,p); k.rgb={color.format(light)}; k.a={alpha};")
 
 
+def vertex_colors():
+    """Lit and plain colors with an alpha of their own: what shares an operation, which registers it takes and when it is evaluated."""
+    for color, light, alpha in product(("(c*{}).rgb", "c.rgb*{}", "(b*{}).rgb", "b.rgb*{}", "e*{}", "(c*b*{}).rgb", "c.rgb*b.rgb*{}", "b.rgb*e*{}"),
+                                       ("dot(n,l)", "max(dot(n,l),0)", "max(dot(mul(q,n),l),0)"), ("c.a*s", "d.w*s", "b.w*s", "d.x*s", "c.a*b.w", "b.w", "1")):
+        yield vertex_program(f"o=mul(m,p); k.rgb={color.format(light)}; k.a={alpha};")
+    for coordinates, color, alpha in product(("t=uv*s;", "t=uv+g*s;"), ("c.rgb*b.rgb", "b.rgb*c.rgb", "c.rgb*dot(n,l)", "(b*dot(n,l)).rgb", "b.rgb*dot(n,l)"), ("c.a*s", "h.w*s", "h.w")):
+        yield vertex_program(f"o=mul(m,p); {coordinates} k.rgb={color}; k.a={alpha};")
+        yield vertex_program(f"o=mul(m,p); k.rgb={color}; k.a={alpha}; {coordinates}")
+    for other, color, alpha in product(("", "t=uv;", "t=uv+g*s;", "t=uv; v=mul(q,n);", "f=o.z;"), ("b.rgb", "e"), ("s", "d.w", "d.w*s", "1-s")):
+        yield vertex_program(f"o=mul(m,p); {other} k=float4({color},{alpha});")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
             samples, branches, loops, vertex_outputs,
-            vertex_forms, vertex_views)
+            vertex_forms, vertex_views, vertex_colors)
 
 
 def cases():
