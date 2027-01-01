@@ -77,7 +77,7 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 
 ### Generated schedule cases
 
-`python tools/compare_pairs.py gxputils psp2cgc` compiles 3,650 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
+`python tools/compare_pairs.py gxputils psp2cgc` compiles 3,836 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
 
 | Family | Identical | Coverage |
 | --- | ---: | --- |
@@ -93,10 +93,11 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 | `samples` | 113/113 | One texture query with arithmetic or a varying |
 | `branches` | 72/80 | Early returns, selected values and nested conditions |
 | `loops` | 97/99 | `while` loops updating one lane or a vector |
-| `vertex_outputs` | 640/726 | A position with two of coordinates, normals, colors and fog, in both orders |
-| `vertex_forms` | 222/270 | Numbers beside an alpha, changed positions, copied attributes, reflections and fog |
-| `vertex_views` | 112/139 | View vectors from a world position, changed positions beside a normal, lit colors with a scaled alpha |
-| `vertex_colors` | 217/262 | Lit and plain colors with an alpha of their own, in different places of the program |
+| `vertex_outputs` | 652/726 | A position with two of coordinates, normals, colors and fog, in both orders |
+| `vertex_forms` | 225/270 | Numbers beside an alpha, changed positions, copied attributes, reflections and fog |
+| `vertex_views` | 123/139 | View vectors from a world position, changed positions beside a normal, lit colors with a scaled alpha |
+| `vertex_colors` | 219/262 | Lit and plain colors with an alpha of their own, in different places of the program |
+| `vertex_normals` | 147/186 | Plain, rotated and normalized normals beside view vectors and changed positions |
 
 Use `--list` to print the differing sources. Most of them are vertex programs that pack several float2 and float3 attributes into their outputs. These compile to a correct program with another order of instructions.
 
@@ -374,9 +375,13 @@ Statements without a branch work in the registers of the variable when that take
 
 The outputs of a vertex program are evaluated in the order of their last assignments, and the members of a returned struct in the order of their declaration. An output whose halves come from one operation is evaluated before the position, one with separate parts in its turn. Plain copies of attributes come first and follow the output registers. Copies to outputs that begin at an odd register write the second part first.
 
-- A vector that a dot product reads stays in an internal register. It is copied to its output behind the last operation that reads it there. A sum such as `eye - p.xyz` is written to its output at once when the other factor lies in an internal register, as in `reflect`. An operation that adds two lanes of it which do not begin with an even register reads a copy of them.
+- A vector that a dot product reads beside a uniform or an attribute stays in an internal register. It is copied to its output behind the last operation that reads it there. A sum such as `eye - p.xyz` is written to its output at once when the other factor lies in an internal register, as in `reflect`. An operation that adds two lanes of it which do not begin with an even register reads a copy of them.
+- In a dot product of two computed vectors, one of them lies in unified registers. A vector that goes to an output is written there at once and read from there, the one that is computed first if both do. Otherwise it is the rotated normal in `dot(mul(q, n), normalize(view))`. It stays in an internal register only when the dot product can be issued together with another operation. A sign, as in `reflect(-view, normal)`, belongs to the vector in unified registers, and a normalized vector that is only read with a sign is multiplied with it.
+- `eye - p.xyz` in front of the position shares the loaded position with the matrix product when three registers are enough for everything between them. Otherwise `eye` is loaded and the position is read where it lies. Until another value needs it, the register counts as taken, so the values between them get the same registers in both cases. The rows of a rotated normal and the normal itself hold theirs in the same way.
+- Three lanes that cannot be computed together go to an output that begins at an odd register in the order y, x, z. A copy to such an output that would be issued with another operation takes the first two lanes to a free register pair, from which they are copied one by one.
+- A function such as `rsq` or `log` may be issued together with the first row of the position. The squares of a length may be issued beside a sum of two or three lanes. A single lane of an output that is multiplied or added is never half of a pair.
 - An addition or a product that changes some lanes of an attribute, such as `p.xyz += n * s`, works in the loaded attribute when nothing else reads it. Before `mul(p, m)` a product or a sum becomes one operation on all four lanes. An output that takes the changed lanes copies them from there.
-- When a rotated normal and such a position are read several times, the position comes first. It waits for the normal when more operations follow the normal than the position, and at least four. Something else that reads the uniform `s` as well also makes it wait, unless rows of the normal's matrix are read elsewhere.
+- When a rotated or normalized normal and such a position are read several times, the position comes first. It waits for the normal when more operations follow the normal than the position, and at least four. A color whose alpha is a constant or comes from a uniform counts as one operation more. Something else that reads the uniform `s` as well also makes it wait, unless rows of the normal's matrix are read elsewhere.
 - All readers of a partly changed position, such as a matrix product and `eye - p.xyz`, read one vector. Three rows of a product are read from the vector of all four when something reads that one, for example `w.xyz` beside `mul(vp, w)`.
 - A vector that is subtracted from a uniform or reflected is put together before the difference, and the sign belongs to the first factor. A view vector from matrix rows follows the rotated normal.
 - One number in three lanes beside an alpha is computed once for each register pair. Beside the last lane of a variable, as in `k.rgb = d; k.a = c.a`, it is computed in the third lane and copied from there, except for a dot product. Beside a scaled alpha only the last operation fills the three lanes.
@@ -388,9 +393,9 @@ The outputs of a vertex program are evaluated in the order of their last assignm
 - `float4(a.xyz * b.xyz, c.w * d)` is one operation when its operands can be put side by side. Uniforms are put together in the secondary program for that.
 - The product with a constant last lane, such as `float4(c.rgb * k, 1)`, is one operation on four lanes when the vector is a whole variable.
 - The shared parts of `sin` and `cos` are computed in front of the position, even when the program assigns their output behind it. The dot product that joins the parts follows the order of the outputs. The copy of one part may be issued together with the first row of the matrix product.
-- When the internal registers are not enough, a loaded attribute gives its register back if only a copy of its last lane still needs it. The copy reads the attribute instead. If that is not enough, the vector that is needed longest is computed in the registers of attributes that nothing reads any more. If nothing helps, further attempts compute the last lanes of outputs on their own, and then write vectors to their outputs at once.
+- When the internal registers are not enough, a loaded attribute gives its register back if only a copy of its last lane still needs it. The copy reads the attribute instead. A variable that can be loaded again gives way before a computed vector does, unless the operation itself reads it. The rows of a rotated normal can be written to unified registers at no cost and leave when nothing is needed later than they are. If that is not enough, the vector that is needed longest is computed in the registers of attributes that nothing reads any more. If nothing helps, further attempts compute the last lanes of outputs on their own, and then write vectors to their outputs at once.
 
-A sample of 1,000 random vertex programs, which were not used to find these rules, contains 804 that match complete SDK files. The compiler refuses none of them. In another sample of 1,000 lit programs, whose alphas and light colors also come from uniforms, 723 match. The others have another order of instructions or other registers and were evaluated against the source.
+A sample of 1,000 random vertex programs, which were not used to find these rules, contains 846 that match complete SDK files. The compiler refuses none of them. In another sample of 1,000 lit programs, whose alphas and light colors also come from uniforms, 757 match. The others have another order of instructions or other registers and were evaluated against the source.
 
 ### Recorded expressions
 
