@@ -5,7 +5,7 @@ one varies a single decision of the SDK compiler, such as operand order, lane
 selection or register placement. Names count the cases of a family and enter
 the binaries, so record the digests again after changing a family.
 """
-from itertools import permutations, product
+from itertools import combinations, permutations, product
 
 LANES = "xyzw"
 
@@ -252,8 +252,29 @@ def loops():
         yield body(f"float4 s=a; {text} return s;")
 
 
+def vertex_outputs():
+    """Two outputs beside the position, which the program assigns in both orders."""
+    positions = ["o=mul(m,p);", "o=mul(p,m);", "o=mul(m,float4(p.xyz,1));", "float4 w=mul(r,p); o=mul(m,w);",
+                 "p.xyz+=n*s; o=mul(m,p);"]
+    outputs = [
+        ["t=uv;", "t=uv*a.xy+a.zw;", "t=uv+g*s;", "t=float2(uv.x,1-uv.y);"],
+        ["v=n;", "v=mul(q,n);", "v=normalize(mul(q,n));", "v=e-p.xyz;", "v=normalize(e-p.xyz);"],
+        ["k=c;", "k=c*b;", "k=float4(c.rgb*b.rgb,c.a*s);", "k=b+d*max(dot(n,l),0);", "k=float4((d*dot(n,l)).rgb,b.a);"],
+        ["f=o.w*h.x+h.y;", "f=saturate((o.w-h.x)*h.y);", "f=exp(-o.w*h.x);", "f=sin(uv.x+s);"]]
+    names = {"t": "float2 t : TEXCOORD0", "v": "float3 v : TEXCOORD1", "k": "float4 k : COLOR0", "f": "float f : TEXCOORD2"}
+    for number, place in enumerate(positions):
+        for one, two in combinations(outputs, 2):
+            for first, second in product(one, two):
+                for pair in ((first, second), (second, first))[:1 if number else 2]:
+                    yield "vertex", ("uniform float4x4 m; uniform float4x4 r; uniform float3x3 q; uniform float4 a; uniform float4 b; "
+                                     "uniform float4 d; uniform float4 h; uniform float3 l; uniform float3 e; uniform float2 g; uniform float s; "
+                                     "void main(float4 p : POSITION, float3 n : NORMAL, float2 uv : TEXCOORD0, float4 c : COLOR0, "
+                                     f"out float4 o : POSITION, out {names[pair[0][0]]}, out {names[pair[1][0]]}) "
+                                     f"{{ {place} {pair[0]} {pair[1]} }}")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
-            samples, branches, loops)
+            samples, branches, loops, vertex_outputs)
 
 
 def cases():

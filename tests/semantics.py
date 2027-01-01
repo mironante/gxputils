@@ -668,6 +668,29 @@ def sources():
             "void main(float3 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, float4 d : TEXCOORD0, float x : TEXCOORD1, "
             "uniform float4x4 m, uniform float4 u, uniform float4 v, uniform float3 l, uniform float s, "
             f"out float4 o : POSITION, out float4 k : COLOR0) {{ o=mul(m,float4(p,1)); k={text}; }}")
+    # Whole vertex programs. Some of them need all internal registers, and one value that is read twice many times over stays cheap.
+    for name, text in (
+        ("light", "o=mul(m,p); float3 w=normalize(mul(q,n)); float f=max(dot(w,l),0); t=uv*a.xy+a.zw; v=w; k=float4((b*f+d).rgb,c.a);"),
+        ("fog_first", "o=mul(m,p); k=float4(c.rgb,exp(-o.w*h.x)); v=normalize(e-p.xyz); t=uv;"),
+        ("outline", "p.xyz+=n*s; o=mul(m,p); v=e-p.xyz; k=b+d*max(dot(n,l),0); t=uv;"),
+        ("outline_wave", "p.xyz+=n*s; o=mul(m,p); v=normalize(e-p.xyz); k=c; t=float2(sin(uv.x+s),uv.y);"),
+        ("mirror", "p.xyz*=s; o=mul(m,p); v=reflect(p.xyz-e,n); k=c; t=uv;"),
+        ("wave", "p.y+=sin(p.x*h.x+s)*h.y; o=mul(m,p); k=c*b; t=uv; v=n;"),
+        ("turn", "o=mul(m,p); float2 w=uv-0.5; t=float2(w.x*cos(s)-w.y*sin(s),w.x*sin(s)+w.y*cos(s))+0.5; k=c; v=n;"),
+        ("order", "k=float4(c.rgb*b.rgb,c.a*s); t=float2(uv.x,1-uv.y); v=mul(q,n); o=mul(p,m);"),
+        ("squares", "float g=uv.x; " + "g=g*g-0.5; "*16 + "o=mul(m,p); k=c*g; t=uv; v=n;"),
+    ):
+        yield f"program_{name}", "vertex", (
+            "void main(float4 p : POSITION, float3 n : NORMAL, float2 uv : TEXCOORD0, float4 c : COLOR0, "
+            "uniform float4x4 m, uniform float3x3 q, uniform float4 a, uniform float4 b, uniform float4 d, uniform float4 h, "
+            "uniform float3 l, uniform float3 e, uniform float s, "
+            f"out float4 o : POSITION, out float2 t : TEXCOORD0, out float3 v : TEXCOORD1, out float4 k : COLOR0) {{ {text} }}")
+    yield "program_view", "vertex", (
+        "void main(float4 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, uniform float4x4 m, uniform float4 b, uniform float4 d, "
+        "uniform float3 l, uniform float3 e, uniform float s, out float4 o : POSITION, out float4 k : COLOR0, out float3 t : TEXCOORD0, "
+        "out float3 v : TEXCOORD1) { p.xyz*=s; o=mul(m,float4(p.xyz,1)); float3 w=normalize(n); float3 g=e-p.xyz; t=g; v=reflect(-g,w); "
+        "k=float4((b+d*saturate(dot(w,l))).rgb,c.a*s); }")
+    yield "chained_lookups", "fragment", fragment("float2 g=uv; " + "g=tex2D(s,g+g.yx*0.5).xy; "*4 + "return float4(g,a.xy);", 2, True)
     for name, text in (
         ("texel", "if (b.x>0) return tex2D(s,uv)*a; return b;"),
         ("texels", "if (b.x>0) return tex2D(s,uv*2)*a; return tex2D(s,uv*2)*b;"),
