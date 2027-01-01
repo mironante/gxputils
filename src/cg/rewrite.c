@@ -211,6 +211,17 @@ static Item *negated_number(Rewrite *r, const Item *x) {
     return number(r,x->base,bits,x->width);
 }
 
+/* A product with a sum of a varying and a uniform is distributed first, which hides a literal behind it. */
+static int is_distributed(const Item *x) {
+    if (x->op != TERM_MUL) return 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        const Item *s = x->in[k], *other = x->in[1-k];
+        if (!is_sum(s->op) || s->selected || s->in[0]->uniform == s->in[1]->uniform) continue;
+        const Item *u = s->in[s->in[0]->uniform ? 0 : 1];
+        return is_number(u) ? !is_number(other) : !other->uniform;
+    }
+    return 0;
+}
 /* An operation of the source after the identities. Literals of nested sums and products become one. */
 static Item *simplified(Rewrite *r, Item *x) {
     Item *a = x->in[0], *b = x->count > 1 ? x->in[1] : NULL;
@@ -245,7 +256,7 @@ static Item *simplified(Rewrite *r, Item *x) {
         Item *u = x->in[k], *v = x->in[1-k];
         if (!is_number(v) || u->op != x->op || u->in[0]->op == x->op || u->in[1]->op == x->op) continue;
         unsigned c = !is_number(u->in[0]);
-        if (!is_number(u->in[c])) continue;
+        if (!is_number(u->in[c]) || (x->op == TERM_ADD && is_distributed(u->in[1-c]))) continue;
         Item *in[2];
         in[c] = shared(r,calculate(r,x->op,u->in[c],v),0);
         in[1-c] = u->in[1-c];
@@ -2319,11 +2330,15 @@ static void exchange_factors(Fusion *f) {
         for (unsigned n = 0; n < 2; ++n) {
             unsigned k = 1-n, j = 0;
             Use o = m->in[k], u = m->in[1-k];
-            if (!term_is_uniform(o.of) || u.of->kind != TERM_MUL || term_is_uniform(u.of) || u.of->users.count > 1 || !takes_all(&u,m->width)) continue;
+            if (!term_is_uniform(o.of) || u.of->kind != TERM_MUL || term_is_uniform(u.of) || u.of->users.count > 1 || (f->cg->fragment && u.of->put_out) || !takes_all(&u,m->width)) continue;
             while (j < 2 && (term_is_uniform(u.of->in[j].of) || !term_is_uniform(u.of->in[1-j].of))) ++j;
             if (j == 2 || (!term_is_leaf(o.of) && o.of->at > u.of->at)) continue;
             Use in[2] = {inner_use(&u,0,m->width),inner_use(&u,1,m->width)}, v = in[j];
             in[j] = o;
+            if (f->cg->fragment && j && m->width == 4 && in[0].of->width == 1 && term_is_leaf(in[0].of) && (o.of->width == 1 || o.lane[3] > LANE_W) && !in[0].negative && !in[0].absolute && !o.negative && !o.absolute) { /* the later one of two numbers comes first */
+                in[1] = in[0];
+                in[0] = o;
+            }
             if (f->cg->fragment && !j && m->width == 1 && m->base == BASE_FLOAT && term_is_leaf(v.of) && v.lane[0] != LANE_X && in[1].lane[0] == LANE_X) { /* the first lane of a variable comes first in a product */
                 in[0] = in[1];
                 in[1] = o;
@@ -2350,6 +2365,10 @@ static void exchange_factors(Fusion *f) {
             m->in[1-k] = whole(q);
             m->in[1-k].negative = u.negative;
             m->in[k] = v;
+            if (f->cg->fragment && m->width == 4 && !k && o.of->width == 1 && o.lane[3] == o.lane[0]) { /* the uniforms of a color that one number scales come first */
+                m->in[0] = m->in[1];
+                m->in[1] = v;
+            }
             break;
         }
     }

@@ -117,6 +117,7 @@ struct Term {
     uint8_t judged;     /* the condition of such a selection */
     uint32_t product;   /* where the product of a sum stood */
     uint8_t ahead;      /* one lane that is computed in front of a selection for what stands behind it */
+    uint8_t yields;     /* a number that leaves its internal register to a vector */
     uint8_t spilled;       /* a factor of a color that waits in unified registers until the other one is there */
     Term *lends;           /* the other factor of a color: a variable is loaded into its register for both */
     uint8_t lent;          /* its register has held the whole variable, of which it keeps the last lane */

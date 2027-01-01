@@ -295,6 +295,7 @@ Instruction cg_form(const Step *step, int paired) {
     int down = 0, moves;
     if (!paired) choose(&form);
     else if ((form.op == MOP_MUL || form.op == MOP_ADD) && (form.mask & 7) == 7 && !form.in[0].negative && !is_second(&form,1) && is_second(&form,0)) exchange(&form);
+    else if (form.op == MOP_MUL && form.mask == 15 && !form.in[0].negative && !form.in[1].negative && form.in[0].web && form.in[1].web && form.in[0].lane[3] > LANE_W && form.in[1].lane[3] == LANE_W && is_second(&form,1)) exchange(&form); /* only the last source of a pair has constants beside lanes */
     else if (s->op == MOP_MAD && s->in[0].negative != s->in[1].negative) { /* the sign is that of the second source */
         exchange(&form);
         form.in[0].negative = 0;

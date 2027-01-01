@@ -202,10 +202,17 @@ static unsigned taken_inside(const Assign *a, const Web *w) {
     }
     return taken != 7 ? taken : taken_with(a,w,0);
 }
+/* The register that a pair needs the vector w in, or 3. */
+static unsigned steered_to(const Assign *a, const Web *w) {
+    const Hints *h = &a->cg->hints;
+    for (unsigned k = 0; k < h->steered && w->term && w->words > 1; ++k) if (h->steers[k].key == term_key(w->term)) return h->steers[k].at;
+    return 3;
+}
 static int place_inside(const Assign *a, Web *w) {
-    unsigned taken = taken_inside(a,w), r = 0;
+    unsigned taken = taken_inside(a,w), r = 0, at = steered_to(a,w);
     if (a->color && w != a->color && w->born < a->color->born && (taken | 1u<<a->reserved) != 7) taken |= 1u<<a->reserved; /* it is taken when nothing else is left */
     while (taken>>r & 1) ++r;
+    if (at < 3 && !(taken>>at & 1)) r = at;
     if (w->host && w->host->placed && is_inside(w->host)) r = w->host->index;
     if (r > 2) return 0;
     w->bank = BANK_INTERNAL;
@@ -529,6 +536,8 @@ static int scales_lanes(const Term *t) {
     }
     return t->users.count > 0;
 }
+/* The reciprocals of three lanes one after the other. */
+static int is_reciprocals(const Web *w) { return !w->half && w->words > 2 && w->term && w->term->kind == TERM_JOIN && w->term->width == 3 && w->term->in[0].of->kind == TERM_RCP; }
 static void place_vectors(Assign *a) {
     LIST(Web *) shadows = {0};
     LIST(uint8_t) banks = {0};
@@ -568,6 +577,12 @@ again:
                 take_back(x,banks.items[k]);
                 good = place_inside(a,w);
             }
+            for (uint32_t k = 0; k < shadows.count && a->p->cg->fragment && is_reciprocals(w) && !good; ++k) { /* a single number gives way to three reciprocals */
+                Web *x = shadows.items[k];
+                if (!x->placed || x->half || x == w || !overlap(w,x) || x->words != 1) continue;
+                take_back(x,banks.items[k]);
+                good = place_inside(a,w);
+            }
             if (!good && a->p->cg->fragment && !w->half && is_scale(w)) good = give_back(a,i,w,1,NULL);
             if (good) { *PUSH(a->cg,shadows) = w; *PUSH(a->cg,banks) = bank; }
         }
@@ -582,6 +597,10 @@ again:
                 good = 1;
             }
             if (!good) good = place_inside(a,w);
+            for (uint32_t k = 0; k < shadows.count && a->p->cg->fragment && !good; ++k) if (shadows.items[k]->placed && shadows.items[k]->half && overlap(w,shadows.items[k])) { /* a vector of halves gives way before them */
+                take_back(shadows.items[k],banks.items[k]);
+                good = place_inside(a,w);
+            }
             for (uint32_t k = 0; k < shadows.count && !good; ++k) if (shadows.items[k]->placed && is_scale(shadows.items[k]) && overlap(w,shadows.items[k])) { good = give_back(a,i,w,1,NULL); break; } /* a varying gives way to it */
             for (uint32_t k = 0; k < shadows.count && !good; ++k) if (shadows.items[k]->placed && shadows.items[k]->term->ahead == 1 && overlap(w,shadows.items[k])) { /* once more without it */
                 ((Term *)shadows.items[k]->term)->ahead = 2;
@@ -781,12 +800,25 @@ static int crosses_block(const Assign *a, const Web *w) {
     }
     return 0;
 }
+/* The first one of three reciprocals goes to a unified register beside a product that reads only internal ones. */
+static int leaves_slot(const Step *x, const Step *y, Web *const *loose, unsigned n, unsigned outside) {
+    if (x->op != MOP_RCP || x->mask != 1) return 0;
+    if (y->op == MOP_MOVE) return 1;
+    if (y->op != MOP_MUL || y->mask != 7) return 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        const Web *w = y->in[k].web;
+        unsigned m = 0;
+        while (m < n && loose[m] != w) ++m;
+        if (!w || !(m < n ? !(outside>>m & 1) : is_inside(w))) return 0;
+    }
+    return 1;
+}
 static int joined(Assign *a, const Step *x, const Step *y, Pair *out) {
     if (!can_pair(x) || !can_pair(y) || (is_function(x->op) && is_function(y->op)) || is_upper_half(x) || is_upper_half(y) || overloads(x,y)) return 0;
     if (!is_inside(x->web) && !is_inside(y->web) && x->web->bank != BANK_ANY && y->web->bank != BANK_ANY) return 0;
     if (a->p->cg->fragment && !a->secondary) for (unsigned k = 0; k < 2; ++k) { /* the last lane of such a vector is computed on its own */
         const Step *part = k ? y : x, *load = k ? x : y;
-        if (part->op != MOP_MOVE && part->op != MOP_DOT && !is_inside(part->web) && part->web->bank != BANK_ANY && part->mask == 4 && part->web->lanes == 7 && (!is_function(part->op) || (load->op == MOP_MOVE && crosses_block(a,part->web)))) return 0;
+        if (part->op != MOP_MOVE && part->op != MOP_DOT && !is_inside(part->web) && part->web->bank != BANK_ANY && part->mask == 4 && part->web->lanes == 7 && (!is_function(part->op) || (part->op == MOP_RCP && !part->web->either) || (load->op == MOP_MOVE && crosses_block(a,part->web)))) return 0;
     }
     for (unsigned turn = 0; turn < 2; ++turn) {
         const Step *f = turn ? y : x, *g = turn ? x : y;
@@ -810,7 +842,7 @@ static int joined(Assign *a, const Step *x, const Step *y, Pair *out) {
             for (unsigned k = 0; k < n; ++k) {
                 bits += !(outside>>k & 1);
                 half = half || (outside>>k & 1 && loose[k]->half);
-                half = half || (outside>>k & 1 && (loose[k]->row == 1 || (loose[k]->row && loose[k] == x->web))); /* a pair does not write a unified vector lane by lane, three lanes only behind the other step */
+                half = half || (outside>>k & 1 && (loose[k]->row == 1 || (loose[k]->row && loose[k] == x->web && !leaves_slot(x,y,loose,n,outside)))); /* a pair does not write a unified vector lane by lane, three lanes only behind the other step */
             }
             if (half || bits != demand || !encodes(a,f,g,loose,n,outside)) continue;
             out->first = *f;
@@ -993,7 +1025,7 @@ static int is_open_lane(const Assign *a, const Step *step, unsigned lane);
 static int spreads(const Assign *a, const Step *x, const Step *y, Step *out) {
     if (!a->p->cg->fragment || a->secondary || y->op != MOP_MOVE || y->mask != 8 || !is_inside(y->web) || !y->in[0].web) return 0;
     for (unsigned l = 0; l < 3 && y->web->lanes != 8; ++l) if (!is_open_lane(a,y,l)) return 0;
-    if ((x->op != MOP_MUL && x->op != MOP_ADD && ((x->op != MOP_MAD && !is_function(x->op)) || y->web->lanes == 8)) || (x->mask != 7 && (x->mask != 1 || y->web->lanes == 8)) || (!is_inside(x->web) && !(x->op == MOP_RSQ && x->web && x->web->bank == BANK_ANY)) || y->in[0].lane[3] > LANE_W) return 0;
+    if ((x->op != MOP_MUL && x->op != MOP_ADD && ((x->op != MOP_MAD && !is_function(x->op)) || y->web->lanes == 8)) || (x->mask != 7 && (x->mask != 1 || y->web->lanes == 8) && !(x->mask == 4 && is_function(x->op))) || (!is_inside(x->web) && !(x->op == MOP_RSQ && x->web && x->web->bank == BANK_ANY)) || y->in[0].lane[3] > LANE_W) return 0;
     out->mask = 15;
     memset(out->in[0].lane,y->in[0].lane[3],4);
     return 1;
@@ -1076,6 +1108,9 @@ static void learn_floats(Assign *a, uint32_t n) {
     if (h->plain || !a->p->cg->fragment || a->secondary || h->settled || h->floated == COUNT(h->floats) || !of->term || of->dual || of->when || of->from != FORMAT_F16 || !of->web) return;
     for (unsigned k = 0; k < 2; ++k) if (of->in[k].used && of->in[k].web && of->in[k].web->half && of->in[k].web->term && of->in[k].web->term->stored) return; /* halves that are kept over a lookup are read where they lie */
     int product = of->op == MOP_MUL && (of->mask == 7 || (of->mask == 15 && of->term->base == BASE_FLOAT)) && of->in[0].web && of->in[1].web && (is_soft(of->in[0].web) || is_soft(of->in[1].web) || of->in[0].web->half || of->in[1].web->half); /* the last step of a normalization */
+    int sum = of->op == MOP_MAD && of->mask == 7 && of->term->base == BASE_FLOAT && of->in[0].web && of->in[1].web && of->in[2].web && of->in[0].web->half != of->in[1].web->half && !of->in[2].web->half && (is_soft(of->in[2].web) || is_inside(of->in[2].web)) &&
+        (is_soft(of->in[of->in[0].web->half != 0].web) || is_inside(of->in[of->in[0].web->half != 0].web)); /* a light map that scales a color beside a sum */
+    product = product || sum;
     if (product && !ends_normalize(of) && of->in[0].web->half && of->in[1].web->half) return; /* both would have to be loaded for it */
     if (of->web->result || (!product && (of->op != MOP_DOT || of->mask & (of->mask-1) || !of->in[0].web || !of->in[1].web || (of->in[0].web != of->in[1].web ? !of->in[0].web->half == !of->in[1].web->half || !is_inside(of->in[of->in[0].web->half != 0].web) : !of->in[0].web->half)))) return;
     for (unsigned k = 0; k < h->floated; ++k) if (h->floats[k] == term_key(of->term)) return;
@@ -1089,7 +1124,7 @@ static void learn_floats(Assign *a, uint32_t n) {
     x.from = x.to = FORMAT_F32;
     if (!product) x.detail = 3;
     x.padded = 0;
-    for (unsigned k = 0; k < 2; ++k) {
+    for (unsigned k = 0; k < (sum ? 3u : 2u); ++k) {
         if ((product || of->in[0].web != of->in[1].web) && !is_soft(x.in[k].web) && !x.in[k].web->half) continue;
         x.in[k].web = &fake;
         for (unsigned l = 0; l < 4 && !product; ++l) x.in[k].lane[l] = l < 3 ? (uint8_t)l : (uint8_t)LANE_NONE;
@@ -1107,6 +1142,18 @@ static void learn_floats(Assign *a, uint32_t n) {
         int blocked = 0;
         for (uint32_t z = n+1; z < m && !blocked; ++z) blocked = depends(s->items+z,y);
         if (blocked) continue;
+        h->floats[h->floated++] = term_key(of->term);
+        cg_retry(a->cg);
+    }
+    for (uint32_t m = n; m-- > 0 && m+WINDOW > n && product && !ends_normalize(of) && of->term->base == BASE_FLOAT && of->in[0].web->half != of->in[1].web->half;) { /* a function of one lane moves down to it */
+        const Step *y = s->items+m;
+        Pair pair;
+        if (ends_block(y)) break;
+        if (!is_function(y->op) || depends(y,of) || y->dual || (m && y[-1].dual) || y->kept || lane_count(y->mask) != 1) continue;
+        int blocked = 0;
+        for (uint32_t z = m+1; z < n && !blocked; ++z) blocked = depends(y,s->items+z);
+        x.web = of->web;
+        if (blocked || !joined(a,y,&x,&pair)) continue;
         h->floats[h->floated++] = term_key(of->term);
         cg_retry(a->cg);
     }
@@ -1145,7 +1192,7 @@ static void check_floats(Assign *a) {
                 cg_retry(a->cg);
             }
         }
-        for (unsigned k = 0; k < h->floated; ++k) if (x->term && !((h->refused | h->sure)>>k & 1) && (x->op == MOP_DOT || x->op == MOP_MUL) && x->term->floated == k+1 && !x->dual && !(i && x[-1].dual)) {
+        for (unsigned k = 0; k < h->floated; ++k) if (x->term && !((h->refused | h->sure)>>k & 1) && (x->op == MOP_DOT || x->op == MOP_MUL || (x->op == MOP_MAD && x->mask == 7)) && x->term->floated == k+1 && !x->dual && !(i && x[-1].dual)) {
             h->refused |= (uint8_t)(1u<<k);
             cg_retry(a->cg);
         }
@@ -1205,6 +1252,29 @@ static int place_encoded(Assign *a, Pair *pair, unsigned k, const Step *moved, u
         w->placed = 0;
     }
     return 0;
+}
+/* A pair that no registers of its loose values allow may be possible when a vector that it reads lies in another one. The next attempt puts it there. */
+static int is_length(const Assign *a, const Step *s);
+static void learn_register(Assign *a, Pair *pair, const Step *moved, uint32_t first) {
+    Hints *h = &a->cg->hints;
+    if (h->settled || h->steered == COUNT(h->steers)) return;
+    for (unsigned n = 0; n < 2; ++n) for (unsigned k = 0; k < 3; ++k) {
+        const Read *from = a->steps->items[first+n].in+k;
+        Web *w = from->used ? from->web : NULL;
+        if (!w || !is_inside(w) || !w->placed || w->words < 2 || !w->term || w->host || steered_to(a,w) < 3 || !is_length(a,a->steps->items+first+n)) continue;
+        uint16_t index = w->index;
+        for (unsigned r = 3; r-- > 0;) {
+            if (r == index) continue;
+            w->index = (uint16_t)r;
+            int good = place_encoded(a,pair,0,moved,first);
+            for (unsigned m = 0; m < pair->count; ++m) { pair->inside[m]->bank = pair->inside[m]->either ? BANK_NONE : BANK_ANY; pair->inside[m]->placed = 0; }
+            w->index = index;
+            if (!good) continue;
+            h->steers[h->steered].key = term_key(w->term);
+            h->steers[h->steered++].at = (uint8_t)r;
+            cg_retry(a->cg);
+        }
+    }
 }
 /* The length of a vector for its reciprocal. */
 static int is_length(const Assign *a, const Step *s) {
@@ -1369,6 +1439,7 @@ static void find_pairs(Assign *a) {
                     continue;
                 }
                 unsigned done = a->p->cg->fragment && !a->secondary && place_encoded(a,&pair,0,down ? NULL : &moved,first) ? pair.count : 0;
+                if (!done && a->p->cg->fragment && !a->secondary && !fits_registers(a,first)) learn_register(a,&pair,down ? NULL : &moved,first);
                 while (done < pair.count && ((!down && pair.inside[done] == moved.web && place_beside(a,&moved,s->items[first].time)) || place_inside(a,pair.inside[done]))) ++done;
                 if (done == pair.count && !keeps_writers(a,&pair)) {
                     while (done > 0) { --done; pair.inside[done]->bank = pair.inside[done]->either ? BANK_NONE : BANK_ANY; pair.inside[done]->placed = 0; }
@@ -1388,6 +1459,7 @@ static void find_pairs(Assign *a) {
                         settle(pair.second.web);
                         if (pair.first.op == MOP_MOVE && is_length(a,&pair.second)) pair.second.web->either = pair.second.web->bank == BANK_NONE; /* until another pair needs it */
                     }
+                    if (pair.first.op == MOP_RCP && pair.first.web->row && pair.first.web->bank == BANK_NONE) pair.first.web->either = 0; /* the others follow it */
                     keep_dots(a,&pair);
                     for (unsigned k = 0; k < pair.count; ++k) turn_last(a,pair.inside[k]);
                     found = 1+down;
@@ -2195,10 +2267,12 @@ static void place_webs(Registers *r) {
         for (uint32_t i = list.count; i-- > 0;) if (!list.items[i]->parted && is_coordinate(a,list.items[i])) { place_lanes(r,list.items[i],0,list.items[i]->words); list.items[i]->chained = 2; }
         for (uint32_t i = 0; i < list.count; ++i) place_pair(r,list.items[i]);
         for (uint32_t i = a->steps->count; samples && i-- > 0;) if (takes_input(a,a->steps->items+i) && first_write(a,a->steps->items[i].web,15) == i) place_lanes(r,a->steps->items[i].web,0,1);
-        for (uint32_t i = a->steps->count; i-- > 0 && a->p->cg->fragment;) { /* the products and sums of pairs, which may lie in any word */
+        for (unsigned turn = 0; turn < 2; ++turn) for (uint32_t i = a->steps->count; i-- > 0 && a->p->cg->fragment;) { /* the products and sums of pairs, which may lie in any word, those beside a dot product behind the others */
             const Step *x = a->steps->items+i;
             Web *w = x->web;
-            if (!(x->dual || (i && x[-1].dual)) || (x->op != MOP_MUL && x->op != MOP_ADD && x->op != MOP_MAD)) continue;
+            int length = x->op == MOP_DOT && x->in[0].web == x->in[1].web && (x->dual ? x+1 : x-1)->op == MOP_RSQ; /* so do lengths */
+            if (!(x->dual || (i && x[-1].dual)) || (x->op != MOP_MUL && x->op != MOP_ADD && x->op != MOP_MAD && !length) || ((x->dual ? x+1 : x-1)->op == MOP_DOT) != turn) continue;
+            if (turn && x->op == MOP_ADD) continue; /* a sum beside one belongs to the rest */
             if (w && w->bank == BANK_NONE && w->listed && !w->chained && !w->parted && !w->half && !w->even && !w->placed && w->words == 1 && first_write(a,w,15) == i) place_lanes(r,w,0,1);
         }
         for (uint32_t i = a->steps->count; i-- > 0;) {
