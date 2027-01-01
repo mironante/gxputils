@@ -293,7 +293,15 @@ A vector that is kept over a lookup shares the unified registers with the new te
 
 Two clamps of single numbers, such as those of a light and a highlight, are one operation on two lanes when the second one needs at most four of the operations between them and at most three others are there. The numbers are still evaluated one by one, and everything that does not depend on the pair goes in front of it. When a program finds no registers this way, the compiler starts again and computes the clamps one by one.
 
-When all internal registers are taken, a loaded varying gives its register back and is loaded again later. A color such as `texture * tint` keeps its register before that, because its alpha would need another copy. A single number moves to a unified register.
+When all internal registers are taken, a loaded varying gives its register back and is loaded again later. A color such as `texture * tint` keeps its register before that, because its alpha would need another copy. A single number, or a product that only one operation reads, moves to unified registers instead. When the color has to leave in the end anyway, the compiler starts again and lets it leave at once.
+
+A normalized vector that is moved out this way is written to unified registers in two instructions, and the last one is never issued together with another instruction. Until other values need its register, no single number takes it. The lanes of a reciprocal, as in `color / (color + 1)`, count as a vector here: a loaded variable that can be read where it lies gives way to them.
+
+A number that only multiplies the other lanes of a color lies in the first lane of the register that holds the alpha, unless the color is multiplied again after that.
+
+In `c.rgb *= light; c.a *= alpha` both products are one operation on four lanes. One factor is the color with the uniform alpha, the other one the light with the alpha of the color. The color is put together first, except when the last operation of the light needs a register for every operand. When both copies of the color are at most four operations apart, it is loaded once and the other factor takes its lanes from there. A light such as `ambient + color * d` needs three registers, so the first factor waits in unified registers and is loaded again for the product. When a discard has read the alpha, the color stays whole instead, and the light is put together with the uniform.
+
+The length of a vector takes the register of a number that is read again later than the vector. Two clamped numbers that are kept over a dependent lookup have their registers before the texel. The constants of both are numbered as if the first number had been finished before the second one was clamped.
 
 A light map in `color *= tex2D(lightmap, uv).rgb * 2` is scaled as a half:
 
@@ -324,9 +332,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 20,000 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 20,300 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 56, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 62, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
