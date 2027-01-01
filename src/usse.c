@@ -392,7 +392,7 @@ static void advance(GxpOperand *reg, const GxpRepeatState *state, unsigned slot,
         step = state->control ? slot_offset(state->control, slot, i) : (int)i;
         if (!internal && !special) step *= scale;
     } else if (internal) {
-        if (gpi ? mode == 1 || mode == 2 : mode != 1) step = (int)i;
+        if (gpi > 0 ? mode == 1 || mode == 2 : mode != 1) step = (int)i;
     } else if (mode == 0 || mode == 2) step = 4 * (int)i;
     int64_t number = (int64_t)reg->value + step;
     if (number < 0 || number > (internal ? 3 : special ? 63 : (int)limit)) reg->bank = GXP_BANK_NONE;

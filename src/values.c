@@ -340,7 +340,7 @@ static int run(Builder *b, GxpBytes code) {
             if (ops->kind == GXP_IR_PHASE || ops->kind == GXP_IR_NOP || ops->kind == GXP_IR_EMIT)
                 continue;
             uint32_t ids[2][4] = {{0}};
-            unsigned masks[2] = {0}, blank = 0;
+            unsigned masks[2] = {0}, blank[2] = {0};
             for (unsigned k = 0; k < packet.operation_count; ++k) {
                 const GxpIrOperation *op = &ops[k];
                 /* Control, memory and predicate effects require more than a
@@ -366,19 +366,19 @@ static int run(Builder *b, GxpBytes code) {
                     if (!(mask & (1u << lane))) continue;
                     ids[k][lane] = calculate(b, op, lane);
                     if (ids[k][lane]) continue;
-                    if (packet.operation_count == 1 && (copies_blank(b, op, lane) || reads_unwritten(b, op, lane)))
-                        blank |= 1u << lane;
+                    if ((packet.operation_count == 1 && copies_blank(b, op, lane)) || reads_unwritten(b, op, lane))
+                        blank[k] |= 1u << lane;
                     else missing = 1;
                 }
-                if (blank && blank == mask) { /* nothing at all is copied */
-                    blank = 0;
+                if (blank[k] && blank[k] == mask) { /* nothing at all is copied */
+                    blank[k] = 0;
                     missing = 1;
                 }
             }
             /* Every source of both VDUAL operations sees the old registers. */
             for (unsigned k = 0; k < packet.operation_count; ++k)
                 for (unsigned lane = 0; lane < 4; ++lane)
-                    if (blank & (1u << lane)) clear_lane(b, &ops[k].destination, lane);
+                    if (blank[k] & (1u << lane)) clear_lane(b, &ops[k].destination, lane);
                     else if (masks[k] & (1u << lane)) write_lane(b, ops[k].destination, lane, ids[k][lane]);
         }
         if (missing) gap(b, opcode);

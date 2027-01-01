@@ -565,6 +565,12 @@ int main(void) {
         CHECK(!strcmp(rows[3].src1, mode == 3 ? "r6" : mode == 1 ? "r0" : "r12"));
         CHECK(!strcmp(rows[3].src2, mode == 1 || mode == 2 ? "i3" : "i0"));
     }
+    /* A multiply-add of two iterations writes i0, then i1, and reads i0 in both. */
+    encode(bytes + 1, UINT64_C(0x18e01b808f118100));
+    CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
+    CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 2);
+    CHECK(!strcmp(rows[0].dst, "i0") && !strcmp(rows[1].dst, "i1"));
+    CHECK(!strcmp(rows[1].src0, "i0") && !strcmp(rows[1].src1, "pa4") && !strcmp(rows[1].src2, "i0"));
     encode(bytes + 1, MAJOR(3) | F(1,53) | F(1,44) | F(3,47));
     CHECK(gxp_disasm(code, GXP_PRIMARY, 0, &inst) == GXP_SUCCESS);
     CHECK(gxp_repeat_registers(&state, &inst, GXP_PRIMARY, rows) == 2);
