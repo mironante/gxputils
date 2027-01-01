@@ -353,9 +353,33 @@ def vertex_normals():
         yield vertex_program(f"{change} float3 normal={normal}; o=mul(m,p); v=normal; {text}")
 
 
+def vertex_clamps():
+    """Light and fog that are both clamped: whether one operation does it, two beside each other, or each on its own."""
+    lights = ("max(dot(n,l),0)", "saturate(dot(n,l))", "max(uv.x*s,0)")
+    fogs = ("f=saturate((o.w-h.x)*h.y);", "f=max(o.z*h.x+h.y,0);", "f=saturate(uv.y*s);")
+    colors = ("k=b*{};", "k=c*{};", "k=b+d*{};", "k=c*(b+d*{});", "k.rgb=b.rgb*{}; k.a=s;", "k=float4((b+d*{}).rgb,1);", "k.rgb=c.rgb*{}; k.a=b.w*s;", "t=uv*{};")
+    for light, fog, color in product(lights, fogs, colors):
+        yield vertex_program(f"o=mul(m,p); {color.format(light)} {fog}")
+        yield vertex_program(f"o=mul(m,p); {fog} {color.format(light)}")
+    for first, second in product(lights, ("max(dot(n,e),0)", "saturate(dot(n,e))", "max(uv.y*s,0)")):
+        for text in ("k=b*{}; t=uv*{};", "k=b*{}+d*{};", "k=c*{}+d*{};", "k=(b+d*{})*{};"):
+            yield vertex_program("o=mul(m,p); " + text.format(first, second))
+
+
+def vertex_changes():
+    """Colors of which some lanes change after all four were computed: what the other lanes share with them and where they are computed."""
+    lights = ("uv.x", "dot(n,l)", "max(dot(n,l),0)", "(dot(n,l)*0.5+0.5)")
+    changes = ("k.rgb+=d.rgb;", "k.rgb+=d.rgb*uv.y;", "k.rgb+=d.rgb*max(dot(n,e),0);", "k.rgb+=d.rgb*pow(1-saturate(dot(n,normalize(e-p.xyz))),3);",
+               "k.rgb*=d.rgb;", "k.a*=s;", "k.rgb=lerp(k.rgb,d.rgb,uv.y);")
+    for color, light, change in product(("b*{}", "c*{}", "c*b*{}", "h+b*{}", "c*(h+b*{})", "(h+b*{})*d", "{}"), lights, changes):
+        yield vertex_program(f"o=mul(m,p); k={color.format(light)}; {change}")
+    for other, change in product(("t=uv;", "v=n;", "v=normalize(e-p.xyz);", "f=saturate((o.w-h.x)*h.y);"), changes):
+        yield vertex_program(f"o=mul(m,p); {other} k=b*max(dot(n,l),0); {change}")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
             samples, branches, loops, vertex_outputs,
-            vertex_forms, vertex_views, vertex_colors, vertex_normals)
+            vertex_forms, vertex_views, vertex_colors, vertex_normals, vertex_clamps, vertex_changes)
 
 
 def cases():

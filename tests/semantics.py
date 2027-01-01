@@ -712,6 +712,18 @@ def sources():
         ("read_signed", "o=mul(m,p); v=normalize(mul(q,n)); u=normalize(e-p.xyz); k=float4(reflect(-normalize(e-p.xyz),normalize(mul(q,n))),s); f=o.z;"),
         ("two_lanes", "o=mul(m,p); v=mul(q,n); u=e-p.xyz; f=o.w; k=float4(reflect(-(e-p.xyz),mul(q,n)).xy*0.5+0.5,s,1);"),
         ("changed", "p.xy+=h.xy*s; o=mul(m,p); v=normalize(n); u=p.xyz*d.xyz+e; k=float4((b*saturate(dot(normalize(n),l))).rgb,h.w); f=exp(-o.w*h.z);"),
+        # Clamps that are computed together, and colors that change in some lanes after all four were there.
+        ("clamped", "o=mul(m,p); v=n; u=e; k=c*(b+d*saturate(dot(n,l))); f=saturate((o.w-h.x)*h.y);"),
+        ("clamped_beside", "o=mul(m,p); v=n; u=e; f=max(o.z*h.x+h.y,0); k=b*max(dot(n,l),0);"),
+        ("two_lights", "o=mul(m,p); v=n; u=e; k=c*saturate(dot(n,l)); k.rgb+=d.rgb*saturate(dot(n,e)); f=s;"),
+        ("rim", "o=mul(m,p); v=n; u=normalize(e-p.xyz); k=(b+d*max(dot(n,l),0))*h; k.rgb+=h.rgb*pow(1-saturate(dot(n,normalize(e-p.xyz))),3); f=o.z;"),
+        ("added", "o=mul(m,p); v=n; u=e; k=c*b; k.rgb+=d.rgb; f=c.w;"),
+        ("added_attribute", "o=mul(m,p); v=n; u=e; k=h+b*dot(n,l); k.rgb+=c.rgb; f=o.w;"),
+        ("number_color", "o=mul(m,p); v=n; u=e; k=max(dot(n,l),0); k.rgb+=d.rgb*c.y; f=s;"),
+        ("dotted_color", "o=mul(m,p); v=n; u=e; k=dot(n,l); k.rgb+=d.rgb*c.y; f=s;"),
+        ("mixed_number", "o=mul(m,p); v=n; u=e; k=saturate(dot(n,l)); k.rgb=lerp(k.rgb,d.rgb,c.y); f=s;"),
+        ("tinted", "o=mul(m,p); v=n; u=e; k=c*dot(n,l); k.rgb*=d.rgb; f=s;"),
+        ("scaled_alpha", "o=mul(m,p); v=n; u=e; k=h+b*dot(n,l); k.a*=s; f=s;"),
     ):
         yield f"registers_{name}", "vertex", (
             "void main(float4 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, uniform float4x4 m, uniform float4x4 r, uniform float3x3 q, "
