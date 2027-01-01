@@ -267,7 +267,8 @@ static int copies_blank(Builder *b, const GxpIrOperation *op, unsigned lane) {
     const char *swz = src->swizzle;
     char c = !*swz ? "xyzw"[lane] : swz[1] ? swz[lane] : swz[0];
     unsigned n = c == 'w' ? 3 : (unsigned)(c - 'x');
-    return n < 4 && address(b, src->bank, src->value, n, half) && address(b, dst->bank, dst->value, lane, half) &&
+    int internal = dst->bank == GXP_BANK_INTERNAL && dst->value < 4;
+    return n < 4 && address(b, src->bank, src->value, n, half) && (internal || address(b, dst->bank, dst->value, lane, half)) &&
            !(b->filled[src->bank - GXP_BANK_TEMP][src->value + (n >> half)] & (half ? 1 << (n & 1) : 3));
 }
 
@@ -366,7 +367,7 @@ static int run(Builder *b, GxpBytes code) {
                     if (!(mask & (1u << lane))) continue;
                     ids[k][lane] = calculate(b, op, lane);
                     if (ids[k][lane]) continue;
-                    if ((packet.operation_count == 1 && copies_blank(b, op, lane)) || reads_unwritten(b, op, lane))
+                    if (copies_blank(b, op, lane) || reads_unwritten(b, op, lane))
                         blank[k] |= 1u << lane;
                     else missing = 1;
                 }

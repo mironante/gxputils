@@ -72,6 +72,15 @@ static int check_values(void) {
     CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count == 7);
     CHECK(v[2].kind == GXP_VALUE_GAP && v[2].instruction == 1);
 
+    /* One side of a dual instruction copies sa0.xyz to i0, where sa2 holds nothing. The next one copies i0.xy to o0.xy. */
+    put_instruction(b + 0xa0, UINT64_C(0x20842300ef950480));
+    put_instruction(b + 0xa8, UINT64_C(0x3800052103000f00));
+    CHECK(gxp_parse(&p, b, sizeof b) == GXP_SUCCESS);
+    CHECK(gxp_reconstruct(&p, v, 16, &count) == GXP_SUCCESS && count <= 16);
+    for (size_t i = 0; i < count; ++i) CHECK(v[i].kind != GXP_VALUE_GAP);
+    CHECK(v[count - 4].arguments[0] == 1 && v[count - 3].arguments[0] == 2);
+    put_instruction(b + 0xa0, mov | (UINT64_C(3) << 30) | (UINT64_C(4) << 35) | (3u << 24));
+
     /* COLOR0 reserves o4..o7. A shorter write must not shrink POSITION. */
     b[0xc1] = 8;
     uint64_t color = mov | (UINT64_C(3) << 30) | (2u << 18); /* sa0.xxxx */
