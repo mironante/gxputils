@@ -77,7 +77,7 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 
 ### Generated schedule cases
 
-`python tools/compare_pairs.py gxputils psp2cgc` compiles 2,253 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
+`python tools/compare_pairs.py gxputils psp2cgc` compiles 2,979 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
 
 | Family | Identical | Coverage |
 | --- | ---: | --- |
@@ -90,9 +90,10 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 | `flat_positions` | 40/41 | float2 positions, with and without a matrix |
 | `interfaces` | 142/180 | Vertex attributes and outputs in different orders |
 | `varyings` | 72/72 | COLOR and TEXCOORD inputs of all widths |
-| `samples` | 112/113 | One texture query with arithmetic or a varying |
+| `samples` | 113/113 | One texture query with arithmetic or a varying |
 | `branches` | 72/80 | Early returns, selected values and nested conditions |
 | `loops` | 97/99 | `while` loops updating one lane or a vector |
+| `vertex_outputs` | 595/726 | A position with two of coordinates, normals, colors and fog, in both orders |
 
 Use `--list` to print the differing sources. Most of them are vertex programs that pack several float2 and float3 attributes into their outputs. These compile to a correct program with another order of instructions.
 
@@ -365,6 +366,19 @@ When several statements change one value, a later one works in the registers of 
 Statements without a branch work in the registers of the variable when that takes no more instructions than a copy in an internal register: a statement on one lane counts one and on a vector two, a copy counts one and then one for every statement. In front of a block they always work in the registers that the block changes. A selection that a block changes is computed in an internal register and moved out.
 
 `a > b` is also `-b + a > 0`. The SDK uses this form when it leaves an operand in the place that it had in the test before, unless there is a branch between them.
+
+### Vertex programs
+
+The outputs of a vertex program are evaluated in the order of their last assignments, and the members of a returned struct in the order of their declaration. Plain copies of attributes come first and follow the output registers. Copies to outputs that begin at an odd register write the second part first.
+
+- A vector that a dot product reads stays in an internal register. It is copied to its output behind the last operation that reads it there.
+- An addition or a product that changes some lanes of an attribute, such as `p.xyz += n * s`, works in the loaded attribute when nothing else reads it.
+- `float4(a.xyz * b.xyz, c.w * d)` is one operation when its operands can be put side by side. Uniforms are put together in the secondary program for that.
+- The product with a constant last lane, such as `float4(c.rgb * k, 1)`, is one operation on four lanes when the vector is a whole variable.
+- The shared parts of `sin` and `cos` are computed in front of the position, even when the program assigns their output behind it. The dot product that joins the parts follows the order of the outputs. The copy of one part may be issued together with the first row of the matrix product.
+- When the internal registers are not enough, a loaded attribute gives its register back if only a copy of its last lane still needs it. The copy reads the attribute instead. If nothing helps, further attempts compute the last lanes of outputs on their own, and then write vectors to their outputs at once.
+
+A sample of 2,000 random vertex programs, which were not used to find these rules, contains 1,318 that match complete SDK files. The compiler refuses 11 of them. The others have another order of instructions or other registers and were evaluated against the source.
 
 ### Recorded expressions
 
