@@ -17,6 +17,7 @@ typedef struct {
     const Web *sum;    /* the first value that keeps out of it, also when a pair places it */
     struct { Web *web; const Web *of, *until; } ghosts[4]; /* registers that vectors had before they gave way to others: numbers stay out of them so long */
     unsigned haunted;
+    unsigned avoided;  /* internal registers that the other half of a pair reads */
 } Assign;
 
 static int reads_web(const Step *s, const Web *w) {
@@ -211,6 +212,7 @@ static unsigned steered_to(const Assign *a, const Web *w) {
 static int place_inside(const Assign *a, Web *w) {
     unsigned taken = taken_inside(a,w), r = 0, at = steered_to(a,w);
     if (a->color && w != a->color && w->born < a->color->born && (taken | 1u<<a->reserved) != 7) taken |= 1u<<a->reserved; /* it is taken when nothing else is left */
+    if ((taken | a->avoided) != 7) taken |= a->avoided;
     while (taken>>r & 1) ++r;
     if (at < 3 && !(taken>>at & 1)) r = at;
     if (w->host && w->host->placed && is_inside(w->host)) r = w->host->index;
@@ -503,7 +505,7 @@ static int shorten_load(Assign *a, Web *w) {
 static void leave_vector(Assign *a, const Web *w) {
     Hints *h = &a->cg->hints;
     const Web *best = NULL;
-    if (a->p->cg->fragment && !a->secondary && !h->settled && h->outside < 8) for (uint32_t i = 0; i < a->p->webs.count; ++i) {
+    if (!a->secondary && !h->settled && h->outside < 8) for (uint32_t i = 0; i < a->p->webs.count; ++i) {
         const Web *x = a->p->webs.items[i];
         int known = 0;
         if (!x->used || !is_inside(x) || (x != w && !(x->placed && overlap(w,x))) || !x->term || term_is_leaf(x->term) || x->term->width < 2) continue;
@@ -802,10 +804,11 @@ static int crosses_copy(const Step *z, const Step *copy) {
     return 0;
 }
 /* A dot product names what it reads outside of the internal registers first. */
-static void turn_dots(Instruction *pair) {
+static void turn_dots(Instruction *pair, int vertex) {
     for (unsigned n = 0; n < 2; ++n) {
         Source *s = pair[n].src;
-        if (pair[n].op != MOP_DOT || s[0].bank != BANK_INTERNAL || s[1].bank == BANK_INTERNAL || s[1].bank == BANK_CONSTANT) continue;
+        int negative = vertex && pair[n].op == MOP_DOT && s[0].bank == BANK_INTERNAL && s[1].bank == BANK_INTERNAL && s[1].negative && !s[0].negative; /* or the one with a sign */
+        if (!negative && (pair[n].op != MOP_DOT || s[0].bank != BANK_INTERNAL || s[1].bank == BANK_INTERNAL || s[1].bank == BANK_CONSTANT)) continue;
         Source x = s[0];
         s[0] = s[1];
         s[1] = x;
@@ -832,7 +835,7 @@ static void complete_pair(Assign *a, const Step *const *step, Instruction *pair)
         x->src[0].lane[lanes-1] = (uint8_t)(!last || from == x->src[0].lane[last-1] || from == LANE_W ? from : from+1);
         x->dst.mask = (uint8_t)((1u<<lanes)-1);
     }
-    if (!a->secondary) turn_dots(pair);
+    if (!a->secondary) turn_dots(pair,!a->p->cg->fragment);
     /* The factor with the sign of a product is the first one when it is read where it lies. */
     for (unsigned n = 0; n < 2; ++n) {
         Source *s = pair[n].src;
@@ -884,7 +887,7 @@ static int encodes(Assign *a, const Step *x, const Step *y, Web **loose, unsigne
     pair[0].dual = 1;
     for (unsigned i = n; i-- > 0;) { fixed[i]->bank = bank[i]; fixed[i]->index = index[i]; }
     if (a->p->cg->fragment) complete_pair(a,s,pair);
-    else if (!a->secondary) turn_dots(pair);
+    else if (!a->secondary) turn_dots(pair,1);
     return cg_encodes(a->cg,pair,a->secondary);
 }
 
@@ -992,10 +995,10 @@ static int depends(const Step *a, const Step *b) {
     return 0;
 }
 /* A pair reads before it writes. */
-static int blocks_pair(const Step *a, const Step *b) {
+static int blocks_pair(const Step *a, const Step *b, int lanes) {
     if (a->op == MOP_MOVE && b->op == MOP_MOVE) return 1;
     if (a->web && b->web && cells_meet(a->web,a->mask,b->web,b->mask)) return 1;
-    for (unsigned k = 0; k < 3; ++k) if (a->web && b->in[k].used && b->in[k].web && cells_meet(a->web,a->mask,b->in[k].web,a->web == b->in[k].web ? 15 : read_mask(b->in+k))) return 1;
+    for (unsigned k = 0; k < 3; ++k) if (a->web && b->in[k].used && b->in[k].web && cells_meet(a->web,a->mask,b->in[k].web,a->web == b->in[k].web && !lanes ? 15 : read_mask(b->in+k))) return 1;
     return 0;
 }
 static int is_part(const Step *s) { return s->web && lane_count(s->web->lanes) > lane_count(s->mask); }
@@ -1257,7 +1260,7 @@ static void learn_floats(Assign *a, uint32_t n) {
         ++seen;
         int length = product && y->op == MOP_RSQ && ends_normalize(of); /* that of the next vector */
         x.web = length ? &result : of->web;
-        if ((y->op != MOP_MOVE && !length) || blocks_pair(of,y) || is_matrix(s,m) || !joined(a,&x,y,&pair)) continue;
+        if ((y->op != MOP_MOVE && !length) || blocks_pair(of,y,0) || is_matrix(s,m) || !joined(a,&x,y,&pair)) continue;
         int blocked = 0;
         for (uint32_t z = n+1; z < m && !blocked; ++z) blocked = depends(s->items+z,y);
         if (blocked) continue;
@@ -1512,6 +1515,16 @@ static int repeats_number(const Step *s) {
     const Web *from = s->in[0].web;
     return s->op == MOP_MOVE && s->in[0].used && from && from->words == 1 && from->term && !term_is_leaf(from->term) && is_inside(s->web) && lane_count(s->mask) > 1;
 }
+/* The result of the half that stays in its place does not take a register that the other one, which has moved to it, reads. */
+static void avoid_other_half(Assign *a, const Pair *pair, const Web *w, const Web *stays) {
+    const Step *half[2] = {&pair->first,&pair->second};
+    a->avoided = 0;
+    if (a->p->cg->fragment || a->secondary || w->words != 1 || w != stays) return;
+    for (unsigned n = 0; n < 2; ++n) for (unsigned k = 0; k < 3 && half[n]->web == w; ++k) {
+        const Web *x = half[1-n]->in[k].used ? half[1-n]->in[k].web : NULL;
+        if (x && is_inside(x) && x->placed) a->avoided |= 1u<<x->index;
+    }
+}
 static void find_pairs(Assign *a) {
     Steps *s = a->steps;
     for (uint32_t i = 0; i < a->p->webs.count; ++i) if (!is_inside(a->p->webs.items[i]) || !a->p->webs.items[i]->lanes) a->p->webs.items[i]->lanes = 0;
@@ -1534,7 +1547,7 @@ static void find_pairs(Assign *a) {
                 if (ends_block(s->items+m)) break; /* internal registers do not outlast it */
                 if (s->items[m].dual) { ++m; ++seen; continue; }
                 if (s->items[m].kept && !is_inside(s->items[m].in[0].web)) continue;
-                ++seen;
+                seen += a->p->cg->fragment || a->secondary || m < n+3 || !s->items[m].term || s->items[m].term != s->items[m-1].term || s->items[m].term != s->items[m-2].term; /* three lanes of one operation count as two steps */
                 Pair pair;
                 const Step *x = loads ? &load : s->items+n, *y = s->items+m;
                 Step other;
@@ -1543,7 +1556,7 @@ static void find_pairs(Assign *a) {
                 int reuses = !down && reuses_lane(s,n,m,y);
                 if (reuses) { wide.mask = 7; x = &wide; }
                 if (row && !repeats_number(y)) continue;
-                if (blocks_pair(x,y) || is_matrix(s,m) || (down && begins_row(a,x)) || (!down && (opened_between(a,n,m) || is_lent(y)))) continue;
+                if (blocks_pair(x,y,!a->p->cg->fragment && !a->secondary) || is_matrix(s,m) || (down && begins_row(a,x)) || (!down && (opened_between(a,n,m) || is_lent(y)))) continue;
                 for (int form = 0; form < 2 && !found; ++form) { /* two ways to write the copy of an alpha */
                 Step all = *y;
                 if (!form) { /* a reciprocal root rather stands in an internal register beside a copy to all lanes */
@@ -1574,7 +1587,8 @@ static void find_pairs(Assign *a) {
                 }
                 unsigned done = a->p->cg->fragment && !a->secondary && place_encoded(a,&pair,0,down ? NULL : &moved,first) ? pair.count : 0;
                 if (!done && a->p->cg->fragment && !a->secondary && !fits_registers(a,first)) learn_register(a,&pair,down ? NULL : &moved,first);
-                while (done < pair.count && ((!down && pair.inside[done] == moved.web && place_beside(a,&moved,s->items[first].time)) || place_inside(a,pair.inside[done]))) ++done;
+                while (done < pair.count && (avoid_other_half(a,&pair,pair.inside[done],down ? NULL : x->web), (!down && pair.inside[done] == moved.web && place_beside(a,&moved,s->items[first].time)) || place_inside(a,pair.inside[done]))) ++done;
+                a->avoided = 0;
                 if (done == pair.count && (!keeps_writers(a,&pair) || (!a->p->cg->fragment && !a->secondary && !encodes(a,s->items+first,s->items+first+1,NULL,0,0)))) { /* also with the registers it has got */
                     while (done > 0) { --done; pair.inside[done]->bank = pair.inside[done]->either ? BANK_NONE : BANK_ANY; pair.inside[done]->placed = 0; }
                     memcpy(s->items,saved,s->count*sizeof *saved);
@@ -3081,7 +3095,7 @@ static void arrange_rows(Assign *a) {
 }
 
 void cg_assign(Program *p) {
-    Assign early = {p,p->cg,&p->early,1,NULL,0,NULL,{{NULL,NULL,NULL}},0}, main = {p,p->cg,&p->main,0,NULL,0,NULL,{{NULL,NULL,NULL}},0};
+    Assign early = {p,p->cg,&p->early,1,NULL,0,NULL,{{NULL,NULL,NULL}},0,0}, main = {p,p->cg,&p->main,0,NULL,0,NULL,{{NULL,NULL,NULL}},0,0};
     Assign *streams[2] = {&early,&main};
     for (unsigned n = 0; n < 2; ++n) {
         Assign *a = streams[n];

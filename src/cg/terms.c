@@ -1266,7 +1266,7 @@ static Term *joined_attribute(Program *p, const Term *t, unsigned *first) {
     for (unsigned k = 0; k < 2; ++k) {
         const Use *u = t->in+k, *o = t->in+1-k;
         unsigned l = 0;
-        if (u->of->kind != TERM_INPUT || u->of->width != 4 || u->negative || u->absolute || !(term_is_leaf(o->of) || term_is_uniform(o->of)) || o->of == u->of || (t->kind == TERM_MUL && o->negative) || o->absolute) continue;
+        if (u->of->kind != TERM_INPUT || u->of->width != 4 || u->negative || u->absolute || !(term_is_leaf(o->of) || (t->kind == TERM_MUL && t->width > 1 && o->of->width == 1 && term_is_uniform(o->of))) || o->of == u->of || (t->kind == TERM_MUL && o->negative) || o->absolute) continue;
         while (l < t->width && u->lane[l] == u->lane[0]+l && o->lane[l] < LANE_0) ++l;
         if (l < t->width || u->lane[0]+t->width > 4) continue;
         Use in[2];
@@ -1372,10 +1372,119 @@ static void share_attributes(Program *p) {
         }
     }
 }
+/* Three rows of a product with a matrix are read from the whole product when another operation reads all four. */
+static void share_rows(Program *p) {
+    Trims state = {p,{0}}, *s = &state;
+    for (uint32_t i = 0; i < p->results.count; ++i) for (unsigned k = 0; k < p->results.items[i].width; ++k) collect(s,p->results.items[i].lane[k].of);
+    for (uint32_t i = 0; i < s->list.count; ++i) {
+        Term *whole = (Term *)s->list.items[i].term;
+        int rows = whole->kind == TERM_JOIN && whole->width == 4 && whole->base == BASE_FLOAT;
+        for (unsigned l = 0; l < 4 && rows; ++l) rows = whole->in[l].of->kind == TERM_DOT && !whole->in[l].negative && !whole->in[l].absolute;
+        for (uint32_t n = 0; n < s->list.count && rows; ++n) {
+            const Term *part = s->list.items[n].term;
+            unsigned same = 0;
+            if (part == whole || part->kind != TERM_JOIN || part->width > 3) continue;
+            while (same < part->width && part->in[same].of == whole->in[same].of && part->in[same].negative == part->in[0].negative && !part->in[same].absolute) ++same;
+            if (same < part->width) continue;
+            for (uint32_t j = 0; j < s->list.count; ++j) for (unsigned k = 0; k < s->list.items[j].term->count; ++k) {
+                Use *u = ((Term *)s->list.items[j].term)->in+k;
+                if (u->of != part || (u->absolute && part->in[0].negative)) continue;
+                u->of = whole;
+                u->negative ^= part->in[0].negative;
+            }
+        }
+        for (uint32_t n = 0; n < p->results.count && rows; ++n) { /* so does an output */
+            Result *r = p->results.items+n;
+            unsigned same = 0;
+            while (same < r->width && r->lane[same].of == whole->in[same].of && !r->lane[same].lane && r->lane[same].negative == r->lane[0].negative && !r->lane[same].absolute) ++same;
+            for (unsigned l = 0; l < r->width && same == r->width && same > 1; ++l) { r->lane[l].of = whole; r->lane[l].lane = (uint8_t)l; }
+        }
+    }
+}
+/* The value that gives some of these lanes of an attribute new contents, or NULL. All lanes may have the same sign. */
+static const Term *changed_lanes(const Use *lanes, unsigned count, const Term **of) {
+    const Term *part = NULL;
+    *of = NULL;
+    for (unsigned l = 0; l < count; ++l) {
+        const Use *u = lanes+l;
+        if (u->negative != lanes->negative || u->absolute) return NULL;
+        if (u->of->kind == TERM_INPUT) {
+            if (u->lane[0] != l || u->of->width != 4 || u->of->base != BASE_FLOAT || (*of && *of != u->of)) return NULL;
+            *of = u->of;
+        } else if (term_is_leaf(u->of) || u->of->base != BASE_FLOAT || (part && part != u->of)) return NULL;
+        else part = u->of;
+    }
+    return *of ? part : NULL;
+}
+/* Whether lane l of x is what u reads: a changed lane or the same one of the attribute. */
+static int has_lane(const Term *x, unsigned l, const Use *u, const Term *of) {
+    unsigned first = 0;
+    if (u->of == x) return u->lane[0] == l;
+    if (x->kind == TERM_JOIN) return x->in[l].of == u->of && x->in[l].lane[0] == u->lane[0] && !x->in[l].negative && !x->in[l].absolute;
+    if (x->kind != TERM_MUL && x->kind != TERM_ADD) return 0;
+    for (unsigned k = 0; k < 2; ++k) if (u->of == of && x->in[k].of == of && x->in[k].lane[l] == l && !x->in[k].negative && x->in[1-k].lane[l] == (x->kind == TERM_MUL ? LANE_1 : LANE_0)) return 1;
+    return u->of != of && is_part_of(u->of,x,&first) && first+u->lane[0] == l;
+}
+/* The vector of four lanes that begins with these ones: one that is there, or one that is put together for the rows that read its lanes one by one. */
+static Term *whole_vector(Program *p, Trims *s, const Use *lanes, unsigned count, const Term *of) {
+    for (uint32_t n = 0; n < s->list.count; ++n) {
+        Term *x = (Term *)s->list.items[n].term;
+        int same = x->width == 4 && x->base == BASE_FLOAT && !term_is_leaf(x) && !term_is_uniform(x);
+        for (unsigned l = 0; l < count && same; ++l) same = has_lane(x,l,lanes+l,of);
+        if (same) return x;
+    }
+    for (uint32_t n = 0; n < s->list.count; ++n) {
+        Term *row = (Term *)s->list.items[n].term;
+        Use *factor[4], in[4];
+        uint8_t at[4] = {0};
+        unsigned rows = 0, seen = 0;
+        for (; rows < 4 && row && (factor[rows] = row_factor(row)) != NULL; row = row->kind == TERM_MAD && !row->in[2].negative && !row->in[2].absolute ? row->in[2].of : NULL) ++rows;
+        if (rows < 4 || row) continue;
+        memset(in,0,sizeof in);
+        for (unsigned l = 0; l < 4; ++l) {
+            if (l < count) { in[l].of = lanes[l].of; in[l].lane[0] = lanes[l].lane[0]; }
+            else { in[l].of = (Term *)of; in[l].lane[0] = (uint8_t)l; }
+        }
+        for (unsigned k = 0; k < 4; ++k) for (unsigned l = 0; l < 4; ++l) if (factor[k]->of == in[l].of && factor[k]->lane[0] == in[l].lane[0]) { seen |= 1u<<l; at[k] = (uint8_t)l; }
+        if (seen != 15) continue;
+        Term *whole = term_make(p,TERM_JOIN,BASE_FLOAT,4,in,4,lanes->of->place);
+        for (unsigned k = 0; k < 4; ++k) { factor[k]->of = whole; memset(factor[k]->lane,at[k],4); }
+        return whole;
+    }
+    return NULL;
+}
+/* Everything that reads a position which has changed in some lanes reads one vector. */
+static void share_vectors(Program *p) {
+    Trims state = {p,{0}}, *s = &state;
+    for (uint32_t i = 0; i < p->results.count; ++i) for (unsigned k = 0; k < p->results.items[i].width; ++k) collect(s,p->results.items[i].lane[k].of);
+    for (uint32_t i = 0; i < s->list.count; ++i) {
+        const Term *t = s->list.items[i].term, *of;
+        if (t->kind != TERM_JOIN || t->width != 3 || t->base != BASE_FLOAT || !changed_lanes(t->in,3,&of)) continue;
+        Term *whole = whole_vector(p,s,t->in,3,of);
+        for (uint32_t n = 0; n < s->list.count && whole; ++n) for (unsigned k = 0; k < s->list.items[n].term->count; ++k) {
+            Use *u = ((Term *)s->list.items[n].term)->in+k;
+            if (u->of != t || (u->absolute && t->in[0].negative)) continue;
+            u->of = whole;
+            u->negative ^= t->in[0].negative;
+        }
+    }
+    for (uint32_t i = 0; i < p->results.count; ++i) {
+        Result *r = p->results.items+i;
+        Use lanes[4];
+        const Term *of;
+        if (r->width < 3 || r->first) continue;
+        memset(lanes,0,sizeof lanes);
+        for (unsigned l = 0; l < r->width; ++l) { lanes[l].of = r->lane[l].of; lanes[l].lane[0] = r->lane[l].lane; lanes[l].negative = r->lane[l].negative; lanes[l].absolute = r->lane[l].absolute; }
+        if (!changed_lanes(lanes,r->width,&of) || lanes->negative) continue;
+        Term *whole = whole_vector(p,s,lanes,r->width,of);
+        for (unsigned l = 0; l < r->width && whole; ++l) { r->lane[l].of = whole; r->lane[l].lane = (uint8_t)l; }
+    }
+}
 void cg_fold_matrices(Program *p) {
     if (!p->cg->fragment && !p->cg->hints.single) { /* which needs a register more at times */
         join_attributes(p);
         share_attributes(p);
+        share_vectors(p);
     }
     for (uint32_t i = 0; i < p->results.count; ++i) {
         Result *r = p->results.items+i;
@@ -1385,6 +1494,7 @@ void cg_fold_matrices(Program *p) {
         for (; l < 4 && !r->lane[l].lane && !r->lane[l].negative && !r->lane[l].absolute && r->lane[l].of->kind == TERM_DOT; ++l) value[l] = r->lane[l].of;
         if (l == 4 && transformed(p,value)) for (l = 0; l < 4; ++l) r->lane[l].of = value[l];
     }
+    if (!p->cg->fragment) share_rows(p);
 }
 
 void cg_trim(Program *p) {
