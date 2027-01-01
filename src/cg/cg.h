@@ -188,6 +188,8 @@ typedef struct {
     uint8_t steered; /* vectors that an instruction pair needs in a certain internal register */
     struct { uint32_t key; uint8_t at; } steers[8];
     uint8_t direct;  /* a color leaves its internal register at once, because numbers that make room for it do not help in the end */
+    uint8_t ordered; /* the outputs of a vertex program in the order of their evaluation, in which the secondary program computes what they read */
+    uint8_t order[16];
 } Hints;
 
 struct Cg {

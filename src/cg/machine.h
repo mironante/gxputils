@@ -68,6 +68,7 @@ typedef struct {
     uint8_t sync;       /* pixels of a quad meet here: of a branch, or of a derivative behind one, where the word before it says so */
     uint8_t row;        /* place in the vector */
     uint16_t vector;    /* not zero for parts of a vector, which keep their order */
+    uint8_t trails;     /* the second half of a uniform color, which does not move in front of a matrix product to join the first one */
     uint8_t dimension;  /* of a SAMPLE: 0 for 1D, 1 for 2D, 2 for cubes */
     uint8_t halved;     /* SAMPLE with a half coordinate */
     uint8_t width;      /* lanes that a SAMPLE has to deliver */

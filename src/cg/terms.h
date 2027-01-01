@@ -224,6 +224,8 @@ struct Term {
     uint8_t halved;     /* an approved multiply-add of leaves, see select.c */
     uint8_t turned, shaped;
     uint8_t inside;     /* a join that stays in an internal register */
+    uint8_t beside_last; /* of a join: the other factor of a number beside the last lane of a variable. Its halves have registers of their own */
+    uint8_t shares_last; /* of a join of uniforms: others read its last lane, but nothing else the first ones, so that it needs no register of its own */
     uint8_t starts;     /* a test that is the first part of a condition */
     uint8_t branches;   /* a test in front of a branch */
     uint8_t loads;      /* of such a join: one more than the operand of its operation on three lanes that is loaded into it with the last lane */

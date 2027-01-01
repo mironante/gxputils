@@ -296,7 +296,7 @@ Instruction cg_form(const Step *step, int paired) {
     int down = 0, moves;
     if (!paired) choose(&form);
     else if ((form.op == MOP_MUL || form.op == MOP_ADD) && (form.mask & 7) == 7 && !form.in[0].negative && !is_second(&form,1) && is_second(&form,0)) exchange(&form);
-    else if (form.op == MOP_MUL && form.mask == 15 && !form.in[0].negative && !form.in[1].negative && form.in[0].web && form.in[1].web && form.in[0].lane[3] > LANE_W && form.in[1].lane[3] == LANE_W && is_second(&form,1)) exchange(&form); /* only the last source of a pair has constants beside lanes */
+    else if (form.op == MOP_MUL && form.mask == 15 && !form.in[0].negative && !form.in[1].negative && form.in[0].web && form.in[1].web && form.in[0].lane[3] > LANE_W && form.in[1].lane[3] == LANE_W && is_second(&form,1) && !(form.in[0].web->bank == BANK_PA && is_inside(form.in+1))) exchange(&form); /* only the last source of a pair has constants beside lanes */
     else if (s->op == MOP_MAD && s->in[0].negative != s->in[1].negative) { /* the sign is that of the second source */
         exchange(&form);
         form.in[0].negative = 0;
@@ -313,6 +313,7 @@ Instruction cg_form(const Step *step, int paired) {
     out.matrix = s->matrix;
     out.edge = s->term && s->term->edge && s->term->edge != 3;
     out.vector = s->vector;
+    out.trails = s->term && s->term->edge == 4;
     out.row = s->row;
     if (s->op == MOP_NOP || s->op == MOP_KILL || s->op == MOP_BRANCH) return out;
     if (s->op == MOP_TEST && !s->web) {
@@ -486,6 +487,15 @@ Instruction cg_form(const Step *step, int paired) {
         }
         if (s->op == MOP_PACK && s->term && s->term->loose && out.dst.mask == 12) x->lane[2] = LANE_X;
         x->index = (uint16_t)base;
+        if (!k && !paired && open && s->op != MOP_MAD && s->web && s->web->term && s->web->term->beside_last && s->web->term->width == 2 && s->web->bank == BANK_SA && out.dst.mask == 2 && x->lane[1] <= LANE_Y) { /* beside the third lane of a color */
+            x->lane[0] = (uint8_t)(x->lane[1]+2);
+            x->lane[2] = x->lane[3] = x->lane[1];
+            if (x->lane[1] == LANE_Y && !r->negative) x->lane[0] = x->lane[2] = x->lane[3] = LANE_0;
+        }
+        if (!k && !paired && open && s->op != MOP_MAD && s->web && out.dst.mask == 2 && x->lane[1] <= LANE_W && ((s->web->bank == BANK_SA && s->web->words == 1 && s->web->index & 1) || (r->web->placed && r->web->bank == BANK_SA && r->web->words == 1 && r->web->index & 1))) { /* a number in the second lane of a pair */
+            if ((s->op == MOP_MUL || s->op == MOP_ADD) && !r->negative) memset(x->lane,x->lane[1],4);
+            else for (unsigned l = 0; l < 4; ++l) x->lane[l] = (uint8_t)(l || x->lane[1] > LANE_Y ? x->lane[1] : x->lane[1]+2u);
+        }
         if (s->joined && !(s->term && s->term->firm && s->term->width == 1) && !paired && !k && open && !single && s->op != MOP_MAD && out.dst.mask == 2) complete_joined(s,x->lane);
         if (s->term && (s->term->sampled || (s->term->kind == TERM_ONE && s->web && !s->web->half && s->web->coordinate)) && !paired && !k && s->op >= MOP_MUL && s->op <= MOP_MAX && (out.dst.mask == 1 || out.dst.mask == 2)) complete_sampled(s,x->lane,(unsigned)top);
         if (r->lowest && out.dst.mask == 2 && !paired && open) memset(x->lane,x->lane[top],4); /* the lane that it reads is repeated */

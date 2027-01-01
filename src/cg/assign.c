@@ -1946,6 +1946,7 @@ static int is_separable(const Assign *a, Web *w) {
     }
     for (uint32_t i = 0; i < a->steps->count && !a->p->cg->fragment && !a->secondary && w->words == 4; ++i) { /* a whole uniform in the last lane */
         const Step *x = a->steps->items+i;
+        if (x->web == w && w->term && w->term->beside_last) break;
         if (x->web == w && x->op == MOP_MOVE && x->mask == 8 && x->in[0].web && x->in[0].web->bank == BANK_SA && !x->in[0].web->literal && x->in[0].web->term && x->in[0].web->term->width == 1) return 0;
     }
     for (uint32_t i = 0; i < a->steps->count && !a->p->cg->fragment && w->words == 4; ++i) if (a->steps->items[i].web == w) { /* the rows of a product with a matrix lie together */
@@ -2105,10 +2106,36 @@ static int home_of_pair(const Registers *r, const Web *w, const Span *s, unsigne
             if ((at & 1) != l || (x->mask>>(first+(l^1)) & 1)) continue;
             at &= ~1u;
             for (uint32_t k = 0; k < a->steps->count; ++k) if (a->steps->items[k].web == w && a->steps->items[k].mask>>(first+(l^1)) & 1 && a->steps->items[k].in[0].web && a->steps->items[k].in[0].web->literal) return -1; /* a constant does not change the attribute */
-            if (is_word_free(r->file[0]+at+(l^1),w,s,first+(l^1),0)) return (int)at;
+            if (at+2 <= r->words && is_word_free(r->file[0]+at+(l^1),w,s,first+(l^1),0)) return (int)at;
         }
     }
     return -1;
+}
+/* The registers of an attribute whose last lane is that of w already when the first one is free, or -1. */
+static int home_of_last(const Registers *r, const Web *w, const Span *s) {
+    const Assign *a = r->a;
+    if (a->secondary || a->p->cg->fragment || w->half || w->words != 4 || !w->term || w->term->kind != TERM_JOIN || w->term->live != 9) return -1;
+    for (uint32_t i = 0; i < a->steps->count; ++i) {
+        const Step *x = a->steps->items+i;
+        const Read *q = x->in;
+        if (x->web != w || x->mask != 8 || !q->web || q->web->bank != BANK_PA || q->web->placed || q->web->half || q->negative || q->absolute || q->lane[3] != LANE_W || q->web->index & 1) continue;
+        if (is_word_free(r->file[0]+q->web->index,w,s,0,0)) return q->web->index;
+    }
+    return -1;
+}
+/* A number of the secondary program is computed in the lane in which the main program reads it: whether that is the second one of a register pair. */
+static int feeds_second_lanes(const Assign *a, const Web *w) {
+    unsigned copies = 0;
+    if (!a->secondary || a->p->cg->fragment || w->half || w->words != 1 || w->flag || !w->term || w->term->width != 1 ) return 0;
+    for (uint32_t i = 0; i < a->steps->count; ++i) for (unsigned k = 0; k < 3; ++k) if (a->steps->items[i].in[k].used && a->steps->items[i].in[k].web == w) return 0;
+    for (uint32_t i = 0; i < a->p->main.count; ++i) for (unsigned k = 0; k < 3; ++k) {
+        const Step *x = a->p->main.items+i;
+        if (!x->in[k].used || x->in[k].web != w) continue;
+        int lane = x->mask == 1 ? 0 : x->mask == 2 ? 1 : x->mask == 4 ? 2 : x->mask == 8 ? 3 : -1;
+        if (lane < 0 || !x->web || is_function(x->op) || x->op == MOP_DOT || !(((x->web->bank == BANK_OUTPUT ? x->web->index : 0)+lane) & 1)) return 0;
+        ++copies;
+    }
+    return copies > 0;
 }
 static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
     Assign *a = r->a;
@@ -2117,7 +2144,7 @@ static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
     int near = first ? -1 : near_reader(r,w,&s,&file);
     int there = w->settled == 1 ? stays(a,w,first,count) : w->settled && !first ? pair_home(a,w) : -1;
     if (near < 0 && !first && count == 4) near = home_of(a,w);
-    int home = count == 2 ? home_of_pair(r,w,&s,first) : -1;
+    int home = count == 2 ? home_of_pair(r,w,&s,first) : count == 4 ? home_of_last(r,w,&s) : -1;
     int loose = count == 1 && (a->p->cg->fragment || a->secondary) && !w->even && !w->parted; /* results of the scalar unit lie in any word */
     for (uint32_t i = 0; i < a->steps->count && loose; ++i) {
         const Step *x = a->steps->items+i;
@@ -2135,7 +2162,7 @@ static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
     for (unsigned f = file; f < 3; ++f) {
         if (f == 1 && !a->secondary && !a->p->cg->fragment && !fits_output(a,w)) continue;
         unsigned limit = f == 1 ? r->outputs : f || a->secondary ? MAX_WORDS : r->words;
-        for (unsigned at = home >= 0 && !f ? (unsigned)home : near > 0 && f == file ? (unsigned)near : w->term && w->term->added && !(w->term->added & 1); at+count <= limit; at += loose ? 1 : 2) {
+        for (unsigned at = home >= 0 && !f ? (unsigned)home : near > 0 && f == file ? (unsigned)near : (w->term && w->term->added && !(w->term->added & 1)) || (count == 1 && !f && feeds_second_lanes(a,w)); at+count <= limit; at += loose ? 1 : 2) {
             int good = 1;
             for (unsigned k = 0; k < count && good; ++k) good = is_word_free(r->file[f]+at+k,w,&s,first+k,!f && is_there(a,w,first+k,at+k)) || (home >= 0 && !f && at == (unsigned)home);
             if (good && !f && a->secondary && count == 4 && !w->half && a->p->cg->fragment) good = (w->term && w->term->kind == TERM_JOIN && !w->last) || !reads_upper(a,w,at+2);
@@ -2509,6 +2536,10 @@ static void place_webs(Registers *r) {
         return;
     }
     for (uint32_t i = 0; i < list.count; ++i) if (list.items[i]->settled == 2) place_lanes(r,list.items[i],0,2);
+    for (uint32_t i = list.count; i-- > 0 && !a->secondary && !a->p->cg->fragment;) { /* a group of four with a gap comes before all pairs */
+        Web *w = list.items[i];
+        if (!w->parted && !w->placed && w->words == 4 && w->term && w->term->kind == TERM_JOIN && w->term->live == 9) { place_lanes(r,w,0,4); w->chained = 2; }
+    }
     for (unsigned turn = 0; turn < 2; ++turn) for (uint32_t i = list.count; i-- > 0;) { /* pairs that keep their registers come first */
         Web *w = list.items[i];
         if (w->parted && !w->placed && w->settled < 2 && turn == !(w->settled && stays(a,w,2,w->words-2u) >= 0)) place_lanes(r,w,2,w->words-2u);

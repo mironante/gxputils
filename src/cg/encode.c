@@ -1266,9 +1266,10 @@ static unsigned gather(const Encoder *e, Word *w, uint32_t count, int saved) {
     unsigned moved = 0, used, mode;
     Increments need = default_increments;
     unsigned n = run_length(e,w,count,&need,&used,&mode);
-    if (w->layout != WORD_MOVE && w->layout != WORD_DOT && w->layout != WORD_MAD && !(w->layout == WORD_PACK && (e->cg->fragment ? n > 1 : n == 1 && saved > 0 && w->first >= 0 && e->in[w->first].dst.bank == BANK_INTERNAL))) return 0;
+    if (w->layout != WORD_MOVE && w->layout != WORD_DOT && w->layout != WORD_MAD && !(w->layout == WORD_BIT && !e->cg->fragment) && !(w->layout == WORD_PACK && (e->cg->fragment ? n > 1 : n == 1 && saved > 0 && w->first >= 0 && e->in[w->first].dst.bank == BANK_INTERNAL))) return 0;
     for (uint32_t u = n+1; u < count && n < 4; ++u) {
         int blocked = w[u].layout != w->layout || w[u].issues != 1;
+        for (uint32_t k = n; k < u && !blocked && !e->cg->fragment && w->layout == WORD_MOVE && w[u].first >= 0 && e->in[w[u].first].trails; ++k) blocked = w[k].layout == WORD_DOT;
         for (uint32_t v = n; v < u && !blocked; ++v) blocked = w[v].first >= 0 && e->in[w[v].first].when; /* no word passes one with a predicate */
         for (uint32_t v = n; v < u && !blocked; ++v) blocked = words_conflict(e,w+v,w+u) || keeps_order(e,w+v,w+u);
         if (blocked) continue;
