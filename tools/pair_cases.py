@@ -5,6 +5,7 @@ one varies a single decision of the SDK compiler, such as operand order, lane
 selection or register placement. Names count the cases of a family and enter
 the binaries, so record the digests again after changing a family.
 """
+import re
 from itertools import combinations, permutations, product
 
 LANES = "xyzw"
@@ -273,8 +274,43 @@ def vertex_outputs():
                                      f"{{ {place} {pair[0]} {pair[1]} }}")
 
 
+def vertex_program(text):
+    """A vertex program with the inputs, uniforms and outputs that its statements name."""
+    inputs = {"p": "float4 p : POSITION", "n": "float3 n : NORMAL", "uv": "float2 uv : TEXCOORD0", "c": "float4 c : COLOR0"}
+    uniforms = {"m": "float4x4", "q": "float3x3", "b": "float4", "d": "float4", "h": "float4", "l": "float3", "e": "float3", "g": "float2", "s": "float"}
+    outputs = {"k": "float4 k : COLOR0", "t": "float2 t : TEXCOORD0", "v": "float3 v : TEXCOORD1", "w": "float3 w : TEXCOORD2", "f": "float f : TEXCOORD3"}
+    names = set(re.findall(r"(?<![\w.])[a-z]+", text))
+    written = set(re.findall(r"(?<![\w.])([a-z]+)(?:\.\w+)?\s*[-+*]?=", text))
+    parameters = [inputs[x] for x in inputs if x == "p" or x in names] + [f"uniform {t} {x}" for x, t in uniforms.items() if x in names]
+    return "vertex", f"void main({', '.join(parameters + ['out float4 o : POSITION'] + ['out ' + outputs[x] for x in outputs if x in written])}) {{ {text} }}"
+
+
+def vertex_forms():
+    """Numbers beside an alpha, attributes that change before the position reads them, copied attributes and reflections."""
+    place = "o=mul(m,p); "
+    for light, alpha in product(("dot(n,l)", "max(dot(n,l),0)", "dot(n,l)*s", "dot(n,l)*0.5+0.5", "uv.x*s", "uv.x+s"),
+                                ("s", "c.a", "b.w", "c.x", "c.a*s", "c.a*b.x", "c.a+b.x", "1")):
+        yield vertex_program(f"{place}k.rgb={light}; k.a={alpha};")
+    for change, transform, rest in product(("p.xyz*=s;", "p.xyz*=b.xyz;", "p.xy+=g;", "p.y+=s;", "p.xyz+=n*s;", "p.xyz=p.xyz*b.xyz+d.xyz;"),
+                                           ("mul(m,p)", "mul(p,m)", "mul(m,float4(p.xyz,1))"),
+                                           ("", " v=p.xyz;", " v=e-p.xyz;", " k=c*s;", " v=mul(q,n);", " v=normalize(mul(q,n));", " t=uv*s; v=n;")):
+        yield vertex_program(f"{change} o={transform};{rest}")
+    copies = ("k=c;", "k=p;", "v=n;", "v=p.xyz;", "t=uv;", "t=p.xy;", "t=p.zw;", "f=p.x;", "f=uv.y;", "f=dot(n,l);", "f=uv.x*s;")
+    for first, second in combinations(copies, 2):
+        if first[0] != second[0]:
+            yield vertex_program(place + f"{first} {second}")
+    for normal, view, text in product(("n", "mul(q,n)", "normalize(n)"), ("v", "w"), ("reflect(-view,normal)", "reflect(view,normal)", "normal*dot(view,normal)")):
+        other = "vw"[view == "v"]
+        yield vertex_program(f"{place}float3 view=e-p.xyz; float3 normal={normal}; {view}=view; {other}={text};")
+        yield vertex_program(f"{place}float3 view=e-p.xyz; float3 normal={normal}; {view}=view; {other}=c.xyz; k.rgb={text}; k.a=s;")
+    for fog, rest in product(("f=o.w;", "f=o.w*h.x+h.y;", "f=saturate((o.w-h.x)*h.y);", "f=o.z*h.x;"),
+                             ("k=b+d*dot(mul(q,n),l);", "k=b+d*max(dot(normalize(n),l),0);", "v=normalize(mul(q,n));", "v=e-p.xyz;")):
+        yield vertex_program(f"{place}{rest} {fog}")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
-            samples, branches, loops, vertex_outputs)
+            samples, branches, loops, vertex_outputs,
+            vertex_forms)
 
 
 def cases():

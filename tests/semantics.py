@@ -675,6 +675,12 @@ def sources():
         ("outline", "p.xyz+=n*s; o=mul(m,p); v=e-p.xyz; k=b+d*max(dot(n,l),0); t=uv;"),
         ("outline_wave", "p.xyz+=n*s; o=mul(m,p); v=normalize(e-p.xyz); k=c; t=float2(sin(uv.x+s),uv.y);"),
         ("mirror", "p.xyz*=s; o=mul(m,p); v=reflect(p.xyz-e,n); k=c; t=uv;"),
+        # The view vector lies in an output that begins with the second lane of a register pair, and a sum reads two lanes of it.
+        ("mirror_normal", "o=mul(m,p); float3 w=mul(q,n); float3 g=e-p.xyz; t=uv; k.rgb=reflect(-g,w); k.a=s; v=g;"),
+        ("mirror_plus", "o=mul(p,m); float3 g=e-p.xyz; v=g; k.rgb=reflect(g,normalize(n)); k.a=c.a*s; t=uv;"),
+        # One number fills three lanes beside an alpha, and a row of the position is needed again.
+        ("number_fog", "p.xyz+=n*s; o=mul(m,p); k.rgb=max(dot(normalize(mul(q,n)),l),0); k.a=c.a; t=float2(o.w*h.x+h.y,o.z); v=p.xyz;"),
+        ("number_alpha", "p.xy*=a.xy; o=mul(p,m); k.rgb=dot(n,l)*0.5+0.5; k.a=c.a*s; t=p.zw; v=p.xyz;"),
         ("wave", "p.y+=sin(p.x*h.x+s)*h.y; o=mul(m,p); k=c*b; t=uv; v=n;"),
         ("turn", "o=mul(m,p); float2 w=uv-0.5; t=float2(w.x*cos(s)-w.y*sin(s),w.x*sin(s)+w.y*cos(s))+0.5; k=c; v=n;"),
         ("order", "k=float4(c.rgb*b.rgb,c.a*s); t=float2(uv.x,1-uv.y); v=mul(q,n); o=mul(p,m);"),
