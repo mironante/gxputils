@@ -77,7 +77,7 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 
 ### Generated schedule cases
 
-`python tools/compare_pairs.py gxputils psp2cgc` compiles 3,388 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
+`python tools/compare_pairs.py gxputils psp2cgc` compiles 3,650 [generated sources](../tools/pair_cases.py) with both compilers and compares complete files. Each family varies one decision of the SDK compiler.
 
 | Family | Identical | Coverage |
 | --- | ---: | --- |
@@ -93,9 +93,10 @@ The `independent_sdk_parity` test compiles from the temporary directory using on
 | `samples` | 113/113 | One texture query with arithmetic or a varying |
 | `branches` | 72/80 | Early returns, selected values and nested conditions |
 | `loops` | 97/99 | `while` loops updating one lane or a vector |
-| `vertex_outputs` | 634/726 | A position with two of coordinates, normals, colors and fog, in both orders |
+| `vertex_outputs` | 640/726 | A position with two of coordinates, normals, colors and fog, in both orders |
 | `vertex_forms` | 222/270 | Numbers beside an alpha, changed positions, copied attributes, reflections and fog |
 | `vertex_views` | 112/139 | View vectors from a world position, changed positions beside a normal, lit colors with a scaled alpha |
+| `vertex_colors` | 217/262 | Lit and plain colors with an alpha of their own, in different places of the program |
 
 Use `--list` to print the differing sources. Most of them are vertex programs that pack several float2 and float3 attributes into their outputs. These compile to a correct program with another order of instructions.
 
@@ -378,14 +379,18 @@ The outputs of a vertex program are evaluated in the order of their last assignm
 - When a rotated normal and such a position are read several times, the position comes first. It waits for the normal when more operations follow the normal than the position, and at least four. Something else that reads the uniform `s` as well also makes it wait, unless rows of the normal's matrix are read elsewhere.
 - All readers of a partly changed position, such as a matrix product and `eye - p.xyz`, read one vector. Three rows of a product are read from the vector of all four when something reads that one, for example `w.xyz` beside `mul(vp, w)`.
 - A vector that is subtracted from a uniform or reflected is put together before the difference, and the sign belongs to the first factor. A view vector from matrix rows follows the rotated normal.
-- One number in three lanes beside an alpha is computed once for each register pair. Beside the last lane of a variable, as in `k.rgb = d; k.a = c.a`, it is computed in the third lane and copied from there, except for a dot product. Beside a scaled alpha only the last operation fills the three lanes, and `c.a * s` joins the halves. In `k.rgb = (c * u * d).rgb; k.a = c.a * s` the variables are multiplied first, and the number `d` shares a vector with `s`.
+- One number in three lanes beside an alpha is computed once for each register pair. Beside the last lane of a variable, as in `k.rgb = d; k.a = c.a`, it is computed in the third lane and copied from there, except for a dot product. Beside a scaled alpha only the last operation fills the three lanes.
+- A color and an alpha that both are products, or both are sums, are one operation on four lanes, also when only uniforms give the alpha. In `k.rgb = c.rgb * d; k.a = c.a * s` the variable stays whole and the number `d` goes with `s`. In `(c * d).rgb` the number goes with the last lane instead: it is computed in the first lane of a register group whose last lane is `c.a`, and read as `xx` and `xw`. A factor of the alpha that the program has read before goes to the other side. In `(c * u * d).rgb` the variables are multiplied first.
+- `float4(u.rgb, s)` and products of uniform colors are put together in the secondary program. The second half of such a color is copied behind everything else when attributes are copied too.
+- A color beside the plain last lane of a uniform, as in `k.a = u.a`, waits for its turn when nothing else reads that uniform. In all other outputs a computed uniform vector needs a register like an attribute, which decides the order of the outputs.
+- The secondary program computes its values in the order in which the outputs that read them are evaluated, each one in the lane that its reader needs. The compiler knows that order after the first attempt and uses it in a second one.
 - Lanes of an attribute that change their place are copied from the loaded attribute when there is one.
 - `float4(a.xyz * b.xyz, c.w * d)` is one operation when its operands can be put side by side. Uniforms are put together in the secondary program for that.
 - The product with a constant last lane, such as `float4(c.rgb * k, 1)`, is one operation on four lanes when the vector is a whole variable.
 - The shared parts of `sin` and `cos` are computed in front of the position, even when the program assigns their output behind it. The dot product that joins the parts follows the order of the outputs. The copy of one part may be issued together with the first row of the matrix product.
 - When the internal registers are not enough, a loaded attribute gives its register back if only a copy of its last lane still needs it. The copy reads the attribute instead. If that is not enough, the vector that is needed longest is computed in the registers of attributes that nothing reads any more. If nothing helps, further attempts compute the last lanes of outputs on their own, and then write vectors to their outputs at once.
 
-A sample of 1,000 random vertex programs, which were not used to find these rules, contains 791 that match complete SDK files. The compiler refuses none of them. The others have another order of instructions or other registers and were evaluated against the source.
+A sample of 1,000 random vertex programs, which were not used to find these rules, contains 804 that match complete SDK files. The compiler refuses none of them. In another sample of 1,000 lit programs, whose alphas and light colors also come from uniforms, 723 match. The others have another order of instructions or other registers and were evaluated against the source.
 
 ### Recorded expressions
 
