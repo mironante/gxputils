@@ -696,6 +696,19 @@ def sources():
         "uniform float3 l, uniform float3 e, uniform float s, out float4 o : POSITION, out float4 k : COLOR0, out float3 t : TEXCOORD0, "
         "out float3 v : TEXCOORD1) { p.xyz*=s; o=mul(m,float4(p.xyz,1)); float3 w=normalize(n); float3 g=e-p.xyz; t=g; v=reflect(-g,w); "
         "k=float4((b+d*saturate(dot(w,l))).rgb,c.a*s); }")
+    # More vectors than internal registers. Some wait in the registers of attributes or outputs and are loaded again.
+    for name, text in (
+        ("lights", "float4 a=mul(r,p); o=mul(m,a); float3 w=normalize(mul(q,n)); float3 g=normalize(e-a.xyz); v=w; u=g; "
+                   "k=float4((b+d*max(dot(w,l),0)).rgb,c.a); k.rgb+=b.rgb*pow(1-saturate(dot(w,g)),3); f=o.z;"),
+        ("mirror", "p.xyz*=s; o=mul(m,p); float3 w=normalize(n); float3 g=e-p.xyz; v=reflect(-g,w); u=w; k=float4((c*b*saturate(dot(w,l))).rgb,c.a*s); f=o.w;"),
+        ("world_mirror", "p.xy+=h.xy*s; float4 a=mul(r,p); o=mul(m,a); float3 w=mul(q,n); float3 g=e-a.xyz; v=g; u=reflect(-g,w); "
+                         "k=float4((c*b*(dot(w,l)*0.5+0.5)).rgb,c.a*s); f=exp(-o.w*h.z);"),
+        ("colored", "p.xyz+=n*s; o=mul(m,p); float3 w=normalize(n); v=w; u=p.xyz; k.rgb=(c*(b+d*(dot(w,l)*0.5+0.5))).rgb; k.a=c.a*s; f=saturate((o.w-h.x)*h.y);"),
+    ):
+        yield f"registers_{name}", "vertex", (
+            "void main(float4 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, uniform float4x4 m, uniform float4x4 r, uniform float3x3 q, "
+            "uniform float4 b, uniform float4 d, uniform float4 h, uniform float3 l, uniform float3 e, uniform float s, "
+            f"out float4 o : POSITION, out float3 v : TEXCOORD0, out float3 u : TEXCOORD1, out float4 k : COLOR0, out float f : TEXCOORD2) {{ {text} }}")
     yield "chained_lookups", "fragment", fragment("float2 g=uv; " + "g=tex2D(s,g+g.yx*0.5).xy; "*4 + "return float4(g,a.xy);", 2, True)
     for name, text in (
         ("texel", "if (b.x>0) return tex2D(s,uv)*a; return b;"),

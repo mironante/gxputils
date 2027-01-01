@@ -277,7 +277,7 @@ def vertex_outputs():
 def vertex_program(text):
     """A vertex program with the inputs, uniforms and outputs that its statements name."""
     inputs = {"p": "float4 p : POSITION", "n": "float3 n : NORMAL", "uv": "float2 uv : TEXCOORD0", "c": "float4 c : COLOR0"}
-    uniforms = {"m": "float4x4", "q": "float3x3", "b": "float4", "d": "float4", "h": "float4", "l": "float3", "e": "float3", "g": "float2", "s": "float"}
+    uniforms = {"m": "float4x4", "r": "float4x4", "q": "float3x3", "b": "float4", "d": "float4", "h": "float4", "l": "float3", "e": "float3", "g": "float2", "s": "float"}
     outputs = {"k": "float4 k : COLOR0", "t": "float2 t : TEXCOORD0", "v": "float3 v : TEXCOORD1", "w": "float3 w : TEXCOORD2", "f": "float f : TEXCOORD3"}
     names = set(re.findall(r"(?<![\w.])[a-z]+", text))
     written = set(re.findall(r"(?<![\w.])([a-z]+)(?:\.\w+)?\s*[-+*]?=", text))
@@ -308,9 +308,26 @@ def vertex_forms():
         yield vertex_program(f"{place}{rest} {fog}")
 
 
+def vertex_views():
+    """View vectors from a world position, the order of a changed position and a normal, and lit colors with a scaled alpha."""
+    world = "float4 a=mul(r,p); o=mul(m,a); float3 view=e-a.xyz; "
+    for text, fog in product(("v=view;", "v=normalize(view);", "v=reflect(-view,n);", "v=reflect(-view,normalize(n));", "v=reflect(-view,mul(q,n));",
+                              "v=reflect(-view,normalize(mul(q,n)));", "v=n; w=view;", "v=mul(q,n); w=view;", "v=view; w=reflect(-view,normalize(n));"),
+                             ("", " f=o.z;", " f=o.w*h.x+h.y;", " f=exp(-o.w*h.x);", " f=saturate((o.w-h.x)*h.y);")):
+        yield vertex_program(world + text + fog)
+    for change, text in product(("p.xyz+=n*s;", "p.xy+=g;", "p.xy+=g*s;", "p.xyz*=s;", "p.y+=uv.x*s;", "p.xy=p.xy*g+b.xy;"),
+                                ("v=normal*dot(normal,normal);", "v=normalize(normal);", "f=dot(normalize(normal),l);", "k=max(dot(normalize(normal),l),0);",
+                                 "k=c*max(dot(normalize(normal),l),0);", "v=normalize(normal); t=uv*s;", "v=normalize(normal); t=uv*g;")):
+        yield vertex_program(f"{change} float3 normal=mul(q,n); o=mul(m,p); {text}")
+    for change, transform, text in product(("p.xy+=g;", "p.xy+=g*s;", "p.xyz+=n*s;", "p.xyz+=b.xyz*s;"), ("mul(m,p)", "mul(p,m)"), ("v=p.xyz;", "v=e-p.xyz;", "k=p;")):
+        yield vertex_program(f"{change} o={transform}; {text}")
+    for light, color, alpha in product(("dot(n,l)", "max(dot(n,l),0)", "(dot(n,l)*0.5+0.5)"), ("c.rgb*{}", "b.rgb*{}", "(c*b*{}).rgb", "(b+d*{}).rgb"), ("c.a*s", "s", "c.a")):
+        yield vertex_program(f"o=mul(m,p); k.rgb={color.format(light)}; k.a={alpha};")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
             samples, branches, loops, vertex_outputs,
-            vertex_forms)
+            vertex_forms, vertex_views)
 
 
 def cases():
