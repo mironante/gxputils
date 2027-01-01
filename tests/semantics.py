@@ -296,6 +296,32 @@ def sources():
         ("negative_number_zero", "fragment", "uniform float3 l; float4 main(float4 c : COLOR0, float x : TEXCOORD2) : COLOR { float k=dot(c.rgb,l)*x; return float4(-k.xxx,0); }"),
         ("negative_number_half", "fragment", "uniform float3 l; float4 main(float4 c : COLOR0, float x : TEXCOORD2) : COLOR { float k=dot(c.rgb,l)*x; return float4(-k.xxx,0.5); }"),
         ("absolute_number_one", "fragment", "uniform float3 l; float4 main(float4 c : COLOR0, float x : TEXCOORD2) : COLOR { float k=dot(c.rgb,l)*x; return float4(abs(k).xxx,1); }"),
+        # A product of halves is added to a color that keeps its alpha: as a row, behind a test of this alpha and beside a product with it.
+        ("half_product_row", "fragment", "uniform sampler2D s; float4 main(float2 uv : TEXCOORD0, float4 t : COLOR0) : COLOR { float4 c=t; c.rgb+=tex2D(s,uv).rgb*2; return c; }"),
+        ("half_product_tested", "fragment", "uniform sampler2D s; uniform float a; float4 main(float2 uv : TEXCOORD0, float4 t : COLOR0) : COLOR "
+                                            "{ float4 c=t; clip(c.a-a); c.rgb+=tex2D(s,uv).rgb*2; return c; }"),
+        ("half_products_tested", "fragment", "uniform sampler2D s; uniform sampler2D w; uniform float a; float4 main(float2 uv : TEXCOORD0, float2 uw : TEXCOORD1, float4 t : COLOR0) : COLOR "
+                                             "{ float4 c=tex2D(s,uv)*t; clip(c.a-a); c.rgb+=tex2D(w,uv).rgb*tex2D(s,uw).rgb*2; return c; }"),
+        ("half_product_subtracted", "fragment", "uniform sampler2D s; uniform sampler2D w; float4 main(float2 uv : TEXCOORD0, float4 t : COLOR0) : COLOR "
+                                                "{ float4 c=tex2D(s,uv)*t; c.rgb-=tex2D(w,uv).rgb*2; return c; }"),
+        ("half_product_beside_alpha", "fragment", "uniform sampler2D s; uniform sampler2D w; uniform float2 k; uniform float a; float4 main(float2 uv : TEXCOORD0) : COLOR "
+                                                  "{ float4 c=tex2D(s,uv*k); c.rgb+=tex2D(w,uv).rgb*2; c.a*=a; return c; }"),
+        ("half_product_lane", "fragment", "uniform sampler2D s; float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1, float x : TEXCOORD2) : COLOR { return float4(tex2D(s,uv).rgb*2+n,x); }"),
+        # A light map that is doubled: with a product of uniforms, behind a lookup that depends on another one and behind a discard.
+        ("light_map_uniforms", "fragment", "uniform sampler2D s; uniform sampler2D w; uniform float3 k; uniform float b; float4 main(float2 uv : TEXCOORD0) : COLOR "
+                                           "{ float3 c=tex2D(s,uv).rgb*k; c*=tex2D(w,uv).rgb*2; c*=b; return float4(c,1); }"),
+        ("light_map_contrast", "fragment", "uniform sampler2D s; uniform sampler2D w; uniform float2 k; uniform float b; float4 main(float2 uv : TEXCOORD0) : COLOR "
+                                           "{ float3 c=tex2D(s,uv*k).rgb*(tex2D(w,uv).rgb*2); return float4((c-0.5)*b,1); }"),
+        ("light_map_tested", "fragment", "uniform sampler2D s; uniform sampler2D w; uniform float3 l; uniform float a; uniform float b; "
+                                         "float4 main(float2 uv : TEXCOORD0, float4 t : COLOR0, float3 n : TEXCOORD1) : COLOR { float4 c=tex2D(s,uv)*t; clip(c.a-a); "
+                                         "c.rgb*=max(0,dot(n,l)); c.rgb*=tex2D(w,uv).rgb*2; c.a*=b; return c; }"),
+        ("glow_tested", "fragment", "uniform sampler2D s; uniform sampler2D w; uniform float4 k; uniform float a; float4 main(float2 uv : TEXCOORD0) : COLOR "
+                                    "{ float4 c=tex2D(s,uv)*k; clip(c.a-a); c.rgb+=tex2D(w,uv).rgb; return c; }"),
+        # The number in the last lane is a factor of the other ones as well.
+        ("sum_beside_factor", "fragment", "float4 main(float3 n : TEXCOORD0, float3 l : TEXCOORD1, float x : TEXCOORD2) : COLOR { return float4(n*x+l,x); }"),
+        ("difference_beside_factor", "fragment", "float4 main(float3 n : TEXCOORD0, float3 l : TEXCOORD1, float x : TEXCOORD2) : COLOR { return float4(l-n*x,x*x); }"),
+        ("difference_from_one", "fragment", "float4 main(float3 n : TEXCOORD0, float3 l : TEXCOORD1, float x : TEXCOORD2) : COLOR { return float4(n*x-l,1-x); }"),
+        ("difference_from_two", "fragment", "float4 main(float3 n : TEXCOORD0, float3 l : TEXCOORD1, float x : TEXCOORD2) : COLOR { return float4(n*x-l,2-x); }"),
         # An exponent that is written to several lanes leaves the alpha which waits in the same register.
         ("exponent_beside_alpha", "fragment", "uniform sampler2D s; uniform float3 l; uniform float3 h; uniform float3 k; uniform float b; uniform float a; "
                                               "float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1) : COLOR { float4 c=tex2D(s,uv); float d=max(0,dot(n,l)); "
