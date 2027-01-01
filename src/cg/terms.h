@@ -244,6 +244,7 @@ struct Term {
     const Term *chosen;     /* the selection that reads this row, three or four lanes of a uniform */
     const Term *ghost;      /* the comparison that had a copy of it before another value needed the register */
     uint32_t phantom_ends;
+    uint32_t gives_way;     /* one more than the place where another value takes the register that it would have had, see drop_attribute and hold_register */
     uint32_t returns;      /* until this operation a variable would have been loaded beside the vector */
     uint32_t pair_at;
     uint8_t exchanged;      /* its readers put the lanes in order */
@@ -364,6 +365,7 @@ struct Web {
     uint16_t index, upper;
     uint16_t home;          /* one more than the output register of a BANK_ANY value that belongs there */
     uint32_t born, dies;    /* time of the first write and of the last read */
+    uint32_t written;       /* one more than the step that writes it first before steps move to form pairs */
     const Term *term;
     const Term *choice;     /* the selection that the arranged pairs are for */
 };
