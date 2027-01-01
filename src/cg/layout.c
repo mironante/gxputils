@@ -959,6 +959,54 @@ static void join_halves(Program *p) {
         }
     }
 }
+/* An operand in an internal register, or a number that may get one. */
+static int is_near(const Read *r) { return r->used && r->web && (r->web->bank == BANK_INTERNAL || r->web->bank == BANK_ANY); }
+/* Two lanes of an output that lie in different register pairs are read by the first source of a product or a sum only, or beside two internal
+ * registers. For other operands they are copied to a pair of their own, which later operations read as well. */
+static void copy_crossing(Program *p) {
+    Steps *steps = &p->main;
+    struct { const Web *from; Web *to; unsigned at; } last = {NULL,NULL,0};
+    for (uint32_t i = 0; i < steps->count; ++i) {
+        if (last.from && steps->items[i].web == last.from) last.from = NULL;
+        if (steps->items[i].op != MOP_MUL && steps->items[i].op != MOP_ADD && steps->items[i].op != MOP_MAD) continue;
+        for (unsigned k = steps->items[i].op != MOP_MAD; k < 3; ++k) {
+            Step *s = steps->items+i;
+            Read *r = s->in+k;
+            unsigned lane[4], n = 0;
+            for (unsigned l = 0; l < 4; ++l) if (s->mask>>l & 1) lane[n++] = l;
+            if (n != 2 || !r->used || !r->web || r->web->bank != BANK_OUTPUT || r->web->half || r->lane[lane[0]] > LANE_W || r->lane[lane[1]] != r->lane[lane[0]]+1) continue;
+            unsigned at = (unsigned)r->web->index+r->lane[lane[0]];
+            if (!(at & 1)) continue;
+            if (s->op == MOP_MAD && k < 2 && is_near(s->in+!k) && is_near(s->in+2)) continue;
+            if (last.from != r->web || last.at != at) {
+                Web *w = NEW(p->cg,Web);
+                w->words = 2;
+                w->bank = BANK_NONE;
+                w->term = r->web->term;
+                *PUSH(p->cg,p->webs) = w;
+                Step copy = {0};
+                copy.op = MOP_PACK;
+                copy.to = copy.from = FORMAT_F32;
+                copy.web = w;
+                copy.mask = 3;
+                copy.term = r->web->term;
+                for (unsigned m = 0; m < 3; ++m) memset(copy.in[m].lane,LANE_NONE,4);
+                copy.in[0].used = 1;
+                copy.in[0].web = r->web;
+                for (unsigned l = 0; l < 2; ++l) copy.in[0].lane[l] = r->lane[lane[l]];
+                last.from = r->web;
+                last.to = w;
+                last.at = at;
+                PUSH(p->cg,*steps);
+                memmove(steps->items+i+1,steps->items+i,(steps->count-1-i)*sizeof copy);
+                steps->items[i++] = copy;
+                r = steps->items[i].in+k;
+            }
+            r->web = last.to;
+            for (unsigned l = 0; l < 2; ++l) r->lane[lane[l]] = (uint8_t)l;
+        }
+    }
+}
 void cg_layout(Program *p) {
     read_halves(&p->early);
     read_halves(&p->main);
@@ -978,6 +1026,7 @@ void cg_layout(Program *p) {
     copy_compared(p,&p->main);
     copy_chosen(p);
     copy_tested(p);
+    if (!p->cg->fragment) copy_crossing(p);
     if (p->cg->fragment) {
         place_samplers(p);
         place_varyings(p);

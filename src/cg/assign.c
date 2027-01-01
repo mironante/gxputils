@@ -189,6 +189,39 @@ static unsigned taken_with(const Assign *a, const Web *w, int apart) {
     }
     return taken;
 }
+/* The registers that the operands of a number leave when it is computed, and the one of a second factor. */
+static unsigned left_by_operands(const Assign *a, const Web *w, int *second) {
+    unsigned left = 0;
+    for (uint32_t i = 0; i < a->steps->count; ++i) {
+        const Step *s = a->steps->items+i;
+        if (s->web != w) continue;
+        for (unsigned k = 0; k < 3; ++k) if (s->in[k].used && s->in[k].web && is_inside(s->in[k].web) && s->in[k].web->placed) {
+            left |= 1u<<s->in[k].web->index;
+            if (k == 1 && s->op == MOP_MUL) *second = s->in[k].web->index;
+        }
+        break;
+    }
+    return left;
+}
+/* Whether t belongs to the series of a sine whose value other operations read, such as the one of a position. */
+static int is_in_series(const Term *t) {
+    for (unsigned n = 0; n < 16 && t->kind != TERM_DOT; ++n) {
+        if (!t->users.count || t->width != 1 || (t->kind != TERM_MAD && t->kind != TERM_MUL)) return 0;
+        t = t->users.items[0];
+    }
+    return t->kind == TERM_DOT && t->lanes == 2 && !t->rooted;
+}
+/* The argument, the sine and the cosine in such a series take a register that no operand leaves. Without one the product gets that of its second
+ * factor. */
+static int stands_alone(const Assign *a, const Web *w) {
+    const Term *t = w->term;
+    if (a->p->cg->fragment || a->secondary || w->words != 1 || !t || t->width != 1 || !t->users.count || !is_in_series(t)) return 0;
+    for (uint32_t i = 0; i < t->users.count; ++i) {
+        const Term *y = t->users.items[i];
+        if (y->kind == TERM_DOT || (y->kind == TERM_MUL && y->in[0].of == t && y->in[1].of == t)) return 1;
+    }
+    return 0;
+}
 /* A number that several operations read, or that one multiplies by itself, rather has a register of its own. */
 static unsigned taken_inside(const Assign *a, const Web *w) {
     const Term *t = w->term;
@@ -196,6 +229,12 @@ static unsigned taken_inside(const Assign *a, const Web *w) {
     for (uint32_t i = 0; t && t->width == 1 && i < t->users.count; ++i) {
         const Term *y = t->users.items[i];
         shared = shared || y != t->users.items[0] || (y->kind == TERM_MUL && y->in[0].of == t && y->in[1].of == t);
+    }
+    if (stands_alone(a,w)) {
+        int second = -1;
+        unsigned others = taken_with(a,w,0), left = left_by_operands(a,w,&second);
+        if ((others|left) != 7) return others|left;
+        if (second >= 0 && !(others>>second & 1)) return 7u & ~(1u<<second);
     }
     unsigned taken = shared ? taken_with(a,w,1) : 7;
     if (shared && t->users.items[0]->kind == TERM_MUL && t->users.items[0]->width == 1 && taken != 7) { /* nor that of its square */
@@ -647,13 +686,18 @@ again:
             if (!place_inside(a,copy->web)) cg_fail(a->cg,NULL,"the expression needs too many registers");
             if (is_shadow(w) && w->bank == BANK_ANY && w->term && term_is_mask(w->term)) continue; /* both share it */
         }
-        if (is_shadow(w) && !(a->secondary && w->dies == NEVER)) { /* what the main program reads lies in uniform registers from the start */
+        int often = !a->p->cg->fragment && w && w->words == 1 && w->term && w->term->width == 1 && w->term->users.count > 7 && is_in_series(w->term); /* the square in such a series stays outside */
+        if (is_shadow(w) && !often && !(a->secondary && w->dies == NEVER)) { /* what the main program reads lies in uniform registers from the start */
             uint8_t bank = w->bank;
             uint32_t born = w->born;
             w->born = last_part(a,w);
             int good = place_inside(a,w);
             w->born = born;
             for (uint32_t k = 0; k < shadows.count && a->p->cg->fragment && !w->half && w->words == 1 && !good; ++k) if (shadows.items[k]->placed && shadows.items[k]->half && overlap(w,shadows.items[k])) { /* a half gives way */
+                take_back(shadows.items[k],banks.items[k]);
+                good = place_inside(a,w);
+            }
+            for (uint32_t k = 0; k < shadows.count && !a->p->cg->fragment && !a->secondary && is_scale(w) && !good; ++k) if (shadows.items[k]->placed && shadows.items[k]->bank == BANK_INTERNAL && shadows.items[k]->term && shadows.items[k]->term->shadow && overlap(w,shadows.items[k])) { /* rows of the position give way */
                 take_back(shadows.items[k],banks.items[k]);
                 good = place_inside(a,w);
             }
@@ -946,7 +990,7 @@ static int leaves_slot(const Step *x, const Step *y, Web *const *loose, unsigned
 }
 static int joined_as(Assign *a, const Step *x, const Step *y, Pair *out) {
     if (!can_pair(x) || !can_pair(y) || (is_function(x->op) && is_function(y->op)) || is_upper_half(x) || is_upper_half(y) || (overloads(x,y) && !(!a->p->cg->fragment && !a->secondary && is_length_beside_sum(x,y)))) return 0;
-    if (!is_inside(x->web) && !is_inside(y->web) && x->web->bank != BANK_ANY && y->web->bank != BANK_ANY) return 0;
+    if (!is_inside(x->web) && !is_inside(y->web) && x->web->bank != BANK_ANY && y->web->bank != BANK_ANY && (a->p->cg->fragment || (!x->web->either && !y->web->either))) return 0;
     if (a->p->cg->fragment && !a->secondary) for (unsigned k = 0; k < 2; ++k) { /* the last lane of such a vector is computed on its own */
         const Step *part = k ? y : x, *load = k ? x : y;
         if (part->op != MOP_MOVE && part->op != MOP_DOT && !is_inside(part->web) && part->web->bank != BANK_ANY && part->mask == 4 && part->web->lanes == 7 && (!is_function(part->op) || (part->op == MOP_RCP && !part->web->either) || (load->op == MOP_MOVE && crosses_block(a,part->web)))) return 0;
@@ -1021,6 +1065,10 @@ static int blocks_pair(const Step *a, const Step *b, int lanes) {
     return 0;
 }
 static int is_part(const Step *s) { return s->web && lane_count(s->web->lanes) > lane_count(s->mask); }
+/* Whether z, which copies the last lanes of a vector to an output, leaves the lane alone that y writes into the same register. */
+static int reads_others(const Step *z, const Step *y) {
+    return z->op == MOP_MOVE && z->web && z->web->bank == BANK_OUTPUT && y->op == MOP_DOT && y->web && z->in[0].web && is_inside(y->web) && is_inside(z->in[0].web) && z->in[0].web != y->web && !(read_mask(z->in) & y->mask);
+}
 
 static void move_step(Steps *s, uint32_t from, uint32_t to) {
     Step x = s->items[from];
@@ -1173,6 +1221,7 @@ static int spreads(const Assign *a, const Step *x, const Step *y, Step *out) {
 }
 /* The result of a step that moves up to another one leaves the registers of its operands alone. */
 static int place_beside(const Assign *a, const Step *s, uint32_t time) {
+    if (!a->p->cg->fragment && !a->secondary) return place_inside(a,s->web);
     unsigned longer = 0;
     for (unsigned k = 0; k < 3; ++k) if (s->in[k].used && is_inside(s->in[k].web) && s->in[k].web->dies == time) { ++s->in[k].web->dies; longer |= 1u<<k; }
     int good = place_inside(a,s->web);
@@ -1198,6 +1247,31 @@ static int reads_replaced(const Assign *a) {
 /* Whether z writes the first of two numbers in unified registers and y the second one, which cannot come before it. */
 static int writes_before(const Step *z, const Step *y) {
     return z->web && z->web == y->web && !is_inside(y->web) && y->web->bank != BANK_ANY && y->web->term && is_dot_pair(y->web->term) && z->mask < y->mask;
+}
+/* Beside the square of a vector a function reads its operand from an internal register only when that lies behind the one of the vector. */
+static void settle_operand(const Assign *a, const Pair *pair) {
+    const Step *f = &pair->first, *g = &pair->second;
+    if (a->p->cg->fragment || a->secondary || !is_function(f->op) || g->op != MOP_DOT || g->in[0].web != g->in[1].web) return;
+    Web *own = f->in[0].used ? f->in[0].web : NULL;
+    const Web *of = g->in[0].web;
+    if (!own || own->bank != BANK_ANY || own->placed || own->words != 1 || !f->web || !of || !of->placed || !is_inside(of)) return;
+    for (uint32_t i = 0; i < a->steps->count; ++i) if (a->steps->items[i].web == own && (a->steps->items[i].dual || (i && a->steps->items[i-1].dual))) return; /* nor when another pair computes it */
+    unsigned taken = taken_inside(a,own), r = 0;
+    while (taken>>r & 1) ++r;
+    if ((is_inside(f->web) && f->web->placed ? f->web->index : r) < of->index) own->bank = BANK_NONE;
+}
+/* The product x of two numbers beside the load y of four lanes, which moves to it, is written to two lanes of unified registers. */
+static int joined_twice(Assign *a, const Step *x, const Step *y, Pair *pair) {
+    Step wide = *x;
+    if (a->p->cg->fragment || a->secondary || x->op != MOP_MUL || x->mask != 1 || !x->web || x->web->bank != BANK_ANY || x->web->words != 1 || y->op != MOP_MOVE || y->mask != 15 || !is_inside(y->web)) return 0;
+    wide.mask = 3;
+    for (unsigned k = 0; k < 2; ++k) {
+        if (!x->in[k].used || !x->in[k].web) return 0;
+        wide.in[k].lane[1] = wide.in[k].lane[0];
+    }
+    if (!joined(a,&wide,y,pair) || pair->first.op != MOP_MUL) return 0;
+    for (unsigned k = 0; k < pair->count; ++k) if (pair->inside[k] == x->web) return 0;
+    return 1;
 }
 /* Joins every step with one of the next steps, which moves up, or else moves down to it. */
 static int ends_block(const Step *s) { return s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_BRANCH || s->op == MOP_LABEL; }
@@ -1587,6 +1661,72 @@ static void split_copy(Assign *a, Steps *s, uint32_t n, uint32_t m) {
     s->items[n+3] = part[1];
     find_lives(a);
 }
+/* The first step of an operation on a vector for such an output, which computes the last two lanes. */
+static int is_odd_operation(const Assign *a, const Steps *s, uint32_t m) {
+    const Step *x = s->items+m, *last = x+1;
+    if (a->p->cg->fragment || a->secondary || m+1 >= s->count || (x->op != MOP_MUL && x->op != MOP_ADD && x->op != MOP_MAD) || x->mask != 6 || x->web->bank != BANK_OUTPUT || !(x->web->index & 1)) return 0;
+    for (unsigned k = 0; k < 3; ++k) if (x->in[k].used != last->in[k].used || (x->in[k].used && x->in[k].web != last->in[k].web)) return 0;
+    return last->op == x->op && last->web == x->web && last->mask == 1 && !x->dual && !last->dual;
+}
+/* The step for its first two lanes, which go to the register w. */
+static Step first_lanes(const Step *s, Web *w) {
+    Step x = *s;
+    x.web = w;
+    x.mask = 3;
+    for (unsigned k = 0; k < 3; ++k) if (x.in[k].used) {
+        x.in[k].lane[0] = s[1].in[k].lane[0];
+        x.in[k].lane[2] = LANE_NONE;
+    }
+    return x;
+}
+/* They go to the output from there, and the other step computes the last lane. It stands at m and the pair at n, last is the one for two lanes. */
+static void split_operation(Assign *a, Steps *s, uint32_t n, uint32_t m, const Step *last) {
+    Step part[2];
+    for (unsigned l = 0; l < 2; ++l) {
+        part[l] = *last;
+        part[l].op = MOP_OR;
+        part[l].edge = 1;
+        part[l].mask = (uint8_t)(2u>>l);
+        for (unsigned k = 0; k < 3; ++k) part[l].in[k].used = k == 0;
+        memset(part[l].in[0].lane,LANE_NONE,4);
+        part[l].in[0].lane[1-l] = (uint8_t)(1-l);
+        part[l].in[0].negative = part[l].in[0].absolute = 0;
+        part[l].in[0].web = s->items[n+1].web;
+    }
+    s->items[m].mask = 4;
+    s->items[m].remains = 1;
+    for (unsigned k = 0; k < 3; ++k) if (last->in[k].used) {
+        s->items[m].in[k].lane[2] = last->in[k].lane[2];
+        s->items[m].in[k].lane[0] = LANE_NONE;
+    }
+    for (unsigned l = 0; l < 2; ++l) (void)PUSH(a->cg,*s);
+    memmove(s->items+n+4,s->items+n+2,(s->count-n-4)*sizeof *s->items);
+    s->items[n+2] = part[0];
+    s->items[n+3] = part[1];
+    find_lives(a);
+}
+/* The copies of a vector to an output follow the last operation that reads it. When that is a dot product for which no register is left they
+ * come in front of it, and the number takes the register of the vector. */
+static void lead_copies(Assign *a) {
+    Steps *s = a->steps;
+    if (a->secondary || a->p->cg->fragment) return;
+    for (uint32_t n = 0; n+1 < s->count; ++n) {
+        const Step x = s->items[n];
+        Web *v = NULL;
+        for (unsigned k = 0; k < 2; ++k) if (x.in[k].used && x.in[k].web && is_inside(x.in[k].web) && s->items[n+1].in[0].web == x.in[k].web) v = x.in[k].web;
+        uint32_t m = n+1;
+        if (x.op != MOP_DOT || lane_count(x.mask) != 1 || x.dual || (n && s->items[n-1].dual) || !x.web || x.web->words != 1 || x.web->bank != BANK_ANY || x.web->placed || !v || !v->placed || v->words < 3) continue;
+        while (m < s->count && s->items[m].op == MOP_MOVE && s->items[m].in[0].web == v && s->items[m].web && s->items[m].web->bank == BANK_OUTPUT && !s->items[m].dual) ++m;
+        if (m == n+1) continue;
+        int good = taken_with(a,x.web,0) == 7;
+        for (uint32_t i = m; i < s->count && good; ++i) good = !reads_web(s->items+i,v);
+        if (!good) continue;
+        for (uint32_t i = n; i+1 < m; ++i) s->items[i] = s->items[i+1];
+        s->items[m-1] = x;
+        find_lives(a);
+        n = m-1;
+    }
+}
 /* The single numbers of a vertex program get their internal registers again when all vectors have theirs, one after the other. */
 static void rename_numbers(Assign *a) {
     LIST(Web *) list = {0};
@@ -1633,35 +1773,39 @@ static void find_pairs(Assign *a) {
         int row = is_matrix(s,n);
         if (row && s->items[n].row) continue;
         if (!can_pair(loads ? &load : s->items+n) || (row && (a->p->cg->fragment || a->secondary))) continue;
-        int takes_row = !a->p->cg->fragment && !a->secondary && !loads && is_function(s->items[n].op); /* a function takes the first of four rows along */
+        int takes_row = !a->p->cg->fragment && !a->secondary && !loads && (is_function(s->items[n].op) || (s->items[n].op == MOP_MOVE && s->items[n].web && s->items[n].web->bank == BANK_OUTPUT && s->items[n].in[0].web && is_inside(s->items[n].in[0].web))); /* a function takes the first of four rows along, and so does the copy of a color whose register the row overwrites */
         int stays = row || (!a->p->cg->fragment && !a->secondary && s->items[n].op == MOP_DOT && s->items[n].vector && s->items[n].web && s->items[n].web->bank == BANK_OUTPUT && s->items[n].web->index < 4); /* a row of the position does not move down */
-        for (int down = 0; down < 2 - stays && !found; ++down) {
+        int nearest = !a->p->cg->fragment && !a->secondary; /* in vertex programs the next step that fits is taken, whichever of the two moves */
+        for (uint32_t span = 1; span < (nearest ? 3*WINDOW : 2u) && !found; ++span) for (int down = 0; down < 2 - stays && !found; ++down) {
             for (uint32_t m = n+1, seen = 0; m < s->count && seen < WINDOW && !found; ++m) {
                 if (ends_block(s->items+m)) break; /* internal registers do not outlast it */
                 if (s->items[m].dual) { ++m; ++seen; continue; }
                 if (s->items[m].kept && !is_inside(s->items[m].in[0].web)) continue;
                 if (m+1 < s->count && is_odd_copy(a,s,m+1)) continue; /* it counts as one step with the next one */
                 if (!a->p->cg->fragment && !a->secondary && s->items[m].op == MOP_MOVE && !s->items[m].edge && s->items[m].web->bank == BANK_NONE && s->items[m].in[0].web && s->items[m].in[0].web->bank == BANK_OUTPUT) continue; /* nor does the copy of two lanes for the next one, see emit_sum */
+                if (!a->p->cg->fragment && !a->secondary && s->items[m].op == MOP_PACK && s->items[m].web->bank == BANK_OUTPUT && m > 0 && s->items[m].in[0].web == s->items[m-1].web) continue; /* an output that takes a changed lane beside another one counts as one step with the change */
                 seen += a->p->cg->fragment || a->secondary || m < n+3 || !s->items[m].term || s->items[m].term != s->items[m-1].term || s->items[m].term != s->items[m-2].term; /* three lanes of one operation count as two steps */
+                if (nearest && m != n+span) continue;
                 Pair pair;
                 const Step *x = loads ? &load : s->items+n, *y = s->items+m;
                 Step other;
                 if (!loads && from_pool(a,y,&pool,&other)) y = &other;
                 Web *held = NULL;
-                Step apart;
-                if (!down && is_odd_copy(a,s,m) && y->in[0].lane[1] == LANE_Y && y->in[0].lane[2] == LANE_Z) {
+                Step apart, whole;
+                int odd = down ? 0 : is_odd_copy(a,s,m) && y->in[0].lane[1] == LANE_Y && y->in[0].lane[2] == LANE_Z ? 1 : is_function(x->op) && is_odd_operation(a,s,m) ? 2 : 0;
+                if (odd) {
                     held = NEW(a->cg,Web);
                     held->bank = BANK_NONE;
                     held->words = 2;
                     held->used = 1;
                     held->lanes = 3;
                     *PUSH(a->cg,a->p->webs) = held;
-                    apart = *y;
-                    apart.web = held;
-                    apart.edge = 0;
-                    apart.mask = 3;
-                    apart.in[0].lane[0] = LANE_X;
-                    apart.in[0].lane[2] = LANE_NONE;
+                    whole = *y;
+                    apart = first_lanes(y,held);
+                    if (odd == 1) { /* the copy of its first lane stands in front of it */
+                        apart.edge = 0;
+                        apart.in[0].lane[0] = LANE_X;
+                    }
                     y = &apart;
                 }
                 Step wide = *x, moved = *y;
@@ -1679,19 +1823,21 @@ static void find_pairs(Assign *a) {
                     for (unsigned k = 0; k < pair.count; ++k) inside = inside || pair.inside[k] == x->web;
                     if (!inside && !is_inside(x->web) && pair.count < 8) pair.inside[pair.count++] = x->web;
                 }
+                else if (!down && joined_twice(a,x,y,&pair)) ;
                 else if (!joined(a,x,y,&pair)) {
                     Step whole = *y, wider = *x;
                     if (!((widens(a,x,y,m,&whole) || spreads(a,x,y,&whole)) && joined(a,x,&whole,&pair)) && !(!down && !reuses && copies_last(a,y) && x->op == MOP_MUL && x->web != y->web && widens(a,y,x,n,&wider) && joined(a,&wider,y,&pair))) continue;
                 }
                 if (a->p->cg->fragment && !a->secondary && outlasts_block(a,&pair)) continue;
-                int blocked = down && is_part(x) && !(a->p->cg->fragment && !a->secondary && is_function(y->op) && (x->op == MOP_MOVE || (x->op == MOP_DOT && y->op == MOP_RSQ)));
+                int last = !a->p->cg->fragment && !a->secondary && x->op == MOP_DOT && y->op == MOP_FRACTION && x->mask == 4 && x->web->lanes == 7; /* the last row of a rotated vector may wait */
+                int blocked = down && !last && is_part(x) && !(!a->secondary && is_function(y->op) && ((a->p->cg->fragment && x->op == MOP_MOVE) || (x->op == MOP_DOT && y->op == MOP_RSQ && (a->p->cg->fragment || x->detail == 4))));
                 if (!down && !reuses && !blocked && m == n+2 && is_load_for(a,s->items+n+1,x,y)) { /* it is tried in the next turn */
                     move_step(s,n+1,n);
                     find_lives(a);
                     found = 3;
                     continue;
                 }
-                for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : copies_last(a,y) ? crosses_copy(s->items+z,y) : depends(s->items+z,y) || writes_before(s->items+z,y);
+                for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : copies_last(a,y) ? crosses_copy(s->items+z,y) : (depends(s->items+z,y) && !(takes_row && reads_others(s->items+z,y))) || writes_before(s->items+z,y);
                 if (blocked) continue;
                 memcpy(saved,s->items,s->count*sizeof *saved);
                 uint32_t first = n;
@@ -1727,6 +1873,8 @@ static void find_pairs(Assign *a) {
                         settle(pair.second.web);
                         if (pair.first.op == MOP_MOVE && is_length(a,&pair.second)) pair.second.web->either = pair.second.web->bank == BANK_NONE; /* until another pair needs it */
                     }
+                    settle_operand(a,&pair);
+                    if (pair.first.op == MOP_MUL && pair.first.mask == 3 && pair.first.web && pair.first.web->words == 1 && !a->p->cg->fragment) { pair.first.web->words = 2; pair.first.web->lanes |= 2; }
                     if (!a->p->cg->fragment && !a->secondary && pair.first.web && pair.second.web && pair.first.web->bank == BANK_ANY && is_inside(pair.second.web)) { /* not both results lie inside in every pair */
                         Web *own = pair.first.web;
                         int inside = place_inside(a,own) && encodes(a,s->items+first,s->items+first+1,NULL,0,0);
@@ -1737,7 +1885,8 @@ static void find_pairs(Assign *a) {
                     if (pair.first.op == MOP_RCP && pair.first.web->row && pair.first.web->bank == BANK_NONE) pair.first.web->either = 0; /* the others follow it */
                     keep_dots(a,&pair);
                     for (unsigned k = 0; k < pair.count; ++k) turn_last(a,pair.inside[k]);
-                    if (held) split_copy(a,s,n,m);
+                    if (odd == 1) split_copy(a,s,n,m);
+                    if (odd == 2) split_operation(a,s,n,m+1,&whole);
                     found = 1+down;
                     continue;
                 }
@@ -2260,7 +2409,7 @@ static int feeds_second_lanes(const Assign *a, const Web *w) {
         const Step *x = a->p->main.items+i;
         if (!x->in[k].used || x->in[k].web != w) continue;
         int lane = x->mask == 1 ? 0 : x->mask == 2 ? 1 : x->mask == 4 ? 2 : x->mask == 8 ? 3 : -1;
-        if (lane < 0 || !x->web || is_function(x->op) || x->op == MOP_DOT || (x->web->term && x->web->term->abreast) || !(((x->web->bank == BANK_OUTPUT ? x->web->index : 0)+lane) & 1)) return 0;
+        if (lane < 0 || !x->web || is_function(x->op) || x->op == MOP_DOT || x->op == MOP_OR || (x->op == MOP_MAD && k == 2) || (x->web->term && x->web->term->abreast) || !(((x->web->bank == BANK_OUTPUT ? x->web->index : 0)+lane) & 1)) return 0;
         ++copies;
     }
     return copies > 0;
@@ -2273,12 +2422,14 @@ static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
     int there = w->settled == 1 ? stays(a,w,first,count) : w->settled && !first ? pair_home(a,w) : -1;
     if (near < 0 && !first && count == 4) near = home_of(a,w);
     int home = count == 2 ? home_of_pair(r,w,&s,first) : count == 4 ? home_of_last(r,w,&s) : -1;
-    int loose = count == 1 && (a->p->cg->fragment || a->secondary) && !w->even && !w->parted; /* results of the scalar unit lie in any word */
+    int loose = count == 1 && !w->even && !w->parted; /* results of the scalar unit lie in any word */
     for (uint32_t i = 0; i < a->steps->count && loose; ++i) {
         const Step *x = a->steps->items+i;
         if (x->web == w && w->half) loose = x->op == MOP_DOT || is_function(x->op);
+        else if (x->web == w && !a->p->cg->fragment && !a->secondary) loose = x->op == MOP_DOT || x->dual || (i && x[-1].dual);
         else if (x->web == w) loose = w->flag || is_function(x->op) || (x->op == MOP_DOT && !a->p->cg->fragment) || ((x->dual || (i && x[-1].dual)) && (x->op == MOP_MUL || x->op == MOP_ADD || x->op == MOP_MAD || x->op == MOP_DOT));
     }
+    for (uint32_t i = 0; i < a->steps->count && loose && !a->p->cg->fragment && !a->secondary; ++i) loose = !(a->steps->items[i].in[0].used && a->steps->items[i].in[0].web == w && (a->steps->items[i].op == MOP_OR || a->steps->items[i].kept)); /* it is copied to the same lane of an output */
     if (there >= 0) {
         for (unsigned k = 0; k < count; ++k) for (unsigned c = 0; c < 2; ++c) if (s.born[first+k] != NEVER) occupy_half(r->file[0]+there+k,c,s.born[first+k],NEVER);
         if (first) { w->upper = (uint16_t)there; w->upper_bank = (uint8_t)r->bank; }
@@ -2684,6 +2835,7 @@ static void place_webs(Registers *r) {
     for (unsigned turn = 0; turn < 2; ++turn) for (uint32_t i = list.count; i-- > 0;) { /* pairs that keep their registers come first */
         Web *w = list.items[i];
         if (w->parted && !w->placed && w->settled < 2 && turn == !(w->settled && stays(a,w,2,w->words-2u) >= 0)) place_lanes(r,w,2,w->words-2u);
+        else if (turn && a->secondary && !a->p->cg->fragment && !w->parted && !w->placed && !w->settled && w->words && !w->chained && !w->copied && !w->last && !(w->term && (w->term->bytes || w->term->apart > 1)) && is_lasting(a,w)) { place_lanes(r,w,0,w->words); w->chained = 2; } /* in the turn of their own */
     }
     for (uint32_t i = list.count; i-- > 0;) if (!list.items[i]->parted && !list.items[i]->chained && is_coordinate(a,list.items[i])) { place_lanes(r,list.items[i],0,list.items[i]->words); list.items[i]->chained = 2; }
     const Web *divided = NULL;
@@ -3012,7 +3164,7 @@ static void join_input_pairs(Assign *a) {
             for (unsigned k2 = 0; k2 < 3; ++k2) if (x->in[k2].used && x->in[k2].web && x->in[k2].web->bank == BANK_OUTPUT)
                 for (unsigned l = 0; l < 4; ++l) if (read_mask(x->in+k2)>>l & 1 && ((x->in[k2].web->index+l) & ~1u) == pair) bad = 1;
         }
-        if (bad || at[0] == NEVER || at[1] == NEVER) continue;
+        if (bad || at[0] == NEVER || at[1] == NEVER || first_output(a,pair) != first_output(a,pair+1)) continue; /* nor do two outputs share one */
         const Read *u = s->items[at[0]].in;
         const Step *last = s->items+at[1];
         if ((s->items[at[0]].op == MOP_MOVE || s->items[at[0]].op == MOP_OR) && last->op != MOP_MOVE && last->op != MOP_OR && last->op != MOP_DOT && last->to == FORMAT_F32)
@@ -3272,6 +3424,96 @@ static void arrange_rows(Assign *a) {
     }
 }
 
+/* Whether only steps that write outputs read w. */
+static int feeds_outputs(const Assign *a, const Web *w) {
+    unsigned read = 0;
+    for (uint32_t i = 0; i < a->steps->count; ++i) if (reads_web(a->steps->items+i,w)) {
+        if (!a->steps->items[i].web || a->steps->items[i].web->bank != BANK_OUTPUT) return 0;
+        ++read;
+    }
+    return read > 0;
+}
+static void place_numbers(Assign *a) {
+    lead_copies(a);
+    rename_numbers(a);
+    find_pairs(a);
+    for (uint32_t i = 0; i < a->p->webs.count && !a->p->cg->fragment && !a->secondary; ++i) { /* rows that no pair needs inside */
+        Web *w = a->p->webs.items[i];
+        if (w->bank == BANK_ANY && !w->placed && !w->home && w->words > 2 && w->term && w->term->kind == TERM_JOIN) w->bank = BANK_NONE;
+    }
+    check_neighbours(a,a->steps);
+    place_scalars(a);
+}
+/* A product of two numbers that has to lie inside, such as a cube, takes its register when the operations have been joined and all other numbers
+ * have theirs. When none is left it keeps the one from before. */
+static void place_all(Assign *a) {
+    LIST(Web *) late = {0};
+    for (uint32_t i = 0; i < a->steps->count && !a->secondary && !a->p->cg->fragment; ++i) {
+        Web *w = a->steps->items[i].web;
+        if (!w || !w->term) continue;
+        if (w->placed && w->bank == BANK_INTERNAL && w->words == 1 && !w->host && !w->phantom && !w->third && w->term->kind == TERM_MUL && w->term->width == 1 && !is_in_series(w->term) && feeds_outputs(a,w) && a->steps->items[i].mask == 1) *PUSH(a->cg,late) = w;
+    }
+    if (late.count) {
+        uint32_t count = a->steps->count, webs = a->p->webs.count, n = 0;
+        Step *steps = cg_alloc(a->cg,count*sizeof *steps);
+        Web *state = cg_alloc(a->cg,webs*sizeof *state);
+        memcpy(steps,a->steps->items,count*sizeof *steps);
+        for (uint32_t i = 0; i < webs; ++i) state[i] = *a->p->webs.items[i];
+        for (uint32_t i = 0; i < late.count; ++i) late.items[i]->placed = 0;
+        place_numbers(a);
+        while (n < late.count && place_inside(a,late.items[n])) ++n;
+        int good = n == late.count && !reads_replaced(a);
+        for (uint32_t i = 0; i < a->steps->count && good; ++i) for (n = 0; n < late.count && good; ++n) good = a->steps->items[i].web != late.items[n] || !(a->steps->items[i].dual || (i && a->steps->items[i-1].dual)); /* not when it is joined itself */
+        for (uint32_t i = 0; i+1 < a->steps->count && good; ++i) good = !a->steps->items[i].dual || encodes(a,a->steps->items+i,a->steps->items+i+1,NULL,0,0);
+        if (good) return;
+        memcpy(a->steps->items,steps,count*sizeof *steps);
+        a->steps->count = count;
+        a->p->webs.count = webs;
+        for (uint32_t i = 0; i < webs; ++i) *a->p->webs.items[i] = state[i];
+        find_lives(a);
+    }
+    place_numbers(a);
+}
+/* Whether an output of a vertex program begins at this register. */
+static int begins_output(const Program *p, unsigned at) {
+    for (uint32_t i = 0; i < p->results.count; ++i) if (p->output_register[p->results.items[i].output] == at) return 1;
+    return 0;
+}
+static int is_copy_to(const Instructions *code, uint32_t i, unsigned at) {
+    const Instruction *x = code->items+i;
+    for (uint32_t k = 0; k < i; ++k) if (code->items[k].dst.bank == x->src[0].bank && x->src[0].bank == BANK_PA && code->items[k].dst.index/2 == x->src[0].index/2) return 0; /* a computed value */
+    return x->op == MOP_OR && x->dst.bank == BANK_OUTPUT && x->dst.index == at && x->dst.mask == 1 && !x->when && !x->dual && !(i && code->items[i-1].dual) && (x->src[0].bank == BANK_PA || x->src[0].bank == BANK_SA) && x->src[1].bank == BANK_IMMEDIATE;
+}
+/* The last lane of an output and the first one of the next output that are copied as integers to the registers of one pair are packed together where
+ * the later copy stands. */
+static void join_borders(const Program *p, Instructions *code) {
+    for (uint32_t i = 0; i < code->count; ++i) for (uint32_t k = 0; k < code->count; ++k) {
+        unsigned at = code->items[i].dst.index, last = i > k ? i : k, first = i > k ? k : i;
+        int read = 0;
+        if (at & 1 || !is_copy_to(code,i,at) || !is_copy_to(code,k,at+1) || !begins_output(p,at+1)) continue;
+        for (uint32_t m = first+1; m < last; ++m) for (unsigned n = 0; n < 3; ++n) read |= code->items[m].src[n].bank == BANK_OUTPUT && code->items[m].src[n].index/2 == at/2;
+        if (read) continue;
+        Source a = code->items[i].src[0], b = code->items[k].src[0];
+        Instruction *x = code->items+last;
+        x->op = MOP_PACK;
+        x->from = x->to = FORMAT_F32;
+        x->dst.index = (uint16_t)at;
+        x->dst.mask = 3;
+        x->src[0] = a;
+        x->src[1] = b;
+        memset(x->src[0].lane,LANE_NONE,4);
+        memset(x->src[1].lane,LANE_NONE,4);
+        x->src[0].lane[0] = (uint8_t)(a.index & 1);
+        x->src[0].lane[1] = (uint8_t)(2+(b.index & 1));
+        x->src[1].lane[1] = (uint8_t)(b.index & 1);
+        x->src[0].index = (uint16_t)(a.index & ~1u);
+        x->src[1].index = (uint16_t)(b.index & ~1u);
+        memmove(code->items+first,code->items+first+1,(code->count-first-1)*sizeof *code->items);
+        --code->count;
+        i = UINT32_MAX; /* from the front again */
+        break;
+    }
+}
 void cg_assign(Program *p) {
     Assign early = {p,p->cg,&p->early,1,NULL,0,NULL,{{NULL,NULL,NULL}},0,0}, main = {p,p->cg,&p->main,0,NULL,0,NULL,{{NULL,NULL,NULL}},0,0};
     Assign *streams[2] = {&early,&main};
@@ -3295,19 +3537,13 @@ void cg_assign(Program *p) {
         release_varyings(a);
         for (uint32_t i = 0; i < a->steps->count && a->secondary && !a->p->cg->fragment; ++i) a->steps->items[i].alone = is_function(a->steps->items[i].op); /* functions of uniforms stand on their own there */
         for (uint32_t i = 0; i < a->steps->count; ++i) if (a->steps->items[i].web && !a->steps->items[i].web->written) a->steps->items[i].web->written = i+1;
-        rename_numbers(a);
-        find_pairs(a);
-        for (uint32_t i = 0; i < a->p->webs.count && !a->p->cg->fragment && !a->secondary; ++i) { /* rows that no pair needs inside */
-            Web *w = a->p->webs.items[i];
-            if (w->bank == BANK_ANY && !w->placed && !w->home && w->words > 2 && w->term && w->term->kind == TERM_JOIN) w->bank = BANK_NONE;
-        }
-        check_neighbours(a,a->steps);
-        place_scalars(a);
+        place_all(a);
         place_unified(a,n ? BANK_PA : BANK_SA);
         drop_copies(a->steps);
         check_lookups(a);
         if (n && p->cg->fragment) note_last_lanes(a);
         if (reads_replaced(a)) cg_fail(a->cg,NULL,"internal error: an internal register is replaced before it is read");
         write_stream(a,n ? &p->main_code : &p->early_code);
+        if (n && !p->cg->fragment) join_borders(p,&p->main_code);
     }
 }

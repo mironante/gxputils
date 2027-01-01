@@ -1401,7 +1401,7 @@ static void start_program(Encoder *e, uint32_t begin) {
         const Word *w = ws->items+i;
         int op = word_op(e,w), blocked = 0;
         if (w->bits == EMIT || op == MOP_BRANCH || op == MOP_KILL || op == MOP_DEPTH || (i > begin && op == MOP_SAMPLE) || (i > begin && w->label)) break;
-        if (w->first < 0) continue;
+        if (w->first < 0) break; /* nothing moves across new increments */
         if (at > 1 && w->issues > 1) break;
         if (at++ > 1 && w->issues == 1 && issue_size(e,w) == 1) {
             issue_access(e,w,0,&reads,&writes);

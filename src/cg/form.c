@@ -167,10 +167,11 @@ static void choose(Step *s) {
     else if (s->op == MOP_MUL || s->op == MOP_ADD || s->op == MOP_MIN || s->op == MOP_MAX) {
         if ((s->op == MOP_ADD || s->op == MOP_MUL) && (a || b) && n <= 3 && !(s->mask == 8 && s->web && s->web->bank == BANK_INTERNAL) && s->in->at != 4) {
             /* A mad with a constant reads one operand from anywhere, here the first. */
-            int third = a && s->in[0].web->third;
+            int third = a && (s->in[0].web->third || s->remains);
             int turned = a && !b && (n == 2 || s->mask & 1 || third);
             if (turned) exchange(s);
-            if (third && s->web && s->web->bank == BANK_OUTPUT && s->web->index & 1) memset(s->in[1].behind,LANE_X,3);
+            if (third && s->remains) memset(s->in[1].behind,s->in[1].lane[2],3);
+            else if (third && s->web && s->web->bank == BANK_OUTPUT && s->web->index & 1) memset(s->in[1].behind,LANE_X,3);
             else if (third) memcpy(s->in[1].behind,(uint8_t[3]){LANE_Y,LANE_0,LANE_NONE},3);
             pattern(s,1,second);
             if (is_inside(s->in+1) && fits_mad(s,0) && (s->in[1].second || third ? cg_swizzle(THREE,second,n) : fits_mad(s,1))) {

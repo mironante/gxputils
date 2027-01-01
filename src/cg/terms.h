@@ -417,6 +417,7 @@ typedef struct {
     uint16_t vector;        /* one more than the output whose part it computes */
     uint8_t joined;     /* the lane of an output that is computed beside a copied one, 0 for others */
     uint8_t twin;           /* a copy of two lanes from two registers */
+    uint8_t remains;        /* the last lane of a vector whose first two lanes go to a register of their own, see split_operation */
     uint8_t single;         /* a product with one that stands for its first operand */
     uint8_t turned;         /* a mad with exchanged factors */
     uint8_t arranged;       /* a mad with the factors in their final order */
