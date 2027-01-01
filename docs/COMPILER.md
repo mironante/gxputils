@@ -284,12 +284,16 @@ Behind a discard:
 - Its alpha is computed in the register that it has in the color, and the last operation on the other lanes writes them around it, in unified registers. When an operation needs these lanes in an internal register, the whole product is loaded and the color stays internal.
 - The alpha of a texel is a value of its own. It is copied into the vector of the color, while the other operations read the texel where it lies.
 - A constant of three lanes, such as the weights of a grayscale, lies in the last three words of the first register pairs. An operation that reads two of its lanes takes it to the usual place.
+- A lookup of halves, such as a light map, is an operand like others: the side that needs more registers is evaluated first. Lookups of floats still come before everything else.
+- The first instruction writes unified registers when it can. Otherwise an empty instruction stands in front of it. A lookup does not move up to that place, and nothing moves up over it.
+- In `c.rgb *= light; c.a *= alpha` the alpha of the color goes with the first factor of the product and the uniform with the second one. This alpha is copied behind the operation that writes the other lanes.
+- A color to which a product of halves is added, as in `c.rgb += tex2D(glow, uv).rgb * 2`, is loaded whole, and the sum is written over its first lanes.
 
 A color whose first three lanes are one number, such as a grayscale, keeps that number in the first lane of the register that holds the alpha. The last operation reads the lanes `xxxw`.
 
 The copy of an alpha to an internal register is issued together with one of the five instructions before its place, when it stays in lane `w`. Beside a product or a reciprocal root it writes all lanes as long as the others are free. Beside another function it writes the last lane, and a product of three lanes is computed with four.
 
-A vector that is kept over a lookup shares the unified registers with the new texel. The one that meets fewer other values while all of its lanes are needed gets the lower registers, and the texel when both meet the same number.
+A vector that is kept over a lookup shares the unified registers with the new texel. The one that meets fewer other values while all of its lanes are needed gets the lower registers, and the texel when both meet the same number. Vectors of which only three lanes are still needed come before a texel of three lanes, in the order of the program. So does a color of which only the alpha is there.
 
 Two clamps of single numbers, such as those of a light and a highlight, are one operation on two lanes when the second one needs at most four of the operations between them and at most three others are there. The numbers are still evaluated one by one, and everything that does not depend on the pair goes in front of it. When a program finds no registers this way, the compiler starts again and computes the clamps one by one.
 
@@ -313,7 +317,11 @@ Unified registers are given to the products and sums of pairs first, the last on
 
 A number that only multiplies the other lanes of a color lies in the first lane of the register that holds the alpha, unless the color is multiplied again after that.
 
-In `c.rgb *= light; c.a *= alpha` both products are one operation on four lanes. One factor is the color with the uniform alpha, the other one the light with the alpha of the color. The color is put together first, except when the last operation of the light needs a register for every operand. When both copies of the color are at most four operations apart, it is loaded once and the other factor takes its lanes from there. A light such as `ambient + color * d` needs three registers, so the first factor waits in unified registers and is loaded again for the product. When a discard has read the alpha, the color stays whole instead, and the light is put together with the uniform.
+In `float4(a * b + c, w)` the sum is computed in unified registers when it reads three variables where they lie, and in an internal one otherwise. A variable that it reads twice counts once. One that the last lane reads as well does not count, because both take it from the same copy. In `c - a * b` the first factor always counts: it has the sign, which an operation applies only to an operand in unified registers. The alpha of a uniform is copied behind such a sum as an integer.
+
+The order of the factors depends on the addend. A texel beside a varying is the first factor of the first two lanes and the second one of the third lane when something negative, a literal or a single number is added. Beside a product of uniforms the vector comes before the number that scales it. In `color * f * v` with an alpha that stays in its register, `v` is the first factor.
+
+In `c.rgb *= light; c.a *= alpha` both products are one operation on four lanes. One factor is the color with the uniform alpha, the other one the light with the alpha of the color. The color is put together first, except when the last operation of the light needs a register for every operand. When both copies of the color are at most four operations apart, it is loaded once and the other factor takes its lanes from there. A light such as `ambient + color * d` needs three registers, so the first factor waits in unified registers and is loaded again for the product. When a discard has read the alpha, the color stays whole instead, see above.
 
 The length of a vector takes the register of a number that is read again later than the vector. Two clamped numbers that are kept over a dependent lookup have their registers before the texel. The constants of both are numbered as if the first number had been finished before the second one was clamped.
 
@@ -323,6 +331,14 @@ A light map in `color *= tex2D(lightmap, uv).rgb * 2` is scaled as a half:
 - It becomes one of floats when the next instructions contain a load that can be issued with it, also when it is part of a sum, or when a function of one number in front of it can move down to it.
 - When the alpha of the color already lies in unified registers, the product is one of floats as well and the color is put together there.
 - A color that gets its alpha from the texture on its own reads this texture first, even when the light map is scaled before that.
+- It waits for the lookup of the color when this one has a computed coordinate. So do other operations on halves below one on floats.
+- A product of uniforms that the light map takes in is computed in an internal register of the secondary program and doubled there as a half.
+
+A product of halves that is added to floats can be written to an internal register only:
+
+- A color that keeps its alpha is one sum of four lanes. Both factors get a zero in the last lane, a literal such as 2 in the secondary program.
+- Beside another last lane, as in `float4(tex2D(s, uv).rgb * 2 + n, x)`, the sum has three lanes and the color is put together in its register.
+- In `c = texture * color; c.rgb += tex2D(glow, uv).rgb * 2` the product of floats joins the sum instead. The one of halves is computed first, and the alpha on its own.
 
 Values in half precision lie in unified registers, unless their operation is issued together with a load. A load moves up by five instructions at most, so `normalize(tex2D(n, uv).xyz * 2 - 1)` lies in an internal register or not depending on the number of operations up to the next use of a loaded variable. The compiler notes such operations when it pairs instructions and starts again with them as floats. The same holds for the dot product with such a vector, for the reciprocal of its length beside a product of the color, and for the product with that reciprocal beside the one of the next vector. When the internal registers are not enough for that, the values stay halves.
 
@@ -332,7 +348,7 @@ The sign of a product or a reciprocal goes into its first operand when only the 
 
 Literals of nested sums become one constant, except when the inner sum contains a product that is distributed, such as `(x - 0.5) * contrast + 0.5`, and something else reads it.
 
-Two clamps with the same bound, such as `max(a, 0)` and `max(b, 0)`, become one operation on two lanes when at most four other operations stand between them in the order of evaluation and at most three more need the first one. The pair stands where the second one did. A varying beside a computed number is copied into the first lane. The two numbers lie in unified registers, or in an internal one when a dot product of halves gives one of them.
+Two clamps with the same bound, such as `max(a, 0)` and `max(b, 0)`, become one operation on two lanes when at most four other operations stand between them in the order of evaluation and at most three more need the first one. The pair stands where the second one did. A varying beside a computed number is copied into the first lane. The two numbers lie in unified registers, or in an internal one when a dot product of halves gives one of them, or when one dot product is issued together with a load.
 
 When the three internal registers are not enough, a copy of a variable gives its register back and later operations read the variable. The copy of a varying gives way even to the length of a vector. A computed number is copied to a unified register. If that does not help, the vector that is needed longest lies in unified registers in the next attempt.
 
@@ -352,9 +368,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 21,600 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 22,000 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 67, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 69, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 
