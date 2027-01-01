@@ -157,6 +157,12 @@ struct Term {
     Term *old_product;  /* the product of others that this sum computes again */
     uint8_t numbered;   /* the operations below it have their numbers, see note_needs. The searches there leave no other mark in place */
     uint8_t bound_up;   /* it needs the first one of two operations, see note_bound */
+    uint8_t begun;      /* lanes of an operation on two numbers whose operands have been evaluated */
+    uint8_t held;      /* it comes behind such an operation that is not complete yet */
+    uint8_t put_out;    /* an output has a lane of it */
+    uint8_t needed;     /* the second one of two operations needs it, see are_near */
+    uint8_t set_aside;  /* a copy that frees an internal register, see put_aside */
+    uint8_t floated;    /* one more than the hint that made a float of it */
     uint32_t station;   /* its place in the list of operations while pairs are formed */
     uint32_t need;      /* the operation that reads it first when the program is evaluated, counted from one */
     uint32_t rank;      /* one more than the place among the values that the main program reads from the secondary one */
@@ -182,6 +188,7 @@ struct Term {
     uint8_t integers;   /* its lanes that are moved as integers */
     uint8_t like_at;    /* one more than the place that the operand like takes when the product before comes first */
     uint8_t unfused;    /* does not join a product */
+    uint8_t firm;       /* a product that a discard has read as a whole: no sum takes it in */
     uint8_t nested;     /* one operation of two lanes inside a coordinate, which reads its literals from the pool */
     uint8_t gathered;   /* literals that are put together in the secondary program, the second one from the hardware constants (2),
                          * or lanes of two texels that share a register (GATHER_TEXELS, of a vector of the source GATHER_VECTOR), and the copies for that */
@@ -380,6 +387,7 @@ typedef struct {
     uint8_t to, from;       /* formats */
     uint8_t relation, detail, when, dual, matrix, dimension;
     uint8_t mask;           /* lanes of the web that are written */
+    uint8_t broad;          /* the last one is computed as well, but nothing reads it */
     uint8_t predicate;      /* that a test sets */
     uint8_t edge;           /* a copy between inputs and outputs, which no other instruction joins */
     uint8_t sync;           /* as in Instruction */

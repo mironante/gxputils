@@ -255,6 +255,17 @@ def sources():
                                        "uniform float4 a) : COLOR { return tex2D(s,uv)*a; }"),
         ("texcoord_color", "fragment", "uniform sampler2D s : TEXUNIT0; float4 main(float4 c : COLOR0, float2 uv : TEXCOORD0) "
                                        ": COLOR { return tex2D(s,uv); }"),
+        # A pair computes a fourth lane from one that nothing has written, and nothing reads the result.
+        ("spare_lane", "fragment", "uniform sampler2D s; uniform sampler2D m; uniform float4 a; uniform float3 l; uniform float3 k; "
+                                   "uniform float3 b; uniform float g; float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1) : COLOR "
+                                   "{ float4 c=tex2D(s,uv)*a; float d=max(0,dot(normalize(n),l)); d*=0.8; c.rgb*=b+k*d; "
+                                   "c.rgb*=tex2D(m,uv).rgb*2; c.rgb=lerp(dot(c.rgb,float3(0.3,0.59,0.11)),c.rgb,g); return c; }"),
+        # Two clamps side by side leave too few registers here, so they are computed one by one.
+        ("crowded_clamps", "fragment", "uniform sampler2D s; uniform sampler2D m; uniform float2 o; uniform float3 l; uniform float3 h; "
+                                       "uniform float4 a; uniform float g; float4 main(float2 uv : TEXCOORD0, float3 n : TEXCOORD1, "
+                                       "float f : TEXCOORD2) : COLOR { float4 c=tex2D(s,uv+o); float d=max(dot(n,l),0); d=d*d; c.rgb*=d; "
+                                       "c.rgb+=pow(saturate(dot(n,h)),16)*0.5; c.rgb+=tex2D(m,uv).rgb; "
+                                       "c.rgb=lerp(c.rgb,a.rgb,f*a.a); return c*g; }"),
         # Colors that take their lanes from several variables of halves.
         ("half_alpha", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.rgb,d.a); }"),
         ("half_front", "fragment", "half4 main(half4 c : COLOR0, half4 d : COLOR1) : COLOR { return half4(c.r,d.gba); }"),

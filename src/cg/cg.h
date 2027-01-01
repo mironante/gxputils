@@ -178,6 +178,8 @@ typedef struct {
     uint32_t floats[8];
     uint8_t plain;          /* halves stay halves, because the internal registers were not enough for floats */
     uint8_t hosted;  /* the color is put together in the internal copy of a varying, 2 if there is no room for that */
+    uint8_t unsplit; /* a color that a discard has read is loaded as a whole */
+    uint8_t single;  /* clamps are computed one by one, because nothing else has led to a program */
 } Hints;
 
 struct Cg {

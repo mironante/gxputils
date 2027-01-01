@@ -269,7 +269,7 @@ Vectors are put together where their first lanes are:
 - `uv + float2(a * b, 0)` is `float2(a, 0) * float2(b, 0) + uv`. The secondary program puts the uniform beside its constant. In `float2(0, a * b)` the constant is copied and the product computed beside it.
 - A dot product of two vectors with constants copies the second one.
 
-Values that several operations read are computed before the final operation. The one that needs more registers comes first, then the one with the longer way to the end of the program. A product and a multiply-add come in the order in which the final operation needs them. A lookup with a computed coordinate follows the same order, except that a value which reads a uniform together with other operations comes behind it. A product such as `texture * tint`, of which only the alpha stays in the color, is not computed ahead when the last operation reads it.
+Values that several operations read are computed before the final operation. The one that needs more registers comes first, then the one with the longer way to the end of the program. A product and a multiply-add come in the order in which the final operation needs them. A lookup with a computed coordinate follows the same order, except that a value which reads a uniform together with other operations comes behind it. A normal in half precision that several operations read is unpacked in front of it. A product such as `texture * tint`, of which only the alpha stays in the color, is not computed ahead when the last operation reads it.
 
 The program reads its textures in the order in which it evaluates their texels. A texel of floats that an operation reads where it lies counts at the place of that operand.
 
@@ -280,6 +280,27 @@ Behind a discard:
 - A lane of a computed lookup is copied to an internal register for the test, one of a lookup on a varying to a unified register.
 - The alpha of the color is converted right behind the test when another operation or lookup follows. It takes the register that the other values leave.
 - The counters of lookups start again from zero.
+- A product such as `texture * tint` of which the test reads the alpha is computed as a whole in front of the test. No later sum takes it in, and no later uniform is multiplied into it.
+- Its alpha is computed in the register that it has in the color, and the last operation on the other lanes writes them around it, in unified registers. When an operation needs these lanes in an internal register, the whole product is loaded and the color stays internal.
+- The alpha of a texel is a value of its own. It is copied into the vector of the color, while the other operations read the texel where it lies.
+- A constant of three lanes, such as the weights of a grayscale, lies in the last three words of the first register pairs. An operation that reads two of its lanes takes it to the usual place.
+
+A color whose first three lanes are one number, such as a grayscale, keeps that number in the first lane of the register that holds the alpha. The last operation reads the lanes `xxxw`.
+
+The copy of an alpha to an internal register is issued together with one of the five instructions before its place, when it stays in lane `w`. Beside a product or a reciprocal root it writes all lanes as long as the others are free. Beside another function it writes the last lane, and a product of three lanes is computed with four.
+
+A vector that is kept over a lookup shares the unified registers with the new texel. The one that meets fewer other values while all of its lanes are needed gets the lower registers, and the texel when both meet the same number.
+
+Two clamps of single numbers, such as those of a light and a highlight, are one operation on two lanes when the second one needs at most four of the operations between them and at most three others are there. The numbers are still evaluated one by one, and everything that does not depend on the pair goes in front of it. When a program finds no registers this way, the compiler starts again and computes the clamps one by one.
+
+When all internal registers are taken, a loaded varying gives its register back and is loaded again later. A color such as `texture * tint` keeps its register before that, because its alpha would need another copy. A single number moves to a unified register.
+
+A light map in `color *= tex2D(lightmap, uv).rgb * 2` is scaled as a half:
+
+- The product with the color works on halves too when the color is computed. It adds a constant as floats.
+- It becomes one of floats when the next instructions contain a load that can be issued with it.
+- When the alpha of the color already lies in unified registers, the product is one of floats as well and the color is put together there.
+- A color that gets its alpha from the texture on its own reads this texture first, even when the light map is scaled before that.
 
 Values in half precision lie in unified registers, unless their operation is issued together with a load. A load moves up by five instructions at most, so `normalize(tex2D(n, uv).xyz * 2 - 1)` lies in an internal register or not depending on the number of operations up to the next use of a loaded variable. The compiler notes such operations when it pairs instructions and starts again with them as floats. The same holds for the dot product with such a vector, for the reciprocal of its length beside a product of the color, and for the product with that reciprocal beside the one of the next vector. When the internal registers are not enough for that, the values stay halves.
 
@@ -303,9 +324,9 @@ Statements without a branch work in the registers of the variable when that take
 
 ### Recorded expressions
 
-The `expressions` test compiles 18,000 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 20,000 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
-This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 43, and 99 compile. The others compile to correct code with a different schedule or are rejected.
+This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 56, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
 ## Embedded GLSL
 

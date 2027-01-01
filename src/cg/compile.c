@@ -31,6 +31,26 @@ static GxpResult attempt(Cg *cg, const Cg *first, const char *name, void *output
     return GXP_SUCCESS;
 }
 
+/* Repeats the attempt with what it has learned. */
+static GxpResult attempt_all(Cg *cg, Cg *first, const char *name, void *output, size_t capacity, size_t *size) {
+    uint8_t single = first->hints.single;
+    GxpResult result = attempt(cg,first,name,output,capacity,size);
+    while (cg->hints.changed || (result != GXP_SUCCESS && first->hints.learned && !first->hints.settled)) {
+        if (result == GXP_SUCCESS && first->hints.learned < 12) first->hints = cg->hints;
+        else {
+            int plain = first->hints.floated && !first->hints.plain && !first->hints.settled;
+            memset(&first->hints,0,sizeof first->hints);
+            if (plain) first->hints.plain = 1; /* once more without the floats that it has learned */
+            else first->hints.settled = 1; /* nothing of it helps */
+            first->hints.single = single;
+        }
+        ++first->hints.learned;
+        first->hints.changed = 0;
+        result = attempt(cg,first,name,output,capacity,size);
+    }
+    return result;
+}
+
 GxpResult gxp_compile_cg_sdk(GxpStage stage, const char *source, size_t length, const char *source_name,
                              void *memory, size_t memory_size, void *output, size_t capacity,
                              size_t *size, size_t *error_offset, const char **message) {
@@ -52,20 +72,11 @@ GxpResult gxp_compile_cg_sdk(GxpStage stage, const char *source, size_t length, 
     first.source = source;
     first.length = length;
     first.fragment = stage == GXP_STAGE_FRAGMENT;
-    GxpResult result = attempt(cg,&first,source_name,output,capacity,size);
-    while (cg->hints.changed || (result != GXP_SUCCESS && first.hints.learned && !first.hints.settled)) {
-        if (result == GXP_SUCCESS && first.hints.learned < 12) first.hints = cg->hints;
-        else if (first.hints.floated && !first.hints.plain && !first.hints.settled) { /* once more without the floats that it has learned */
-            memset(&first.hints,0,sizeof first.hints);
-            first.hints.plain = 1;
-        }
-        else { /* nothing of it helps */
-            memset(&first.hints,0,sizeof first.hints);
-            first.hints.settled = 1;
-        }
-        ++first.hints.learned;
-        first.hints.changed = 0;
-        result = attempt(cg,&first,source_name,output,capacity,size);
+    GxpResult result = attempt_all(cg,&first,source_name,output,capacity,size);
+    if (result != GXP_SUCCESS && first.fragment) {
+        memset(&first.hints,0,sizeof first.hints);
+        first.hints.single = 1;
+        result = attempt_all(cg,&first,source_name,output,capacity,size);
     }
     if (result != GXP_SUCCESS) {
         *size = 0;
