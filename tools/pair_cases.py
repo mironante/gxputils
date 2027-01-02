@@ -400,10 +400,41 @@ def vertex_starts():
         yield vertex_program(f"o=mul(m,p); {one} {other}")
 
 
+def vertex_waves():
+    """Positions that move with a sine: where its series lies, what is computed in front of it, and which lanes of the position others read."""
+    normals = ("n", "normalize(n)", "mul(q,n)", "normalize(mul(q,n))", "mul((float3x3)r,n)", "normalize(mul((float3x3)r,n))")
+    places = ("o=mul(m,p);", "o=mul(p,m);", "o=mul(m,float4(p.xyz,1));", "float4 a=mul(r,p); o=mul(m,a);")
+    for place, normal, text in product(places, normals, ("v=normal;", "k=c*max(dot(normal,l),0);", "v=normal; k=b*max(dot(normal,l),0);")):
+        yield vertex_program(f"p.y+=sin(p.x*h.x+s)*h.y; float3 normal={normal}; {place} {text}")
+    for place, text in product(places, ("", "v=e-p.xyz;", "v=normalize(e-p.xyz);", "f=saturate((o.w-h.x)*h.y);", "f=o.w*h.x+h.y;")):
+        yield vertex_program(f"p.y+=sin(p.x*h.x+s)*h.y; {place} {text}")
+
+
+def vertex_worlds():
+    """World positions that a view vector and fog read, beside normals: which one comes first and which one leaves the internal registers."""
+    for normal, view, text, fog in product(("n", "normalize(n)", "normalize(mul(q,n))", "normalize(mul((float3x3)r,n))"), ("e-a.xyz", "normalize(e-a.xyz)"),
+                                           ("w=reflect(-view,normal);", "v=normal; w=view;", "v=normal; w=reflect(-view,normal);", "w=view; k=c*max(dot(normal,l),0);"),
+                                           ("f=o.z;", "f=exp(-o.w*h.x);", "f=saturate((o.w-h.x)*h.y);")):
+        yield vertex_program(f"float4 a=mul(r,p); o=mul(m,a); float3 normal={normal}; float3 view={view}; {text} {fog}")
+
+
+def vertex_readers():
+    """Attributes of which some lanes change: which operations read one vector, and which operand is copied for the fog."""
+    for change, place, text in product(("p.xy+=g;", "p.y+=s;", "p.xy*=s;", "p.y+=uv.x*s;", "p.y=dot(n,l);"), ("o=mul(m,p);", "o=mul(p,m);", "o=mul(m,float4(p.xyz,1));"),
+                                       ("v=e-p.xyz;", "v=p.xyz-e;", "v=p.xyz*s;", "v=normalize(e-p.xyz);", "v=reflect(-(e-p.xyz),n);", "f=dot(p.xyz,n);")):
+        yield vertex_program(f"{change} {place} {text}")
+    for change, fog in product(("", "p.y+=s*h.y;", "p.y+=s*h.z;", "p.xyz*=h.y;", "p.xyz+=b.xyz;", "k=c*h.y;"), ("f=saturate((o.w-h.x)*h.y);", "f=o.w*h.x+h.y;", "f=saturate((o.w-b.x)*b.y);")):
+        yield vertex_program(f"{change} o=mul(p,m); {fog}")
+    for color, alpha, other in product(("b.rgb*e*{}", "b.rgb*d.rgb*{}", "(b.rgb+e)*{}", "b.rgb*s*{}"), ("c.a*s", "c.a*h.w", "uv.x*s", "c.a", "s"), ("", "t=uv*s;")):
+        yield vertex_program(f"o=mul(m,p); {other} k=float4({color.format('max(dot(n,l),0)')},{alpha});")
+    for transform, other in product(("mul(m,p)", "mul(p,m)"), ("", "t=uv+g*s;", "t=uv+g*s; v=n;", "v=mul(q,n);", "t=uv*h.z;", "t=uv+g*s; v=mul(q,n);")):
+        yield vertex_program(f"p.xy+=g*s; o={transform}; {other} f=saturate((h.y-o.w)/(h.x*h.x+1));")
+
+
 FAMILIES = (arithmetic, multiply_add, constants, swizzles, constructors, chains, flat_positions, interfaces, varyings,
             samples, branches, loops, vertex_outputs,
             vertex_forms, vertex_views, vertex_colors, vertex_normals, vertex_clamps, vertex_changes,
-            vertex_rims, vertex_starts)
+            vertex_rims, vertex_starts, vertex_waves, vertex_worlds, vertex_readers)
 
 
 def cases():

@@ -736,6 +736,17 @@ def sources():
         ("rim_turned", "o=mul(m,p); v=normalize(mul(q,n)); u=normalize(e-p.xyz); k=b+d*max(dot(v,l),0); k.rgb+=d.rgb*pow(1-saturate(dot(v,u)),3); f=saturate((o.w-h.x)*h.y);"),
         ("chained_colors", "o=mul(m,p); v=n; u=p.xyz; k=c*b*d*s; k.a=c.a; f=exp(-o.w*h.x*o.w);"),
         ("uniform_color", "o=mul(m,p); v=n*s; u=e; k=b*float4(d.rgb,s); f=s;"),
+        # Positions that move with a sine or change in some lanes, and world positions that leave the internal registers.
+        ("wave", "p.y+=sin(p.x*h.x+s)*h.y; o=mul(m,p); v=normalize(n); u=e-p.xyz; k=c*max(dot(v,l),0); f=o.w*h.x+h.y;"),
+        ("wave_rows", "p.y+=sin(p.x*h.x+s)*h.y; o=mul(p,m); v=mul((float3x3)r,n); u=p.xyz; k=b; f=saturate((o.w-h.x)*h.y);"),
+        ("wave_point", "p.y+=sin(p.x*h.x+s)*h.y; o=mul(m,float4(p.xyz,1)); v=normalize(n); u=e-p.xyz; k=float4(reflect(-u,v),1); f=s;"),
+        ("wave_world", "p.y+=cos(p.x*h.x+s)*h.y; float4 a=mul(r,p); o=mul(m,a); v=normalize(mul((float3x3)r,n)); u=e-a.xyz; k=c*max(dot(v,l),0); f=o.z;"),
+        ("moved_point", "p.xy+=h.zw; o=mul(m,float4(p.xyz,1)); v=e-p.xyz; u=p.xyz-e; k=c; f=dot(p.xyz,n);"),
+        ("scaled_lanes", "p.xy*=s; o=mul(m,p); v=e-p.xyz; u=p.xyz*h.w; k=c; f=o.z;"),
+        ("world_reflected", "float4 a=mul(r,p); o=mul(m,a); v=normalize(n); u=reflect(-(e-a.xyz),v); k=c; f=exp(-o.w*h.x);"),
+        ("world_turned", "float4 a=mul(r,p); o=mul(m,a); v=normalize(mul(q,n)); u=reflect(-(e-a.xyz),v); k=c*max(dot(v,l),0); f=o.z;"),
+        ("color_beside_alpha", "o=mul(m,p); v=b.rgb*e; u=n; k=float4(b.rgb*e*max(dot(n,l),0),c.a*s); f=s;"),
+        ("color_beside_uniform", "o=mul(m,p); v=n; u=e; k=float4((b.rgb+e)*max(dot(n,l),0),c.x*s); f=s;"),
     ):
         yield f"registers_{name}", "vertex", (
             "void main(float4 p : POSITION, float3 n : NORMAL, float4 c : COLOR0, uniform float4x4 m, uniform float4x4 r, uniform float3x3 q, "
