@@ -12094,7 +12094,7 @@ static void end_copies(const Select *s, uint32_t at, uint32_t begin) {
             for (unsigned j = 0; j < user->count && user->at < at; ++j) if (user->in[j].of == x && user->in[j].copy) w = user->in[j].copy;
         }
         uint32_t from = begin; /* the load that takes the register */
-        while (from < s->out->count && !(s->out->items[from].term == s->holds.items[i].by && is_leaf(s,s->out->items[from].term))) ++from;
+        while (from < s->out->count && !(s->holds.items[i].by && s->out->items[from].term == s->holds.items[i].by && is_leaf(s,s->out->items[from].term))) ++from;
         if (!s->holds.items[i].by && !s->p->cg->fragment && !s->early) { /* or the operation whose result takes it, behind what is loaded for that */
             from = begin;
             while (from < s->out->count && s->out->items[from].term && is_leaf(s,s->out->items[from].term)) ++from;
