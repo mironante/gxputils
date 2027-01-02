@@ -726,6 +726,18 @@ static int is_loaded_for(const Select *s, const Term *x, const Term *t) {
     return 0;
 }
 static unsigned uses(const Term *t);
+/* One lane that is computed from a texel of halves and constants. In an internal register it is a float. */
+static int is_lowered_texel(const Select *s, const Term *t) {
+    int texel = 0;
+    if (t->base != BASE_HALF || t->secondary || is_leaf(s,t) || !(term_is_pair(t) || t->kind == TERM_MAD) || t->width > 2) return 0;
+    for (unsigned k = 0; k < t->count; ++k) {
+        const Term *x = t->in[k].of;
+        if (x->kind == TERM_LITERAL || (x->secondary && x->base == BASE_HALF)) continue;
+        if (!is_texel(x) && !(x->kind == TERM_JOIN && x->width == 2 && x->gathered >= GATHER_TEXELS && is_texel(x->in[0].of) && is_texel(x->in[1].of)) && !is_lowered_texel(s,x)) return 0;
+        texel = 1;
+    }
+    return texel;
+}
 static void choose_format(Select *s, Term *t) {
     unsigned halves = 0, floats = 0, values = 0, n = t->kind == TERM_MAD ? 2 : t->count;
     int main = t->base == BASE_HALF && s->p->cg->fragment && !s->early && !t->secondary;
@@ -764,7 +776,8 @@ static void choose_format(Select *s, Term *t) {
         values += main && !is_leaf(s,x) && !x->secondary;
         if (main && (x->common || (k == 1 && is_second_half(s,t)))) { ++halves; continue; }
         if (!(s->p->cg->fragment && !s->early && !t->secondary && t->base == BASE_FLOAT && !is_leaf(s,x) && x->base == BASE_HALF && term_is_pair(x) && is_texel(x->in[0].of) && is_texel(x->in[1].of) && t->width > 1 && !s->cg->hints.single && (uses(x) > 1 || x->width == 4) && !(k < 2 && t->width == 3 && t->in[1-k].of->width == 3 && !is_leaf(s,t->in[1-k].of) && !t->in[1-k].of->secondary && uses(t->in[1-k].of) > 1))) /* an internal register has no halves */
-                if (!(term_is_mask(t) && s->p->cg->fragment && !s->early && !is_leaf(s,x) && x->base == BASE_HALF && term_is_pair(x))) /* it is compared as a float */
+                if (!(s->p->cg->fragment && !s->early && !t->secondary && t->base == BASE_FLOAT && !s->cg->hints.single && is_lowered_texel(s,x) && t->width == 1))
+            if (!(term_is_mask(t) && s->p->cg->fragment && !s->early && !is_leaf(s,x) && x->base == BASE_HALF && term_is_pair(x))) /* it is compared as a float */
             halves += (unsigned)holds_half(s,x) | x->lifted;
         if (is_texel(x) && x->base == BASE_FLOAT && t->base == BASE_HALF) ++halves; /* it is in an internal register anyway */
         else floats += is_leaf(s,x) && x->base == BASE_FLOAT && !is_loaded_for(s,x,t);
@@ -3842,6 +3855,10 @@ static void move_swizzle(Select *s, Term *t) {
     if (is_leaf(s,t) || !term_is_pair(t) || t->rooted || t->width == 3 || t->width == 1 || t->in[0].negative || t->in[1].negative || t->in[0].absolute || t->in[1].absolute) return;
     unsigned k = is_permutation(t->in+1,t->width) ? 1 : t->width == 2 && is_permutation(t->in,2) ? 0 : 2;
     if (k == 2 || !is_leaf(s,t->in[0].of) || !is_leaf(s,t->in[1].of)) return;
+    for (uint32_t i = 0; i < t->users.count && t->width == 2 && s->p->cg->fragment && !s->early && !s->samples && !s->cg->hints.single; ++i) if (t->users.items[i]->kind == TERM_JOIN || t->users.items[i]->kind == TERM_DOT) { /* a vector takes the lanes as they are */
+        if (k == 1 && !fits(cg_second_swizzles,t->in+1,3)) { Use x = t->in[0]; t->in[0] = t->in[1]; t->in[1] = x; }
+        return;
+    }
     if (is_guarded(t)) { /* what it writes over takes no other order of lanes */
         if (k == 1 && !fits(cg_second_swizzles,t->in+1,(1u<<t->width)-1)) { Use x = t->in[0]; t->in[0] = t->in[1]; t->in[1] = x; }
         return;
@@ -7587,6 +7604,7 @@ static int comes_before(Select *s, const Term *a, const Term *b) {
         if (normal_a ? is_product(b) : is_product(a) && normal_b) return normal_a; /* a normal comes before the product of a position */
         if (adds_rows(a) != adds_rows(b) && label(s,(Term *)a) == label(s,(Term *)b)) return adds_rows(b); /* other vectors come before it */
     }
+    if (shared_a && s->p->cg->fragment && !s->early && is_lowered_texel(s,a) && is_lowered_texel(s,b)) return a->place < b->place; /* in the order of the source */
     if (a->color && b->color && fills_color(a) != fills_color(b)) return fills_color(a);
     if (!shared_a && s->early && s->p->cg->fragment && a->base == BASE_HALF && b->base == BASE_HALF && (a->reader != b->reader || label(s,(Term *)a) == label(s,(Term *)b))) return 0; /* they are found in the order of their readers */
     if (shared_a && meets_loaded(s,a) != meets_loaded(s,b)) return meets_loaded(s,a);
@@ -9255,6 +9273,7 @@ static void read_operand(Select *s, const Term *t, unsigned k, const Piece *q, u
     uint8_t all[4];
     complete_lanes(t,k,all);
     if (t->torn == 1) all[3] = is_even(u,3) ? u->lane[0] : LANE_W;
+    if (t->paired && t->width == 2 && q->count == 2 && (t->kind == TERM_ADD || t->kind == TERM_MUL || t->kind == TERM_MAD) && is_float_texel(u) && !u->negative && u->lane[0] == LANE_X && u->lane[1] == LANE_W) all[2] = all[3] = LANE_0;
     if (t->paired && t->width == 2 && !k && (t->kind == TERM_MUL || t->kind == TERM_ADD || t->kind == TERM_MAD) && is_float_texel(u) && !u->negative && u->lane[1] == LANE_W && u->lane[0] && u->lane[0] < LANE_W) r->natural = u->lane[0] == LANE_Z ? 1 : 2;
     if (!(t->secondary && u->negative) && t->widened == 3 && q->count == 3 && t->kind != TERM_MIN && t->kind != TERM_MAX) all[3] = all[0];
     if (t->kind == TERM_ONE && q->count == 2 && !q->lane[0] && !u->negative && all[1] == all[0]+1 && (all[0] == LANE_X || all[0] == LANE_Z)) {
@@ -10096,6 +10115,11 @@ static void emit_piece(Select *s, const Term *t, const Piece *q, unsigned shift,
         x->arranged = 1;
         if (exchanged) { Read r = x->in[0]; x->in[0] = x->in[1]; x->in[1] = r; }
     }
+    if (t->adjoined && n == 2 && term_is_pair(t) && !is_half(t) && is_uniform(t->in[1].of) && !is_uniform(t->in[0].of) && !t->in[0].negative && !t->in[1].negative && t->in[0].lane[0] < t->in[0].lane[1]) { /* the uniform first when the other lanes are in order */
+        Read r = x->in[0];
+        x->in[0] = x->in[1];
+        x->in[1] = r;
+    }
     if (turns_factors(s,t,q) || turns_third(s,t,q)) {
         Read r = x->in[0];
         x->in[0] = x->in[1];
@@ -10250,6 +10274,7 @@ static int equal_lanes(const Term *t, const Piece *a, const Piece *b) {
 static int loads_swizzled(const Term *t, unsigned k) {
     const char *table = is_half(t) ? (t->kind == TERM_MAD ? HALF_MAD[k] : k ? cg_second_swizzles : NULL) : t->kind == TERM_MAD ? ANY : term_is_pair(t) || t->kind == TERM_DOT || (t->kind == TERM_FRACTION && k && t->width > 2 && !t->secondary) ? cg_second_swizzles : NULL;
     if (t->masked && !is_half(t) && k && t->in[k].of->kind == TERM_LITERAL && t->in[k].of->width == 1) return 1;
+    if (!is_half(t) && t->in[k].of->kind == TERM_QUERY && t->in[k].of->base == BASE_HALF && t->width+t->lanes > 1 && (t->width+t->lanes > 2 || (t->after && is_gathered(t->after)))) return 0; /* a conversion leaves the lanes where they are */
     if (table == ANY && t->width == 4 && listed("xyz1",t->in+k,4)) return 0;
     if (t->kind == TERM_DOT && t->lanes == 2 && !is_half(t) && (t->in[k].lane[0] || t->in[k].lane[1] != LANE_Y)) return 1;
     return table && t->width+t->lanes > 1 && !fits(table,t->in+k,t->kind == TERM_DOT ? (1u<<t->lanes)-1 : t->live);
@@ -10404,6 +10429,36 @@ static int copies_filled(const Term *t, const Term *x) {
     }
     return filled;
 }
+/* Lanes of a texel of halves that only this vector of floats reads are converted in their place. */
+static int is_converted_there(const Select *s, const Term *t, const Use *u) {
+    const Term *x = u->of;
+    if (!s->p->cg->fragment || s->early || s->cg->hints.single || t->kind != TERM_JOIN || t->width < 3 || is_half(t) || t->rooted || (t->web && t->web->bank != BANK_INTERNAL)) return 0;
+    if (x->kind != TERM_QUERY || x->base != BASE_HALF || u->negative || u->absolute || u->lane[0] > LANE_W) return 0;
+    for (unsigned l = 0; l < t->width; ++l) { /* beside other texels or computed lanes */
+        const Use *y = t->in+l;
+        if (is_leaf(s,y->of) ? y->of->kind != TERM_QUERY || y->of->base != BASE_HALF || y->negative || y->absolute || y->lane[0] > LANE_W : t->width > 3) return 0;
+    }
+    for (uint32_t i = 0; i < x->users.count; ++i) if (x->users.items[i] != t && !(x->users.items[i]->kind == TERM_COPY && x->users.items[i]->gathered)) return 0;
+    return 1;
+}
+/* Words that are brought together for an operation are copied directly in front of the instruction that reads them, behind other loads. */
+static int reads_web(const Step *x, const Web *w) {
+    for (unsigned k = 0; k < 3; ++k) if (x->in[k].used && (x->in[k].web == w || x->in[k].beside == w)) return 1;
+    return 0;
+}
+static void delay_words(Select *s, const Term *t) {
+    uint32_t end = s->out->count, last = end, first;
+    if (!t->after || !is_gathered(t->after)) return;
+    while (last > 0 && s->out->items[last-1].term != t->after) --last;
+    for (first = last; first > 0 && s->out->items[first-1].term && is_gathered(s->out->items[first-1].term); --first) ;
+    for (uint32_t i = last; i < end; ++i) for (uint32_t k = first; k < last; ++k) if (reads_web(s->out->items+i,s->out->items[k].web)) end = i;
+    if (first == last) return;
+    for (uint32_t i = last; i < end; ++i, ++first) {
+        Step x = s->out->items[i];
+        memmove(s->out->items+first+1,s->out->items+first,(i-first)*sizeof x);
+        s->out->items[first] = x;
+    }
+}
 static void load_copies(Select *s, Term *t) {
     keep_ghost(s,t);
     for (unsigned k = 0; k < t->count && term_is_mask(t); ++k) for (uint32_t i = 0; i < t->in[k].of->users.count && is_leaf(s,t->in[k].of) && !t->in[k].unified; ++i) { /* the comparison that sets the predicate reads the same copy */
@@ -10443,6 +10498,7 @@ static void load_copies(Select *s, Term *t) {
             continue;
         }
         if (t->kind == TERM_JOIN && s->p->cg->fragment && copies_filled(t,x)) { u->unified = 1; continue; }
+        if (is_converted_there(s,t,u)) { u->unified = 1; continue; }
         uint32_t begin, end = 0;
         while (next_copy(x,&begin,&end)) {
             if (t->at < x->users.items[begin]->at || t->at > x->users.items[end-1]->at) continue;
@@ -10478,7 +10534,7 @@ static void load_copies(Select *s, Term *t) {
             int one = x->kind == TERM_LITERAL && x->width == 1 && x->bits[0] == 0x3f800000u && !term_is_choice(t) && t->width > 1 && !(t->rooted && term_is_pair(t) && is_even(t->in+1-k,t->width) && t->in[1-k].lane[0] <= LANE_W && is_leaf(s,t->in[1-k].of));
             int upper = k && is_upper_mad(t) && q.count == 2; /* only the first operand of a mad of halves has a free swizzle */
             if (x->kind == TERM_LITERAL && x->width == 3 && mask == 7 && !(x->bits[0] | x->bits[1] | x->bits[2]) && x->base == BASE_FLOAT) y->in[0].slot = 1; /* from (0,0,0,1) */
-            if ((is_texel(x) && t->spot[0] == t->spot[1] && !placed) || one || upper) {
+            if ((is_texel(x) && t->spot[0] == t->spot[1] && !placed && !(x->base == BASE_HALF && (q.count > 2 || (q.count == 2 && t->after && is_gathered(t->after))))) || one || upper) {
                 Read r = y->in[0];
                 w->moved = 1;
                 y->mask = 0;
@@ -10616,6 +10672,7 @@ static int is_integer_copy(const Select *s, const Term *join, const Use *u, unsi
     int pair = s->p->cg->fragment && join->width == 2 && !join->rooted;
     if (join->sides || join->integers) return join->integers>>l & 1;
     if (join->gathered == GATHER_TEXELS) return 0; /* one instruction packs both */
+    if (s->p->cg->fragment && !is_half(join) && !join->color && x->kind == TERM_QUERY && x->base == BASE_HALF) return 0; /* it is converted */
     if (l == 3 && join->width == 4 && s->p->cg->fragment && !s->early && x->kind == TERM_UNIFORM && x->base == BASE_FLOAT && x->width == 4 && u->lane[0] == LANE_W && !u->negative && !u->absolute && same_source(join,0) == 7 && !is_leaf(s,join->in[0].of)) return 1; /* the last lane of a uniform goes to its own place */
     if (l & 1 || !is_leaf(s,x) || (x->kind == TERM_LITERAL && !join->rooted && !pair) || u->negative || u->absolute || u->lane[0] > LANE_W || u->lane[0] & 1) return 0;
     if (!s->p->cg->fragment) return 1; /* attributes begin at even registers */
@@ -10710,6 +10767,19 @@ static void emit_lanes(Select *s, Term *t, unsigned lanes) {
             if (modified) { emit_piece(s,copy,&q,0,t->rest); continue; }
             emit_copy(s,copy,&q,0,t->rest,0);
             s->out->items[s->out->count-1].edge = 0;
+            continue;
+        }
+        if (is_converted_there(s,t,u)) {
+            for (unsigned k = 0; k < t->width; ++k) if (group>>k & 1) q.lane[q.count++] = (uint8_t)k;
+            copy->width = (uint8_t)t->width;
+            copy->live = (uint8_t)group;
+            for (unsigned k = 0; k < t->width; ++k) copy->in[0].lane[k] = t->in[k].lane[0];
+            copy->in[0].unified = 1;
+            emit_copy(s,copy,&q,0,t->web,0);
+            Step *x = s->out->items+s->out->count-1;
+            x->edge = 0;
+            x->op = MOP_PACK;
+            x->from = FORMAT_F16;
             continue;
         }
         if (lane_total(group) == 1) {
@@ -11703,11 +11773,20 @@ static void emit_value(Select *s, Term *t) {
         }
     }
     if (t->target && owner->stored && shift && owner->kind != TERM_GUARD && owner->kind != TERM_SLOPES) emit_lanes(s,owner,(1u<<shift)-1); /* the lanes in front of it */
+    else if (t->target && shift && s->p->cg->fragment && !s->early && owner->kind == TERM_JOIN && owner->web && owner->web->bank == BANK_INTERNAL && !is_guarded(t)) { /* lanes of texels that are converted there */
+        unsigned front = 0;
+        for (unsigned l = 0; l < shift; ++l) if (!owner->in[l].unified && !owner->in[l].copy && is_leaf(s,owner->in[l].of) && is_converted_there(s,owner,owner->in+l)) {
+            owner->in[l].unified = 1;
+            front |= 1u<<l;
+        }
+        if (front) emit_lanes(s,owner,front);
+    }
     else if (t->target && shift && s->p->cg->fragment && !s->early && owner->kind == TERM_JOIN && owner->base == BASE_FLOAT && owner->web && owner->web->bank != BANK_INTERNAL && !is_guarded(t)) {
         unsigned front = (1u<<shift)-1;
         if (same_source(owner,0)>>1 & 1 && shift > 1) front &= ~3u; /* a whole row follows the operation */
         emit_lanes(s,owner,front);
     }
+    if (s->p->cg->fragment && !s->early) delay_words(s,t);
     if (t->kind == TERM_COPY && t->direct && !is_half(t) && !term_is_widening(t)) { emit_copies(s,t); return; }
     if (t->spilled) {
         if (t->lends) load_whole(s,t->lends,t);
@@ -12987,6 +13066,44 @@ static int has_reader(const Term *t) {
     for (uint32_t i = 0; i < t->users.count; ++i) if (!is_view(t->users.items[i],t) && !(t->users.items[i]->color && t->users.items[i]->kind == TERM_COPY) && t->users.items[i]->kind != TERM_JOIN) return 1;
     return 0;
 }
+/* Whether everything that reads the texel x is computed without y, and something that reads y needs it. */
+static int is_met_before(const Select *s, const Term *x, const Term *y) {
+    int below = 0;
+    for (uint32_t i = 0; i < x->users.count; ++i) {
+        const Term *a = x->users.items[i];
+        if (a->kind == TERM_JOIN || a->viewed || a->kind == TERM_COPY || is_below(s,a,y,16)) return 0;
+        for (uint32_t k = 0; k < y->users.count; ++k) below = below || (y->users.items[k] != a && is_below(s,y->users.items[k],a,4));
+    }
+    return below;
+}
+/* A number from a texel of halves that the source reads before a texel of floats comes before it when an operation reads both. */
+static void number_beside_floats(Select *s, unsigned *n) {
+    Program *p = s->p;
+    for (uint32_t i = 0; i < p->queries.count; ++i) for (uint32_t k = 0; k < p->queries.count; ++k) {
+        const Query *a = p->queries.items+i, *b = p->queries.items+k;
+        const Term *x = a->term, *y = b->term;
+        int both = 0;
+        if (a->number || b->number || x->base != BASE_HALF || y->base != BASE_FLOAT || x->place > y->place || !has_several_users(s,y)) continue;
+        while (x->users.count == 1 && is_lowered_texel(s,x->users.items[0])) x = x->users.items[0];
+        if (x == a->term || x->width > 1 || x->users.count < 2) continue;
+        for (uint32_t j = 0; j < x->users.count; ++j) for (unsigned m = 0; m < x->users.items[j]->count; ++m) both |= x->users.items[j]->in[m].of == y;
+        if (both) number_query(s,a->term,n);
+    }
+}
+/* Texels of floats with several users: what is needed for the readers of others comes before those. */
+static void number_deep(Select *s, unsigned *n) {
+    Program *p = s->p;
+    for (int more = 1; more;) {
+        more = 0;
+        for (uint32_t i = 0; i < p->queries.count && !more; ++i) for (uint32_t k = 0; k < p->queries.count && !more; ++k) {
+            const Query *a = p->queries.items+i, *b = p->queries.items+k;
+            if (i == k || a->number || b->number || a->term->base != BASE_FLOAT || b->term->base != BASE_FLOAT || !has_several_users(s,a->term) || !has_several_users(s,b->term) || b->term->place > a->term->place) continue;
+            if (!is_met_before(s,a->term,b->term)) continue;
+            number_query(s,a->term,n);
+            more = 1;
+        }
+    }
+}
 /* Halves with several users in the order of the source, those of one value or all. */
 static void number_where(Select *s, const Term *t, int shared, unsigned base, unsigned *n) {
     const Program *p = s->p;
@@ -13179,6 +13296,20 @@ static void visit_halves(Select *s, Term *t, unsigned *n) {
         visit_halves(s,t->in[first ? 2 : 1].of,n);
         return;
     }
+    if (t->kind == TERM_JOIN && t->gathered != GATHER_TEXELS) { /* the texels of a vector from the end, but when there are more than two only the first two change places */
+        unsigned first[4], m = 0, plain = 1;
+        for (unsigned k = 0; k < t->count; ++k) {
+            unsigned j = 0;
+            plain = plain && t->in[k].of->kind == TERM_QUERY;
+            while (j < k && t->in[j].of != t->in[k].of) ++j;
+            if (j == k) first[m++] = k;
+        }
+        if (plain && m > 2) {
+            number_query(s,t->in[first[1]].of,n);
+            for (unsigned k = 0; k < m; ++k) if (k != 1) number_query(s,t->in[first[k]].of,n);
+            return;
+        }
+    }
     if (t->kind == TERM_JOIN) {
         for (unsigned k = t->count; k-- > 0;) visit_halves(s,t->in[t->gathered == GATHER_TEXELS ? t->count-1-k : k].of,n);
         return;
@@ -13261,9 +13392,27 @@ static int joins_texels(const Term *t) {
     for (unsigned k = 0; k < t->count; ++k) if (t->in[k].of->kind == TERM_JOIN && t->in[k].of->gathered >= GATHER_TEXELS) return 1;
     return 0;
 }
+static int reads_texel_below(const Term *t, const Term *x) { for (unsigned k = 0; k < t->count; ++k) if (t->in[k].of == x || (!term_is_leaf(t->in[k].of) && reads_texel_below(t->in[k].of,x))) return 1; return 0; }
+/* Texels that the source reads before the one of t and that several operations read, or a value that is computed from nothing else. */
+static void number_earlier(Select *s, const Term *t, unsigned *n) {
+    Program *p = s->p;
+    for (;;) {
+        const Query *best = NULL;
+        for (uint32_t i = 0; i < p->queries.count; ++i) {
+            const Query *q = p->queries.items+i;
+            const Term *x = q->term;
+            if (q->number || x->place >= t->place || reads_texel_below(t,x) || (best && best->term->place < x->place)) continue;
+            while (x->users.count == 1 && is_lowered_texel(s,x->users.items[0])) x = x->users.items[0];
+            if (x->users.count > 1 && (x != q->term ? x->width == 1 : x->base == BASE_FLOAT)) best = q;
+        }
+        if (!best) return;
+        number_query(s,best->term,n);
+    }
+}
 /* What both lanes of a value of halves are computed from comes before the readers of single lanes. */
 static void visit_pairs_below(Select *s, Term *t, unsigned *n, Search q) {
     if (t->label == VISITED || is_register(s,t)) return;
+    if (t->paired && is_lowered_texel(s,t)) number_earlier(s,t,n);
     if (t->paired && t->base == BASE_HALF && !joins_texels(t)) { visit_halves(s,t,n); return; }
     if (!enters(issue_of(t),q,0)) return;
     for (unsigned k = 0; k < t->count; ++k) visit_pairs_below(s,t->in[k].of,n,q);
@@ -13408,6 +13557,8 @@ static void number_queries(Select *s) {
     }
     count_users(s);
     walk(s,note_branches);
+    if (!s->blocks && !s->near && !p->discards && !s->cg->hints.single) number_beside_floats(s,&n);
+    if (!s->blocks && !s->near && !p->discards) number_deep(s,&n);
     number_where(s,NULL,1,BASE_FLOAT,&n);
     int chosen = 0;
     for (uint32_t i = 0; i < s->tops.count; ++i) chosen = chosen || holds_choice(s,s->tops.items[i],16);
@@ -13499,6 +13650,7 @@ static void learn_texels(Select *s) {
         const Term *reader = s->order.items[a];
         if (reader->kind == TERM_COPY && reader->users.count) reader = reader->users.items[0];
         if (s->order.items[b]->kind == TERM_COPY || s->order.items[b]->kind == TERM_JOIN || (s->order.items[b]->kind == TERM_MUL && (gives_last(s,x) || scales_lanes(s,reader)))) continue;
+        if (!h->single && s->order.items[b]->width == 1 && is_lowered_texel(s,s->order.items[b])) continue;
         if (leads_to_texel(reader,y,new_search(reader)) && !stands_alone(s->order.items[b],x)) continue;
         int known = 0;
         for (unsigned k = 0; k < h->turned; ++k) known = known || (h->turns[k].first == y->leaf && h->turns[k].second == x->leaf) || (h->turns[k].first == x->leaf && h->turns[k].second == y->leaf);
@@ -16287,7 +16439,7 @@ static int is_read_above(const Select *s, const Term *t, const Term *x, const Te
 static void swap_words(Select *s, Term *t, Use *u) {
     unsigned low = u->lane[0] & 1; /* the operand for the lower word */
     Use of = {0};
-    if (u->lane[low]>>1 == 0) return;
+    if (u->lane[low]>>1 == 0 || (t->floats && !s->cg->hints.single)) return;
     for (unsigned i = 0; i < s->tops.count; ++i) if (is_read_above(s,s->tops.items[i],t,u->of)) return;
     of.of = u->of;
     for (unsigned l = 0; l < 4; ++l) of.lane[l] = (uint8_t)(l ^ 2);
@@ -16307,6 +16459,11 @@ static int finds_lane_reader(const Select *s, const Term *t, const Term *x, cons
     return 0;
 }
 static int is_lane_read_above(const Select *s, const Term *t, const Term *x, const Term *texel, unsigned lane) { return finds_lane_reader(s,t,x,texel,lane,new_search(t)); }
+static void note_float_readers(Select *s, Term *t) {
+    if (is_register(s,t) || !t->paired || t->width != 2 || !is_half(t)) return;
+    t->floats = t->users.count != 0;
+    for (uint32_t i = 0; i < t->users.count; ++i) if (is_half(t->users.items[i])) t->floats = 0;
+}
 /* Counts the pairs of lanes that are copied. An attempt before this one may have found that the lanes in the way are still read. */
 static int stands_apart(Select *s) {
     ++s->gathers;
@@ -16326,7 +16483,7 @@ static void gather_floats(Select *s, Term *t, Use *u) {
         if (lane[l].lane[0] > LANE_W) return;
     }
     unsigned a = lane[0].lane[0], b = lane[1].lane[0];
-    if (!two && (a == b || (b == a+1 && !(a & 1)) || (b > a && t->kind != TERM_MAD && t->in[0].of->kind != TERM_LITERAL))) return;
+    if (!two && (a == b || (b == a+1 && !(a & 1)) || (b > a && t->kind != TERM_MAD && t->in[0].of->kind != TERM_LITERAL && !t->adjoined))) return;
     unsigned base = a & 1, at = base ? b-1 : a+1;
     int there = (!base || b & 1) && !stands_apart(s);
     for (unsigned i = 0; i < s->tops.count && there; ++i) there = !is_lane_read_above(s,s->tops.items[i],t,lane[base].of,at);
@@ -16359,6 +16516,52 @@ static void gather_floats(Select *s, Term *t, Use *u) {
     u->of = join;
     u->lane[0] = LANE_X;
     u->lane[1] = LANE_Y;
+}
+/* Lanes of two half texels that begin a vector of floats: when those of each one lie in one word, the words come together in one register, which one instruction converts. */
+static void gather_words(Select *s, Term *t) {
+    if (is_register(s,t) || t->kind != TERM_JOIN || t->width < 2 || is_half(t) || t->rooted || t->secondary || t->after || t->pack || t->gathered || s->cg->hints.single) return;
+    unsigned end[3] = {0,0,0}, there[2];
+    for (unsigned l = 0, n = 0; l < t->width && n < 3; ++l) {
+        const Use *u = t->in+l;
+        if (u->of->kind != TERM_QUERY || u->of->base != BASE_HALF || u->of->viewed || u->negative || u->absolute || u->lane[0] > LANE_W) return;
+        if (l && u->of != t->in[l-1].of) {
+            for (unsigned k = 0; k+1 < l; ++k) if (t->in[k].of == u->of) return;
+            ++n;
+        }
+        if (n < 3) end[n] = l+1;
+    }
+    if (!end[1] || (end[1] == 4)) return;
+    for (unsigned l = 1; l < end[1]; ++l) if (l != end[0] && t->in[l].lane[0]>>1 != t->in[l-1].lane[0]>>1) return;
+    Use part[2] = {t->in[0],t->in[end[0]]};
+    for (unsigned i = 0; i < 2; ++i) there[i] = part[i].lane[0]>>1 == i;
+    unsigned base = there[0] || !there[1] ? 0 : 1;
+    if (stands_apart(s)) return;
+    Term *to = part[base].of, *last = NULL;
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned from = part[i].lane[0] & 2;
+        if (i == base && there[i]) continue;
+        for (unsigned l = 0; l < 4; ++l) part[i].lane[l] = (uint8_t)(from+(l & 1));
+        last = gather_part(s,to,part+i,i ? 12 : 3,1,last);
+        last->gathered = GATHER_TEXELS;
+        last->number = s->gathers;
+    }
+    for (unsigned l = 0; l < end[1]; ++l) {
+        t->in[l].of = to;
+        t->in[l].lane[0] = (uint8_t)((l < end[0] ? 0 : 2)+(t->in[l].lane[0] & 1));
+    }
+    t->after = last;
+    if (!end[2]) t->pack = to;
+}
+/* A vector whose lanes all lie in one register is read from there. */
+static void read_gathered_row(Select *s, Term *t) {
+    for (unsigned k = 0; k < t->count && !is_register(s,t); ++k) {
+        Use *u = t->in+k;
+        Term *x = u->of;
+        if (x->kind != TERM_JOIN || !x->pack || x->pack->kind != TERM_QUERY || t->after) continue;
+        for (unsigned l = 0; l < term_reads(t); ++l) if (u->lane[l] <= LANE_W) u->lane[l] = x->in[u->lane[l]].lane[0];
+        u->of = x->pack;
+        t->after = x->after;
+    }
 }
 static void gather_pair(Select *s, Term *t) {
     for (unsigned k = 0; k < t->count && !is_register(s,t); ++k) {
@@ -17017,7 +17220,10 @@ void cg_select(Program *p) {
         walk(&main,copy_constants);
         walk(&main,copy_beside);
         walk(&main,sign_factor);
+        walk(&main,note_float_readers);
         walk(&main,forget_users);
+        walk(&main,gather_words);
+        walk(&main,read_gathered_row);
         walk(&main,gather_pair);
         walk(&main,read_spots);
         walk(&main,note_lanes);

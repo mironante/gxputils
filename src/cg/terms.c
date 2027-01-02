@@ -1053,6 +1053,7 @@ static void find_reads(Program *p) {
             }
             int apart = 0; /* a vector that is converted reads its texels as floats when all lanes are from one of them */
             for (unsigned l = 1; l < n->width && n->op == OP_CONVERT && p->cg->fragment; ++l) apart = apart || n->in->lane[l].node != n->in->lane[0].node;
+            if (n->op == OP_CONVERT && n->detail == 2) apart = 0; /* something reads single lanes of it */
             for (unsigned k = 0; k < n->count; ++k) for (unsigned l = 0; l < (n->op == OP_DOT ? n->value : n->op != OP_TEXTURE ? n->width : k ? 1u : n->stride); ++l) {
                 unsigned x = n->in[k].lane[l].node;
                 if (x == i) continue;

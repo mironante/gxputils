@@ -80,6 +80,7 @@ typedef struct {
     LIST(uint16_t) loads;   /* parts of the program that load it, where a part inside another one has its loads */
 } Uniform;
 
+typedef struct { uint32_t node; uint8_t count; Lane lane[4]; } Joined; /* a converted vector, and its lanes when they were converted before */
 typedef struct { uint32_t at, width; Lane lane[4]; } Copy;           /* an input or uniform becomes the value of a variable when there are that many nodes */
 typedef struct { uint32_t at; uint16_t block; Lane lane; } Look; /* components of a variable are selected when there are that many nodes */
 
@@ -88,6 +89,7 @@ typedef struct {
     LIST(Look) looks;
     LIST(Lane) picks;   /* single components of variables that hold a texel */
     LIST(Lane) singles; /* single components of lookups themselves */
+    LIST(Joined) rows;     /* vectors of halves from several values that are converted together */
     LIST(Copy) copies;
     LIST(Block) blocks;
     LIST(Interface) inputs;

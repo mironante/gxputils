@@ -108,6 +108,15 @@ static void set_constant(Read *r, uint32_t bits) {
     for (unsigned l = 0; l < 4; ++l) r->value[l] = bits;
 }
 
+/* Whether a row of the table has the lanes of operand k where they are written. */
+static int is_listed_there(const Step *s, unsigned k) {
+    for (const char *row = cg_second_swizzles; *row; row += row[4] ? 5 : 4) {
+        unsigned l = 0;
+        while (l < 4 && (!(s->mask>>l & 1) || s->in[k].lane[l] > LANE_W || row[l] == "xyzw"[s->in[k].lane[l]])) ++l;
+        if (l == 4) return 1;
+    }
+    return 0;
+}
 /* An operation on halves has a free first operand, the second one takes the swizzles of a table and no sign. */
 static void choose_half(Step *s) {
     uint8_t lane[4];
@@ -123,7 +132,8 @@ static void choose_half(Step *s) {
         if (!s->in[0].negative && cg_swizzle(cg_second_swizzles,lane,pattern(s,0,lane))) exchange(s);
         return;
     }
-    if (!s->in[0].negative && (s->in[1].negative || !cg_swizzle(cg_second_swizzles,lane,n))) exchange(s);
+    if (s->mask == 6 && s->web && s->web->bank == BANK_INTERNAL && s->in[1].web && !s->in[0].negative && !s->in[1].negative && is_listed_there(s,1)) return;
+    if (!s->in[0].negative && (s->in[1].negative || !cg_swizzle(cg_second_swizzles,lane,n) || (s->mask == 6 && s->in[1].web && s->web && s->web->bank == BANK_INTERNAL && !is_listed_there(s,1)))) exchange(s);
 }
 
 static void choose(Step *s) {
@@ -200,6 +210,11 @@ static int is_spread_out(const Term *t) {
     }
     return 0;
 }
+/* Whether only operations on one lane read t. */
+static int feeds_numbers(const Term *t) {
+    for (uint32_t i = 0; i < t->users.count; ++i) if (t->users.items[i]->width > 1) return 0;
+    return t->users.count != 0;
+}
 /* The lanes of the first operand of an operation on halves that are not written. */
 static void complete_half(const Step *s, uint8_t *lane, unsigned n) {
     int table = (s->op == MOP_MUL || s->op == MOP_ADD) && !s->in[0].negative;
@@ -208,10 +223,15 @@ static void complete_half(const Step *s, uint8_t *lane, unsigned n) {
         unsigned first = s->term->origin ? s->term->origin-1u : lane[0];
         int spread = is_spread_out(s->term);
         if (spread || first != LANE_X || lane[1] != LANE_Y) {
-            memset(lane+2,spread || first == LANE_Z ? lane[0] : first == LANE_X ? LANE_0 : lane[1],2);
+            if (!spread && !s->term->origin && lane[0] != LANE_Z && !s->web->half) { /* the fourth lane with the third one repeats that */
+                memset(lane+2,lane[1] == LANE_Z ? LANE_Z : feeds_numbers(s->term) ? LANE_X : LANE_0,2);
+                return;
+            }
+            memset(lane+2,spread || first == LANE_Z ? lane[0] : first == LANE_X ? (lane[1] == LANE_W && feeds_numbers(s->term) ? LANE_X : LANE_0) : lane[1],2);
             return;
         }
     }
+    if (n == 2 && table && lane[0] == LANE_W && lane[1] == LANE_Z && !s->web->half && s->term && !s->term->paired) { lane[2] = lane[3] = LANE_Z; return; }
     if (n == 3 && lane[2] == LANE_1) { lane[3] = LANE_0; return; } /* see extend_dot */
     int plain = 1;
     if (n == 1 && !table && lane[0] == LANE_Z && s->in[0].lane[lowest(s->mask)] == LANE_X && s->rest[1] > LANE_W) { /* the first lane of the upper word */
@@ -439,6 +459,13 @@ Instruction cg_form(const Step *step, int paired) {
         if (s->to == FORMAT_F16 && s->op >= MOP_MUL && s->op <= MOP_MAX && !k && half && s->web->result && top && out.dst.mask == 1u<<top && x->lane[top] <= LANE_W) {
             int plain = s->op != MOP_MUL && s->op != MOP_ADD;
             for (int l = 0; l < 4; ++l) x->lane[l] = l == top || (!plain && !r->negative) ? x->lane[top] : (uint8_t)(x->lane[top] & ~1u);
+            continue;
+        }
+        if (s->to == FORMAT_F16 && (s->op == MOP_ADD || s->op == MOP_MUL) && !k && half && out.dst.mask == 6 && s->web->bank == BANK_INTERNAL && !r->negative && x->lane[1] <= LANE_W && x->lane[2] <= LANE_W) {
+            unsigned first = s->term && s->term->paired && s->term->origin ? s->term->origin-1u : LANE_NONE; /* of the texel that gives the first lane */
+            uint8_t a = x->lane[1], b = x->lane[2];
+            x->lane[0] = first == LANE_W ? b : a; /* the lane in front repeats the next one */
+            x->lane[3] = first == LANE_X ? LANE_0 : first == LANE_Z ? a : first != LANE_NONE || r->web->bank == BANK_SA ? b : LANE_X;
             continue;
         }
         if (half) continue;

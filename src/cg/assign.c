@@ -249,8 +249,23 @@ static unsigned steered_to(const Assign *a, const Web *w) {
     for (unsigned k = 0; k < h->steered && w->term && w->words > 1; ++k) if (h->steers[k].key == term_key(w->term)) return h->steers[k].at;
     return 3;
 }
+/* The registers that an instruction issued together with the one that computes w reads. */
+static unsigned read_beside(const Assign *a, const Web *w) {
+    unsigned taken = 0;
+    for (uint32_t i = 0; i+1 < a->steps->count; ++i) {
+        const Step *x = a->steps->items+i;
+        if (x->web != w || !x->dual) continue;
+        for (unsigned k = 0; k < 3; ++k) {
+            const Web *y = x[1].in[k].used ? x[1].in[k].web : NULL;
+            if (y && y != w && y->placed && is_inside(y)) taken |= 1u<<y->index;
+        }
+        break;
+    }
+    return taken;
+}
 static int place_inside(const Assign *a, Web *w) {
     unsigned taken = taken_inside(a,w), r = 0, at = steered_to(a,w);
+    if (a->p->cg->fragment && !a->secondary && !a->cg->hints.single) { unsigned beside = read_beside(a,w); if ((taken | beside) != 7) taken |= beside; }
     if (a->color && w != a->color && w->born < a->color->born && (taken | 1u<<a->reserved) != 7) taken |= 1u<<a->reserved; /* it is taken when nothing else is left */
     if ((taken | a->avoided) != 7) taken |= a->avoided;
     while (taken>>r & 1) ++r;
@@ -2981,7 +2996,7 @@ static void drop_copies(Steps *s) {
 
 
 /* Dot products into successive lanes name the register of the first one. */
-static void join_rows(Steps *s) {
+static void join_rows(const Assign *a, Steps *s) {
     unsigned last = 0;
     int step = 0; /* between the rows, equal in a whole run */
     const Step *y = NULL;
@@ -2989,10 +3004,12 @@ static void join_rows(Steps *s) {
         Step *x = s->items+i;
         if (x->op != MOP_DOT || is_inside(x->web) || x->dual || (i && s->items[i-1].dual)) { y = NULL; continue; }
         unsigned lane = lowest_lane(x->mask), word = (unsigned)(web_origin(x->web,lane)+(int)lane);
-        int follows = y && y->base && web_bank(y->web,lowest_lane(y->mask)) == web_bank(x->web,lane) && word == last+1 && word < y->base+(x->detail == 4 ? 3u : 2u) && y->in[1].web == x->in[1].web &&
+        unsigned row = a->p->cg->fragment && y && y->in[1].web != x->in[1].web && y->in[0].web == x->in[0].web; /* the operand that is another one in every row */
+        int follows = y && y->base && web_bank(y->web,lowest_lane(y->mask)) == web_bank(x->web,lane) && word == last+1 && word < y->base+(x->detail == 4 ? 3u : 2u) && y->in[1-row].web == x->in[1-row].web &&
                       !memcmp(y->in[0].lane,x->in[0].lane,4) && !memcmp(y->in[1].lane,x->in[1].lane,4);
-        if (follows && y->in[0].web && x->in[0].web) {
-            int now = (int)x->in[0].web->index-(int)y->in[0].web->index;
+        if (follows && y->in[row].web && x->in[row].web) {
+            int now = (int)x->in[row].web->index-(int)y->in[row].web->index;
+            if ((x->in[row].web->index | y->in[row].web->index) & 1 && a->p->cg->fragment) follows = 0; /* a literal that begins with the second lane has other selectors */
             if (word > y->base && step && now != step) follows = 0;
             step = follows ? now : 0;
         } else step = 0;
@@ -3138,7 +3155,7 @@ static void write_stream(Assign *a, Instructions *out) {
     }
     for (uint32_t i = 0; i < a->steps->count; ++i) if (is_mixed(a->steps->items+i)) learn_mixed(a,a->steps->items+i);
     for (uint32_t i = 0; i < a->steps->count; ++i) if (is_mixed(a->steps->items+i)) cg_fail(a->cg,NULL,"a value of this precision is not supported here");
-    join_rows(a->steps);
+    join_rows(a,a->steps);
     if (a->p->cg->fragment) fill_exponents(a);
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         int paired = a->steps->items[i].dual || (i && a->steps->items[i-1].dual);

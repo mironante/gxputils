@@ -2623,6 +2623,8 @@ static void find_dot(Fusion *f, Term *m, int top) {
 
 /* Single lanes ------------------------------------------------------------- */
 
+static void pair_neighbours(Fusion *f);
+
 static unsigned height(Term *t, uint32_t walk) {
     unsigned most = 0;
     if (!t->visit.of && t->visit.walk == walk) return t->visit.depth;
@@ -2887,6 +2889,38 @@ static int is_root(const Fusion *f, const Term *t) {
     for (uint32_t i = 0; i < f->roots.count; ++i) if (f->roots.items[i] == t) return 1;
     return 0;
 }
+/* Neighbouring lanes of a vector that do the same with texels of halves or with two lanes of one value are computed together. */
+static int are_neighbours(const Fusion *f, const Use *a, const Use *b, unsigned turned) {
+    const Term *x = a->of, *y = b->of;
+    unsigned lanes = 0, apart = 0, texels = 0;
+    if (x == y || a->negative || a->absolute || b->negative || b->absolute || x->width != 1 || y->width != 1 || !can_pair_lanes(x) || x->kind == TERM_FRACTION) return 0;
+    if (x->kind != y->kind || x->base != y->base || x->count != y->count || x->users.count != 1 || y->users.count != 1 || is_root(f,x) || is_root(f,y) || !term_same_block(f->p,x->place,y->place)) return 0;
+    for (unsigned k = 0; k < x->count; ++k) {
+        PairKind kind = pair_kind(x->in+k,y->in+(k < 2 && y->count > 1 ? k^turned : k));
+        if (kind == PAIR_EQUAL) continue;
+        if (kind == PAIR_UNIFORMS) { apart = 1; continue; }
+        if (!term_is_leaf(x->in[k].of) || x->in[k].negative || x->in[k].absolute || ++lanes > 1) return 0;
+        texels = x->in[k].of->kind == TERM_QUERY && x->in[k].of->base == BASE_HALF;
+        if (kind != PAIR_LANES && !(kind == PAIR_TEXELS && x->in[k].of->base == BASE_HALF)) return 0;
+    }
+    return lanes == 1 && !(apart && texels);
+}
+static void pair_neighbours(Fusion *f) {
+    for (uint32_t i = 0; i < f->all.count && !f->p->cg->hints.single; ++i) {
+        Term *t = f->all.items[i];
+        if (t->kind != TERM_JOIN || t->width < 3 || is_root(f,t) || term_is_uniform(t)) continue;
+        for (unsigned l = 0; l+1 < t->width; ++l) {
+            unsigned turned = 0;
+            while (turned < 2 && !are_neighbours(f,t->in+l,t->in+l+1,turned)) ++turned;
+            if (turned > 1) continue;
+            Term *pair = form_pair(f,t->in[l].of,t->in[l+1].of,turned);
+            pair->adjoined = 1;
+            for (unsigned k = 0; k < pair->count; ++k) if (pair->in[k].of->kind == TERM_JOIN && pair->in[k].of->gathered == GATHER_TEXELS) pair->in[k].of->gathered = GATHER_VECTOR; /* the texel of the second lane is read first */
+            ++l;
+        }
+    }
+}
+
 static int is_open_clamp(const Fusion *f, const Term *t) {
     if (t->users.count && is_root(f,t)) return 0; /* a color that is a number changes behind it */
     if ((t->kind != TERM_MIN && t->kind != TERM_MAX) || t->width != 1 || t->base != BASE_FLOAT || t->abreast || term_is_uniform(t) || !is_listed(f,t)) return 0;
@@ -3228,6 +3262,7 @@ void cg_rewrite(Program *p) {
         for (uint32_t i = 0; i < f->all.count; ++i) note_vector(f,f->all.items[i]);
         order_terms(f);
         pair_lanes(f);
+        pair_neighbours(f);
     } else if (!p->cg->hints.single) {
         find_users(f);
         order_terms(f);

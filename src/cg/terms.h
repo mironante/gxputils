@@ -206,6 +206,8 @@ struct Term {
     uint8_t number;     /* of a pair of lanes that are copied for one operation, from one */
     uint8_t spot[2];    /* where the lanes of a pair lie that are not neighbours */
     uint8_t origin;     /* the lane of a texel, counted from one, that became the first operand of a pair in another place */
+    uint8_t floats;     /* only operations on floats read a pair of halves */
+    uint8_t adjoined;   /* a pair that was two neighbouring lanes of a vector */
     uint8_t torn;       /* the first three lanes of a vector whose last one is computed between them (1), and that lane (2), or such a lane without the vector (3),
                          * a vector whose last lane only passes through (4), and a pair of equal lanes at the end of the color (5), see split_color */
     uint8_t ready;      /* the operands of its joined clamps are there */

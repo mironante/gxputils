@@ -399,7 +399,13 @@ Value lower_binary(Lower *l, uint32_t op, Value a, Value b, const Token *at) {
     case P1('-'): {
         Value copy = lower_new(l,t);
         memcpy(copy.lanes,args[1].lanes,t->lanes*sizeof(Lane));
+        unsigned zeros = 0, known = 0;
+        for (uint32_t i = 0; i < t->lanes && is_float(t->base); ++i) if (cg_node(l->graph,copy.lanes[i])->op == OP_CONSTANT) {
+            ++known;
+            zeros |= (unsigned)!constant_bits(l->graph,copy.lanes[i])<<i;
+        }
         negate(l,copy);
+        for (uint32_t i = 0; i < t->lanes && known == t->lanes; ++i) if (zeros>>i & 1) copy.lanes[i] = constant(l,t->base,0); /* a zero that is subtracted has no sign */
         args[1] = copy;
         code = OP_ADD;
         break;
@@ -849,6 +855,30 @@ static Value initializer(Lower *l, const Expr *e, const Type *t) {
     return out;
 }
 
+/* Remembers a vector that is converted as a whole. lanes are its lanes when they are converted one by one. */
+static Value note_row(Lower *l, Value v, const Lane *lanes) {
+    Joined row = {v.lanes->node,(uint8_t)v.type->lanes,{{0,0,0,0,0,0}}};
+    int apart = 0;
+    for (unsigned i = 0; i < v.type->lanes; ++i) {
+        if (v.lanes[i].node != row.node || v.lanes[i].lane != i) return v;
+        apart |= cg_node(l->graph,v.lanes[i])->in->lane[i].node != cg_node(l->graph,*v.lanes)->in->lane[0].node;
+        if (lanes) row.lane[i] = lanes[i];
+    }
+    if (apart) *PUSH(l->cg,l->graph->rows) = row;
+    return v;
+}
+/* Whether every lane of a vector of floats is the conversion of a half, of which there are several. */
+static int is_row_of_halves(const Lower *l, const Type *t, const Lane *lanes) {
+    int apart = 0;
+    if (!l->cg->fragment || t->base != BASE_FLOAT || t->lanes < 2 || t->lanes > 4 || columns(t) != t->lanes) return 0;
+    for (unsigned i = 0; i < t->lanes; ++i) {
+        const Node *n = cg_node(l->graph,lanes[i]);
+        if (n->op != OP_CONVERT || lanes[i].negative || lanes[i].absolute || cg_node(l->graph,n->in->lane[lanes[i].lane])->base != BASE_HALF) return 0;
+        apart |= lanes[i].node != lanes->node;
+        for (unsigned k = 0; k < i; ++k) if (cg_same(lanes[i],lanes[k])) return 0;
+    }
+    return apart;
+}
 static Value construct(Lower *l, const Expr *e) {
     const Type *t = e->type;
     if (t->base == BASE_STRUCT) {
@@ -877,9 +907,14 @@ static Value construct(Lower *l, const Expr *e) {
         for (unsigned i = 0; i < held; ++i) for (uint32_t k = 0; k < part[i].type->lanes; ++k) *PUSH(l->cg,flat.lanes) = part[i].lanes[k];
         if (flat.lanes.count != t->lanes) cg_fail(l->cg,e->at,"the constructor has the wrong number of components");
         Value v = {cg_type(l->cg,BASE_HALF,t->rows,t->columns),flat.lanes.items,0};
-        return lower_each(l,OP_CONVERT,t,&v,1,1,e->at);
+        return note_row(l,lower_each(l,OP_CONVERT,t,&v,1,1,e->at),NULL);
     }
     if (flat.lanes.count != t->lanes) cg_fail(l->cg,e->at,"the constructor has the wrong number of components");
+    if (is_row_of_halves(l,t,flat.lanes.items)) { /* unless something reads them one by one, see settle_rows */
+        Value v = lower_new(l,cg_type(l->cg,BASE_HALF,t->rows,t->columns));
+        for (unsigned i = 0; i < t->lanes; ++i) v.lanes[i] = cg_node(l->graph,flat.lanes.items[i])->in->lane[flat.lanes.items[i].lane];
+        return note_row(l,lower_each(l,OP_CONVERT,t,&v,1,1,e->at),flat.lanes.items);
+    }
     return (Value){t,flat.lanes.items,0};
 }
 
@@ -1486,6 +1521,56 @@ static void remove_trivial_phis(Graph *g) {
     for (uint32_t i = 0; i < g->blocks.count; ++i) g->blocks.items[i].condition = replace(g,g->blocks.items[i].condition);
 }
 
+/* Whether all readers of a converted vector take it whole or one lane of it for all of theirs. */
+static int stays_whole(const Graph *g, const Joined *r) {
+    int read = 0;
+    for (uint32_t i = 0; i < g->nodes.count; ++i) {
+        const Node *n = g->nodes.items+i;
+        for (unsigned k = 0; k < n->count; ++k) {
+            const Lane *in = n->in[k].lane;
+            unsigned width = n->op == OP_DOT ? n->value : n->op == OP_TEXTURE ? n->stride : n->width, same = 1, whole = width == r->count, any = 0;
+            for (unsigned l = 0; l < width && l < 4; ++l) {
+                any |= in[l].node == r->node;
+                same = same && cg_same(in[l],*in);
+                whole = whole && in[l].node == r->node && in[l].lane == l;
+                for (unsigned m = 0; m < r->count; ++m) if (r->lane[m].node && i != r->node && in[l].node == r->lane[m].node && in[l].lane == r->lane[m].lane) return 0; /* a lane has other readers */
+            }
+            if (!any) continue;
+            if (n->op == OP_PHI || n->op == OP_CONVERT || n->op == OP_TEXTURE || width < 2 || !(whole || same)) return 0;
+            read = 1;
+        }
+    }
+    for (uint32_t i = 0; i < g->outputs.count; ++i) for (unsigned l = 0; l < 4; ++l) {
+        Lane x = g->outputs.items[i].value.lane[l];
+        if (x.node == r->node) return 0;
+        for (unsigned m = 0; m < r->count; ++m) if (r->lane[m].node && x.node == r->lane[m].node && x.lane == r->lane[m].lane) return 0;
+    }
+    for (uint32_t i = 0; i < g->rows.count; ++i) for (unsigned l = 0; l < g->rows.items[i].count && g->rows.items+i != r; ++l)
+        for (unsigned m = 0; m < r->count; ++m) if (r->lane[m].node && cg_same(g->rows.items[i].lane[l],r->lane[m])) return 0;
+    return read;
+}
+static Lane lane_of_row(const Joined *r, Lane x) {
+    Lane y = r->lane[x.lane];
+    y.negative = x.negative;
+    y.absolute = x.absolute;
+    y.selected = x.selected;
+    y.torn = x.torn;
+    return y;
+}
+/* A vector of halves that is read in parts is converted in parts. */
+static void settle_rows(Graph *g) {
+    for (uint32_t i = g->rows.count; i-- > 0;) {
+        const Joined *r = g->rows.items+i;
+        if (stays_whole(g,r)) continue;
+        if (!r->lane->node) { g->nodes.items[r->node].detail = 2; continue; }
+        for (uint32_t k = 0; k < g->nodes.count; ++k) {
+            Node *n = g->nodes.items+k;
+            for (unsigned m = 0; m < n->count; ++m) for (unsigned l = 0; l < 4; ++l) if (n->in[m].lane[l].node == r->node) n->in[m].lane[l] = lane_of_row(r,n->in[m].lane[l]);
+        }
+        for (uint32_t k = 0; k < g->outputs.count; ++k) for (unsigned l = 0; l < 4; ++l) if (g->outputs.items[k].value.lane[l].node == r->node) g->outputs.items[k].value.lane[l] = lane_of_row(r,g->outputs.items[k].value.lane[l]);
+        for (uint32_t k = 0; k < g->blocks.count; ++k) if (g->blocks.items[k].condition.node == r->node) g->blocks.items[k].condition = lane_of_row(r,g->blocks.items[k].condition);
+    }
+}
 void cg_lower(Cg *cg, Graph *graph, const char *entry) {
     Lower state = {0}, *l = &state;
     l->cg = cg;
@@ -1537,5 +1622,6 @@ void cg_lower(Cg *cg, Graph *graph, const char *entry) {
     for (Variable *p = f->parameters; p; p = p->next)
         if (p->flags & IS_OUT && !(p->flags & IS_UNIFORM)) { l->output = p; each_leaf(l,p->type,p->name,p->semantic,p->at,load(l,p).lanes,NULL,add_output); }
     remove_trivial_phis(graph);
+    if (cg->fragment) settle_rows(graph);
     for (uint32_t i = 0; i < l->arms.count; ++i) *PUSH(cg,graph->arms) = l->arms.items[i];
 }
