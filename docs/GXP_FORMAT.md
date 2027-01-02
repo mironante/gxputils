@@ -6,7 +6,7 @@ All offsets below are hexadecimal byte positions. The reader checks a 0x98-byte 
 | --- | --- |
 | 00–05 | GXP followed by a zero byte, major 1, minor 4 or 5 |
 | 08 | Declared length in bytes (u32) |
-| 14 | Bit 0 selects fragment when set and vertex when clear |
+| 14 | Bit 0 selects fragment when set and vertex when clear. In SDK 3.5.0 files bit 6 marks a color in the form of its target, bit 13 one that instructions compute, and bit 7 a program that reads the target |
 | 18 | Buffer access flags, two bits per buffer |
 | 1c–23 | Texture unit access flags, four bits per unit |
 | 24 / 28 | Parameter count and relative table offset |
@@ -33,6 +33,13 @@ Each USSE instruction occupies eight bytes. The reader exposes raw byte spans, i
 | 08 / 0c | Array size and resource index (u32) |
 
 In the synthetic parser fixture, the relative offset at 0x28 is 0x88, so the first parameter begins at 0xb0. The name offset of 0x10 then points to 0xc0. The terminator must lie inside the declared length.
+
+Comparisons with SDK 3.5.0 files of small shaders show the following fields. Hardware has not confirmed them.
+
+- A uniform buffer record holds the buffer in the low half of its first word and the place of its address in the high half. The place counts from the start of container 19. The second word is `0xfffffffc`. Records are sorted by buffer, addresses by the declaration of the first uniform.
+- Each used buffer also has a parameter record without a name behind its uniforms. Its type is 9, the array size is the length in bytes and the resource index is the buffer. A computed index sets bit 16 of the flags.
+- The words at 9c and a0 mark the `pa` registers that a vertex program reads, a4 and a8 those of attributes that keep the form they have in memory. The record of such an attribute has the type and the number of its components, others count as four floats.
+- The sampler query of a shadow map has the bits `0x3000`.
 
 These notes describe the sample layout and the checks implemented in [program.c](../src/program.c). See [Vita3K GXM types](https://github.com/Vita3K/Vita3K/blob/master/vita3k/gxm/include/gxm/types.h) and [VitaSDK GXM enums](https://github.com/vitasdk/vita-headers/blob/master/include/psp2/gxm.h) for field definitions.
 

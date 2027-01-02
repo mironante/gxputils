@@ -27,6 +27,10 @@ The goal is that `compile --sdk-header` writes the same file as `psp2cgc -O3` fo
 - [x] Everyday effects: factors such as `1 - z * k`, `step` and `sin` beside a tinted color, clamps of a whole color, constants beside a computed alpha, and interpolations with a computed uniform weight.
 - [ ] The remaining everyday effects. With one statement behind the lookup about 90 of 100 random programs are identical, with two 59 and with three 35. The order of the texture queries, grayscale from a sum of the lanes and colors that change twice often differ.
 - [ ] An `if` behind a changed color. Assignments and products of three lanes work for many colors. Uniform factors in front of and inside the `if`, and functions beside the copied lanes, still differ.
+- [ ] Loads of uniform buffers. They are right, but the SDK joins neighbouring uniforms in one load and orders the loads differently, so files with more than one load rarely match.
+- [ ] Blocks that change lanes of a half color. All forms that were tried compile. About a third of the small ones and few of those in longer programs are identical.
+- [ ] Native colors behind other operations than one blend, products with half matrices in vertex programs, and lookups with fewer than four components, for which the SDK takes fewer registers.
+- [ ] Decompile native colors, uniform buffers, raw attributes and half coordinates.
 - [ ] Conditions on the product of two lookups. Many are refused, and the others take another schedule.
 - [ ] Half texels beside a function, a sign or an upper texel lane, such as `float4(t.xy, sqrt(x), 1)`.
 - [ ] Colors made of uniform rows, varyings and constants with several computed lanes.
@@ -196,6 +200,7 @@ Look for new gaps with random expressions, check their meaning first and compare
 - [x] Match 77 [standalone SDK binaries](docs/COMPILER.md#standalone-sdk-comparisons) for RGBA arithmetic, early returns, matrix chains, direct texture queries and weighted sums with up to 14 inputs.
 - [x] Match 4,467 of 4,895 [generated cases](docs/COMPILER.md#generated-schedule-cases) for operand order, swizzles, constructors, constants, attribute and varying layouts, texture arithmetic, comparisons, nested branches and loops.
 - [x] Check the meaning of compiled and decompiled shaders with an [interpreter](tests/semantics.py), including one texture call per sampled coordinate in Cg and GLSL.
+- [x] Compile uniform buffers, arrays of matrices with an index from an attribute, `__nativecolor`, `__regformat`, shadow maps and lookups of vertex programs with `--sdk-header`. Record 966 such shaders that match complete SDK files.
 - [x] Compile general Cg sources with the selection and schedule of the SDK in a [C99 compiler without heap allocation](docs/COMPILER.md#sdk-compatible-cg-compiler). Record 26,507 expressions that match complete SDK files, including dependent texture reads, texture levels and mixed matrix and vector expressions.
 - [x] Reconstruct dependent texture reads and selections of half values from SDK files in Cg and GLSL.
 - [ ] Match the remaining [generated cases](docs/COMPILER.md#generated-schedule-cases): vertex programs that pack several attributes, half selections in branches and nested conditions.

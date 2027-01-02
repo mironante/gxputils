@@ -228,10 +228,10 @@ All intermediate data lies in the memory of the caller, so the core still makes 
 
 | Area | Supported | Rejected |
 | --- | --- | --- |
-| Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions | Uniform structs and buffers, uniform arrays with computed indices, integer results in colors |
+| Language | Preprocessor, functions with `out` parameters, structs, arrays, `float`, `half`, `int` and `bool`, library functions, uniform buffers with `BUFFER[n]` | Uniform structs, other computed indices than those of an attribute into a `float` array of a buffer in vertex programs, integer results in colors |
 | Control flow | Loops with constant counts, selections, `if` and `else` around arithmetic and lookups, `&&` and `\|\|` in conditions, conditions on `bool` and `int` uniforms, early `return`, `discard`, `clip` | Loops on uniforms, some forms of an `if` inside of another one, two conditions that need a predicate at the same time |
-| Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dlod` and `tex2Dbias` with computed `float` coordinates in fragment programs. Behind a varying condition only plain `tex2D` | `tex2Dproj`, `tex2D` with explicit gradients, computed `half` coordinates, shadow compares, vertex textures |
-| Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS` | `DEPTH` outputs |
+| Lookups | `tex2D` and `texCUBE` with interpolated coordinates, `tex2D`, `tex2Dproj`, `tex2Dlod` and `tex2Dbias` with computed coordinates in fragment programs, shadow compares such as `tex2D<float>(map, float3)`, `tex2Dlod` and `tex2D` in vertex programs. Behind a varying condition only plain `tex2D` | `tex2D` with explicit gradients |
+| Interface | `POSITION`, `COLOR`, `TEXCOORD`, `PSIZE` and `WPOS`, `__nativecolor` with `half4` colors and `FRAGCOLOR`, attributes with `__regformat`. `__msaa` is accepted | `DEPTH` outputs, other formats of native colors |
 
 A rejected source returns an error and never a partly written file. The CLI combines the compilers:
 
@@ -447,9 +447,44 @@ These rules come from video conversion programs, which read luma and chroma from
 
 Two samples of 300 random video conversion programs, which were not used to find these rules, contain 248 and 239 matching files. The compiler refuses none of them. The others were evaluated against the source.
 
+### Blocks on halves
+
+An `if` on a `half4` color follows other rules than one on a `float4`.
+
+- The parts of `a < b || c < d` set the predicate one after the other. A comparison reads the lanes x and y of its first operand. For the other lanes the word is copied to the front of a register, or the secondary program copies a lane of the uniform.
+- A statement that changes some lanes of a computed color does its last operation over these lanes under the predicate. Behind a texel it is a block of its own. Three computed lanes lie between two branches, and the other way writes the texel over itself.
+- When the first lanes come from a uniform, as in `if (c.a < k) c.rgb = u.rgb`, the whole row is loaded first, then the lanes that stay, and the old color over it when the condition does not hold.
+- `abs(x - a) < b || abs(x - c) < d` takes both absolute values in one instruction.
+- A product of halves that is there for other operations is not computed again inside of a sum.
+
+Blocks in this form are mostly right, but not the same as those of the SDK yet.
+
+### Colors in the form of the target
+
+A function with `__nativecolor` writes `out __regformat half4` to the output registers, and `__regformat half4 x : FRAGCOLOR` reads there what was in the target before. The header says so in the word at 0x14.
+
+- The color is computed in the output register when nothing else lies there. When an operation still reads the old color after the first lane of the new one has been written, the color is computed in other registers and copied at the end.
+- Lookups do not write output registers.
+
+### Uniform buffers
+
+`uniform float4 a : BUFFER[1]` lies in memory. The secondary program loads it in front of the first operation that reads it, and the main program reads it like any uniform. The address of each buffer is a word in front of the samplers, behind the word of a discard. Uniforms have the same alignment as in the default block. The SDK joins loads of neighbouring uniforms, which this compiler does not do yet.
+
+A vertex program can read `bones[index.x]` from a `float3x4`, `float4x4` or `float4` array in a buffer. The index is a lane of a `short4` attribute with `__regformat`, or of a `float4` attribute that is converted to `int4`. The main program computes the address and loads a whole element to temporary registers before anything else.
+
+### Halves and raw attributes in vertex programs
+
+Vertex programs compute `half` as `float`. The secondary program converts uniforms of halves. An attribute with `__regformat` keeps the form it has in memory: two halves or shorts or four bytes in a register. The program unpacks it. When the only use of an integer attribute is a product with a constant, as in `uv / 1024.0`, it is unpacked as a part of the largest integer, and the constant makes up for that. `color / 255.0` needs no product at all.
+
+### Shadow maps
+
+A third coordinate compares the four texels around a place with it, and a dot product applies the weights that the lookup writes behind them. The result is a `float`. `tex2Dproj<float>(map, float4)` divides all coordinates first.
+
 ### Recorded expressions
 
 The `expressions` test compiles 26,507 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+
+The `sources` test does the same for 966 whole shaders with other interfaces: halves, native colors, buffers, raw attributes and shadow maps. `python tools/compare_sources.py gxputils psp2cgc` compares them with the SDK and also takes `--add FILE`.
 
 This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 69, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
