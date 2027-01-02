@@ -868,6 +868,8 @@ static void turn_dots(Instruction *pair, int vertex) {
     }
 }
 static void complete_pair(Assign *a, const Step *const *step, Instruction *pair) {
+    int whole = 0; /* beside an operation on four lanes a copy fills its register */
+    for (unsigned n = 0; n < 2 && a->p->cg->fragment && !a->secondary; ++n) whole |= (pair[n].op == MOP_MUL || pair[n].op == MOP_ADD || pair[n].op == MOP_MAD) && pair[n].dst.mask == 15 && pair[1-n].op == MOP_MOVE && (pair[1-n].src[0].bank != BANK_INTERNAL || !n);
     /* A function beside the copy of a last lane writes all lanes when nothing has written the others. */
     for (unsigned n = 0; n < 2 && !cg_encodes(a->cg,pair,a->secondary); ++n) {
         Destination *d = &pair[1-n].dst;
@@ -876,7 +878,7 @@ static void complete_pair(Assign *a, const Step *const *step, Instruction *pair)
         d->mask = 15;
         if (!cg_encodes(a->cg,pair,a->secondary)) d->mask = 1;
     }
-    for (unsigned lanes = 2; lanes <= 4 && !cg_encodes(a->cg,pair,a->secondary); ++lanes) for (unsigned k = 0; k < 2; ++k) {
+    for (unsigned lanes = 2; lanes <= 4 && (whole || !cg_encodes(a->cg,pair,a->secondary)); ++lanes) for (unsigned k = 0; k < 2; ++k) {
         Instruction *x = pair+k;
         if (x->op == MOP_MOVE && x->dst.bank == BANK_INTERNAL && x->dst.mask == 2 && !(step[k]->web->lanes & ~2u)) { /* a constant in the second lane */
             memset(x->src[0].lane,x->src[0].lane[1],4);
@@ -1166,7 +1168,7 @@ static int from_pool(const Assign *a, const Step *x, Web *pool, Step *out) {
         out->in[k].lane[l] = LANE_X;
         return 1;
     }
-    if (x->op != MOP_MOVE || !x->term || x->term->kind != TERM_LITERAL || x->term->width != 1 || x->in[0].web || !x->web || !is_inside(x->web) || x->mask & (x->mask-1) || !x->term->bits[0]) return 0;
+    if (x->op != MOP_MOVE || !x->term || x->term->kind != TERM_LITERAL || x->term->width != 1 || x->in[0].web || !x->web || !is_inside(x->web) || x->mask & (x->mask-1)) return 0;
     *out = *x;
     memset(pool,0,sizeof *pool);
     pool->bank = BANK_SA;
@@ -2008,6 +2010,26 @@ static int joins_reader(const Assign *a, Web *w) {
     w->placed = 1;
     return 1;
 }
+/* A zero for which no internal register is left is part of the clamps that read it, and a vector loads it on its own. */
+static int part_zero(Assign *a, Web *w) {
+    Steps *s = a->steps;
+    uint32_t load = 0, first = NEVER;
+    while (load < s->count && s->items[load].web != w) ++load;
+    if (!a->p->cg->fragment || a->secondary || load == s->count || s->items[load].op != MOP_MOVE || !s->items[load].term || s->items[load].term->kind != TERM_LITERAL || s->items[load].in[0].web || s->items[load].term->bits[0] || s->items[load].dual) return 0;
+    for (uint32_t i = load+1; i < s->count; ++i) for (unsigned k = 0; k < 3; ++k) {
+        Step *x = s->items+i;
+        if (!x->in[k].used || x->in[k].web != w) continue;
+        if (k != 1 || x->op != MOP_MAX || x->mask & (x->mask-1)) { if (first == NEVER) first = i; continue; }
+        x->in[k].web = NULL;
+        memset(x->in[k].lane,LANE_NONE,4);
+        memset(x->in[k].value,0,sizeof x->in[k].value);
+    }
+    if (first == NEVER) return 0;
+    w->bank = BANK_INTERNAL;
+    move_step(s,load,first-1);
+    find_lives(a);
+    return place_inside(a,w);
+}
 static void place_scalars(Assign *a) {
     LIST(Scalar) list = {0};
     if (a->p->cg->fragment) lower_scalars(a);
@@ -2059,7 +2081,7 @@ static void place_scalars(Assign *a) {
                 (x->degree < best->degree || (x->degree == best->degree && x->web->born > best->web->born)))) best = x;
         }
         if (!best) return;
-        if (!avoid_result(a,best->web) && !joins_reader(a,best->web) && !place_inside(a,best->web)) best->web->bank = BANK_NONE;
+        if (!avoid_result(a,best->web) && !joins_reader(a,best->web) && !place_inside(a,best->web) && !part_zero(a,best->web)) best->web->bank = BANK_NONE;
     }
 }
 
@@ -2997,6 +3019,8 @@ static void fill_exponents(Assign *a) {
         int scale = opens || (x->mask == 7 && (x->op == MOP_MUL || x->op == MOP_MAD) && x->web && is_inside(x->web) && is_function(y->op) && y->mask == 1 && is_inside(y->web));
         if (!dual || (!dot && ( (x->mask != 15 && !three && !scale) || !(x->op == MOP_MOVE ? opens || y->op == MOP_EXP || y->op == MOP_FRACTION : ((x->op == MOP_MUL || x->op == MOP_MAD) && (is_function(y->op) || y->op == MOP_FRACTION)) || ((x->op == MOP_MUL || x->op == MOP_ADD || x->op == MOP_MAD) && y->op == MOP_MOVE)) || (y->mask != 1 && y->op != MOP_MOVE) || y->mask & (y->mask-1) || !is_inside(y->web)))) continue;
         unsigned lane = lowest_lane(y->mask);
+        int clamp = 0, whole = 0; /* the constant of a clamp of four lanes fills them all beside a color that has its last lane */
+        for (uint32_t k = 0; k < i; ++k) whole = whole || (s->items[k].web == x->web && s->items[k].mask == 15 && s->items[k].op != MOP_MOVE);
         int vector = (!lane || y->web->lanes == y->mask) && !(y->op == MOP_RSQ && y->term && y->term->within);
         for (uint32_t k = 0; k <= i && vector; ++k) vector = s->items[k].web != y->web || s->items+k == y; /* lanes that are there already stay */
         for (uint32_t k = i+2; k < s->count && vector; ++k) {
@@ -3014,15 +3038,16 @@ static void fill_exponents(Assign *a) {
                     vector = vector && (z->in[n].lane[l] == lane || z->in[n].lane[l] > LANE_W);
                 }
                 vector = vector && reads > 1;
+                clamp = clamp || (whole && (z->op == MOP_MAX || z->op == MOP_MIN) && z->mask == 15 && reads == 4);
             }
         }
         if (vector) {
             uint8_t before = y->mask;
-            y->mask = x->mask;
+            y->mask = three && clamp ? 15 : x->mask;
             if (reads_replaced(a)) y->mask = x->mask & 7; /* the last lane belongs to another value */
             if (reads_replaced(a)) { y->mask = before; vector = 0; }
         }
-        if (vector && y->op == MOP_MOVE) memset(y->in[0].lane,y->in[0].lane[lane],three ? 3 : 4);
+        if (vector && y->op == MOP_MOVE) memset(y->in[0].lane,y->in[0].lane[lane],y->mask == 7 && three ? 3 : 4);
     }
 }
 
@@ -3552,6 +3577,17 @@ static void join_borders(const Program *p, Instructions *code) {
         break;
     }
 }
+/* A constant that single numbers read as well takes its register when they take theirs. */
+static void loosen_constants(Assign *a) {
+    for (uint32_t i = 0; i < a->steps->count; ++i) {
+        const Step *s = a->steps->items+i;
+        Web *w = s->web;
+        unsigned numbers = 0;
+        if (s->op != MOP_MOVE || !s->term || s->term->kind != TERM_LITERAL || s->term->width != 1 || !w || w->bank != BANK_INTERNAL || w->placed || s->mask != 1 || s->in[0].web) continue;
+        for (uint32_t j = i+1; j < a->steps->count; ++j) for (unsigned k = 0; k < 3; ++k) numbers += a->steps->items[j].in[k].used && a->steps->items[j].in[k].web == w && !(a->steps->items[j].mask & (a->steps->items[j].mask-1));
+        if (numbers) w->bank = BANK_ANY;
+    }
+}
 void cg_assign(Program *p) {
     Assign early = {p,p->cg,&p->early,1,NULL,0,NULL,{{NULL,NULL,NULL}},0,0}, main = {p,p->cg,&p->main,0,NULL,0,NULL,{{NULL,NULL,NULL}},0,0};
     Assign *streams[2] = {&early,&main};
@@ -3569,6 +3605,7 @@ void cg_assign(Program *p) {
             w->parted = 1;
         }
         if (n && !p->cg->fragment) join_input_pairs(a);
+        if (n && p->cg->fragment) loosen_constants(a);
         if (!n) arrange_rows(a);
         place_vectors(a);
         if (n && p->cg->fragment) split_results(a);

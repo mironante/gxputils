@@ -636,9 +636,11 @@ static int is_scalars(const Item *x) {
     return 1;
 }
 /* One lane of halves that an operation on floats reads is a value of its own: it is converted. */
-static int is_converted_lane(const Item *x, unsigned base) {
+static int is_converted_lane(const Rewrite *r, const Item *x, unsigned base) {
     if (x->op != ITEM_SPLAT || x->in[0]->op != ITEM_SWIZZLE || base != BASE_FLOAT) return 0;
+    unsigned lane = x->in[0]->lane[0];
     x = x->in[0]->in[0];
+    for (uint32_t i = 0; is_query(x) && i < r->p->graph->singles.count; ++i) if (r->p->graph->singles.items[i].node == x->place && r->p->graph->singles.items[i].lane == lane) return 1;
     return x->op == ITEM_CONVERT ? !x->uniform : is_query(x) && (x->base == BASE_HALF || x->leaf->retyped);
 }
 static uint64_t rank(const Rewrite *r, const Item *x, unsigned base) {
@@ -649,7 +651,7 @@ static uint64_t rank(const Rewrite *r, const Item *x, unsigned base) {
     else if (!vertex && is_scalars(x)) class = RANK_PAIR;
     else if (x->selected) class = RANK_VALUE;
     else if (x->width > 1 && built) class = x->late ? RANK_BUILT : RANK_PART;
-    else if (!vertex && is_converted_lane(x,base)) class = RANK_VALUE;
+    else if (!vertex && is_converted_lane(r,x,base)) class = RANK_VALUE;
     else if (x->torn) class = RANK_PART;
     else if (x->op == ITEM_SPLAT && x->in[0]->op == ITEM_SWIZZLE) class = RANK_PART;
     else if (vertex && x->op == ITEM_LEAF && x->width < 4 && !x->uniform) { class = RANK_ARGUMENT; id = x->leaf->leaf; }
@@ -2020,6 +2022,11 @@ static int adds_product(const Rewrite *r, const Item *sum, const Item *x) {
     x = x->in[0];
     return x->op == TERM_MUL && x->width == 4 && x->base == BASE_FLOAT && !x->uniform && !x->joined && !x->tested;
 }
+/* Whether the value of halves of which x is a conversion to floats has other readers. */
+static int is_converted_again(const Item *x) {
+    while (x->op == ITEM_NEGATE || x->op == ITEM_SWIZZLE) { if (x->uses > 1) return 1; x = x->in[0]; }
+    return x->op == ITEM_CONVERT && (x->uses > 1 || x->in[0]->uses > 1);
+}
 static Use build_value(Rewrite *r, Item *x) {
     Use in[4], u;
     int flip[2] = {0,0};
@@ -2097,6 +2104,7 @@ static Use build_value(Rewrite *r, Item *x) {
             }
             if (x->base == BASE_HALF && after[k] && is_read_again(x->in[k])) continue; /* the converted product is read as it is */
             if (m->op == TERM_MUL && x->base == BASE_FLOAT && m->base == BASE_HALF && adds_product(r,x,o)) continue; /* the lanes of the product of floats are added to it */
+            if (m->op == TERM_MUL && r->cg->fragment && x->base == BASE_FLOAT && m->base == BASE_HALF && is_converted_again(x->in[k]) && m->width > 1) continue; /* halves are not multiplied again */
             if (m->op != TERM_MUL || (m->tested == 2 && r->cg->fragment) || m->joined || x->merged || (x->joined && (x->base == BASE_HALF || after[k]) && has_constant_lane(o)) || !term_same_block(r->p,m->place,x->place)) continue;
             if (m->uniform != x->uniform) {
                 u = value_of(r,m);
@@ -2482,6 +2490,7 @@ static void fuse_rest(Fusion *f) {
             Use u = m->in[1-n], o = m->in[n];
             if (u.of->kind != TERM_MUL || u.of->firm || term_is_uniform(u.of) || !takes_all(&u,m->width) || is_open_half(m,&u,&o) || (m->base == BASE_HALF && u.of->base != BASE_HALF && u.of->users.count > 1) || !term_same_block(f->p,u.of->place,m->place)) continue;
             if (f->cg->fragment && u.of->width == 1 && m->width > 1 && (u.of->users.count > 1 || is_result(f,u.of))) continue; /* one lane is not computed again for a vector */
+            if (f->cg->fragment && m->base == BASE_FLOAT && u.of->base == BASE_HALF && u.of->width > 1 && u.of->users.count > 1) continue; /* nor are halves */
             if (!f->cg->fragment && u.of->width > 2 && u.of->users.count > 1 && term_keeps_lanes(u.of)) continue; /* the other lanes are read from there */
             if (f->cg->fragment && m->base == BASE_FLOAT && m->width == 3 && u.of->base == BASE_HALF && leads_product(&o) && term_same_block(f->p,o.of->place,m->place)) continue;
             m->kind = TERM_MAD;
@@ -2502,6 +2511,7 @@ static void fuse_rest(Fusion *f) {
         for (unsigned n = 0; n < 2 && m->kind == TERM_ADD && f->cg->fragment && m->base != BASE_HALF; ++n) {
             Use u = m->in[1-n], o = m->in[n];
             if (!takes_open(&u,m->width) || u.of->firm || term_is_uniform(u.of) || !term_same_block(f->p,u.of->place,m->place)) continue;
+            if (f->cg->fragment && m->base == BASE_FLOAT && u.of->base == BASE_HALF && u.of->width > 1 && u.of->users.count > 1) continue; /* nor are halves */
             m->kind = TERM_MAD;
             m->count = 3;
             m->product = u.of->place;

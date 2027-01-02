@@ -87,6 +87,7 @@ typedef struct {
     LIST(Node) nodes;
     LIST(Look) looks;
     LIST(Lane) picks;   /* single components of variables that hold a texel */
+    LIST(Lane) singles; /* single components of lookups themselves */
     LIST(Copy) copies;
     LIST(Block) blocks;
     LIST(Interface) inputs;

@@ -312,6 +312,10 @@ Instruction cg_form(const Step *step, int paired) {
     out.detail = s->detail;
     out.when = s->when;
     out.sync = s->sync;
+    if (out.op == MOP_MOVE && s->from == FORMAT_F16 && s->to == FORMAT_F16 && s->in[0].used && s->in[0].web && s->in[0].web->bank == BANK_INTERNAL && s->web && s->web->bank != BANK_INTERNAL) { /* an internal register has no halves */
+        out.op = MOP_PACK;
+        out.from = FORMAT_F32;
+    }
     out.dual = s->dual;
     out.matrix = s->matrix;
     out.edge = s->term && s->term->edge && s->term->edge != 3;

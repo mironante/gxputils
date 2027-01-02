@@ -1179,6 +1179,7 @@ static Value expression(Lower *l, const Expr *e) {
             Lane texel = v.lanes[lanes[i]];
             if (of->op == OP_CONVERT) texel = of->in[0].lane[texel.lane];
             if (cg_node(l->graph,texel)->op == OP_TEXTURE && count == 1 && e->a->kind == EXPR_NAME) *PUSH(l->cg,l->graph->picks) = texel;
+            if (cg_node(l->graph,texel)->op == OP_TEXTURE && count == 1 && e->a->kind != EXPR_NAME) *PUSH(l->cg,l->graph->singles) = texel;
             if (of->op == OP_INPUT || of->op == OP_UNIFORM) *PUSH(l->cg,l->graph->looks) = (Look){l->graph->nodes.count,l->block,v.lanes[lanes[i]]};
             out.lanes[i] = v.lanes[lanes[i]];
             out.lanes[i].selected = count > 1 && columns(v.type) > 1;
