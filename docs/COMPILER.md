@@ -428,8 +428,9 @@ These rules come from everyday fragment programs that change a texel in a few st
 - A uniform number that weighs both values of an interpolation, such as `lerp(c, u, 1 - k)`, is computed for all lanes in the secondary program. So is a constant that scales a color beside a computed alpha.
 - `if (uv.x > k) c *= s` copies the color in front of the comparison when something else reads the compared variable in its first lane, for example the texture coordinate. Otherwise the comparison comes first.
 - In a program with a branch on a varying, every lookup that needs derivatives waits for the other pixels of its quad, also in front of the branch.
+- An `if` that changes a color which was computed before it does not move that computation behind a branch. When it assigns three lanes, both colors are there and a mask selects one of them. When it multiplies three lanes, the color is copied and the product is written over the copy under a predicate. A lane that the `if` keeps is read from the color, not from where the color got it. Only values that nothing but the body of the `if` reads are computed there.
 
-Three samples of 1,000 random programs, which were not used to find these rules, contain 900 matching files with one statement, 589 with two and 352 with three. Of the others, 39 are rejected, and the rest were evaluated against the source.
+Three samples of 1,000 random programs, which were not used to find these rules, contain 900 matching files with one statement, 592 with two and 358 with three. Of the others, 39 are rejected, and the rest were evaluated against the source.
 
 ### Vectors from several textures
 
@@ -448,7 +449,7 @@ Two samples of 300 random video conversion programs, which were not used to find
 
 ### Recorded expressions
 
-The `expressions` test compiles 25,588 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 26,507 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
 This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 69, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
