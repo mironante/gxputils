@@ -13,7 +13,8 @@ INTERFACE = """float4 main(float4 c : COLOR0, float4 d : COLOR1, float4 a : TEXC
     uniform float4 u, uniform float4 v, uniform float3 l, uniform float s, uniform float r,
     uniform sampler2D T, uniform sampler2D W%s) : COLOR {
 """
-SWITCHES = (("on", "uniform bool on"), ("mode", "uniform int mode"))  # declared where they are read
+SWITCHES = (("on", "uniform bool on"), ("mode", "uniform int mode"), ("Z", "uniform sampler2D Z"),
+            ("M", "uniform float3x3 M"))  # declared where they are read
 TEXELS = (("t", "float4 t = tex2D(T, uv);"), ("w", "float4 w = tex2D(W, uw);"),
           ("h", "half4 h = tex2D(T, uv);"), ("k", "half4 k = tex2D(W, uw);"))
 

@@ -802,6 +802,22 @@ def sources():
         ("tested_difference", "float4 c=tex2D(s,uv); c.xyz*=tex2D(s,uv.yx).xyz; c.xyz=1-c.xyz; clip(c.w-0.5); return c;"),
     ):
         yield f"condition_{name}", "fragment", fragment(text, 2, True)
+    # Vectors that are put together from the lanes of several textures.
+    video = ("uniform sampler2D s; uniform sampler2D m; uniform sampler2D n; uniform float3x3 k; uniform float3 l; uniform float4 a; "
+             "float4 main(float2 uv : TEXCOORD0) : COLOR { %s }")
+    for name, text in (
+        ("row_matrix", "float3 c=float3(tex2D(s,uv).x,tex2D(m,uv).x-0.5,tex2D(n,uv).x-0.5); return float4(mul(c,k),1);"),
+        ("row_limited", "float3 c=float3(1.164*(tex2D(s,uv).x-0.0625),tex2D(m,uv).wx-0.5); return float4(mul(c,k),1);"),
+        ("single_lanes", "float3 c=float3(tex2D(s,uv).x,tex2D(m,uv).xy); c.x=1.164*(c.x-0.0625); c.yz-=0.5; "
+                         "return float4(c.x+1.596*c.z,c.x-0.391*c.y-0.813*c.z,c.x+2.018*c.y,1);"),
+        ("plain_lane", "float y=tex2D(s,uv).x; float2 c=tex2D(m,uv).xy-0.5; return float4(y+1.4*c.y,y-0.3*c.x,y,1);"),
+        ("crossed_words", "float3 c=float3(tex2D(s,uv).yz,tex2D(m,uv).w); return float4(c*l,1);"),
+        ("matrix_words", "float3 c=float3(tex2D(s,uv).w,tex2D(m,uv).xy); return float4(mul(k,c),1);"),
+        ("three_offsets", "float3 c=float3(tex2D(s,uv).x,tex2D(m,uv).y,tex2D(n,uv).z)-float3(0,0.5,0.25); return float4(c*l,a.w);"),
+        ("offset_lookup", "float2 o=float2(tex2D(s,uv).x,tex2D(m,uv).x)*2-1; return tex2D(n,uv+o*a.xy);"),
+        ("exchanged_sum", "float2 o=uv.yx-a.x; return float4(o,a.x,1)*a;"),
+    ):
+        yield f"video_{name}", "fragment", video % text
     for i in range(count):
         make = (color_sum, interface, mixed, texture_sum, branch, matrix_chain, interface, color_sum)[i % 8]
         prefix = "desktop_random" if make == mixed else "random"
