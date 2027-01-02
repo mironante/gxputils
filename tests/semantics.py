@@ -818,6 +818,16 @@ def sources():
         ("exchanged_sum", "float2 o=uv.yx-a.x; return float4(o,a.x,1)*a;"),
     ):
         yield f"video_{name}", "fragment", video % text
+    # An if that changes some lanes of a color which was computed before it.
+    for name, text in (
+        ("kept_alpha", "float4 c=tex2D(s,uv)*b; c.xyz=1-c.xyz; if (c.w>0.5) c.xyz=a.xyz; return c;"),
+        ("kept_function", "float4 c=tex2D(s,uv); c.xyz=pow(abs(c.xyz),b.x); if (c.w>a.w) c.xyz=b.xyz; return c*a;"),
+        ("scaled_twice", "float4 c=tex2D(s,uv); c.xyz*=a.x; if (uv.x>0.5) c.xyz*=b.x; return c;"),
+        ("scaled_alpha", "float4 c=tex2D(s,uv)*b; c.xyz=1-c.xyz; if (uv.x>a.w) c.xyz*=uv.x; return c;"),
+        ("product_alpha", "float4 c=tex2D(s,uv)*tex2D(s,uv.yx); c.xyz=1-c.xyz; if (c.w>0.5) c.xyz=b.xyz; return c*a;"),
+        ("moved_body", "float4 c=tex2D(s,uv); float k=uv.x*a.x; c.xyz=c.xyz*b.xyz+a.xyz; if (uv.y>0.5) c.xyz*=k; return c;"),
+    ):
+        yield f"changed_{name}", "fragment", fragment(text, 2, True)
     for i in range(count):
         make = (color_sum, interface, mixed, texture_sum, branch, matrix_chain, interface, color_sum)[i % 8]
         prefix = "desktop_random" if make == mixed else "random"
