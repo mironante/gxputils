@@ -3053,6 +3053,10 @@ static void fill_exponents(Assign *a) {
 
 /* Registers of floats and of halves are not exchanged. */
 static int is_mixed(const Step *s) {
+    for (unsigned k = 0; k < 2 && s->op == MOP_TEST && (s->from == FORMAT_F16 || s->from == FORMAT_F32); ++k) { /* the operands of a comparison have its format as well */
+        const Web *w = s->in[k].used ? s->in[k].web : NULL;
+        if (w && !is_inside(w) && (s->from == FORMAT_F16) != w->half) return 1;
+    }
     if (s->op == MOP_OR || s->op == MOP_NOP || s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_TEST || s->op == MOP_BRANCH || s->op == MOP_LABEL) return 0;
     if (s->web && !is_inside(s->web) && (s->to == FORMAT_F16) != s->web->half) return 1;
     for (unsigned k = 0; k < 3; ++k) {

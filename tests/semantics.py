@@ -790,6 +790,18 @@ def sources():
         ("slope_lane", "return b*ddx(uv.x)+tex2D(s,uv);"),
     ):
         yield f"dependent_{name}", "fragment", fragment(text, 2, True)
+    # A comparison with the product of two lookups reads floats, and every lane of a color that is computed in parts
+    # reaches the output behind a discard.
+    for name, text in (
+        ("compared_product", "float4 c=tex2D(s,uv)*tex2D(s,uv.yx); if (c.w>0.5) c.xyz=float3(0.5,0.25,1); return c*a;"),
+        ("compared_sum", "float4 c=tex2D(s,uv)+tex2D(s,uv.yx); if (c.x<=0.3) c=b; return c;"),
+        ("compared_lane", "float4 c=tex2D(s,uv)*tex2D(s,uv.yx); if (c.z>1) c.xyz=float3(0.5,0.25,1); return c;"),
+        ("chosen_by_product", "float4 c=tex2D(s,uv)*tex2D(s,uv.yx); return c.w>0.5 ? a : b;"),
+        ("tested_sum", "float4 c=tex2D(s,uv); c.xyz=c.xyz*b.w+a.xyz; if (c.w<a.w) discard; return c;"),
+        ("tested_alpha_sum", "float4 c=tex2D(s,uv); c.xyz*=c.w; c.xyz+=a.xyz; if (c.w<b.w) discard; return c;"),
+        ("tested_difference", "float4 c=tex2D(s,uv); c.xyz*=tex2D(s,uv.yx).xyz; c.xyz=1-c.xyz; clip(c.w-0.5); return c;"),
+    ):
+        yield f"condition_{name}", "fragment", fragment(text, 2, True)
     for i in range(count):
         make = (color_sum, interface, mixed, texture_sum, branch, matrix_chain, interface, color_sum)[i % 8]
         prefix = "desktop_random" if make == mixed else "random"

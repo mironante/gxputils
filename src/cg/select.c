@@ -764,6 +764,7 @@ static void choose_format(Select *s, Term *t) {
         values += main && !is_leaf(s,x) && !x->secondary;
         if (main && (x->common || (k == 1 && is_second_half(s,t)))) { ++halves; continue; }
         if (!(s->p->cg->fragment && !s->early && !t->secondary && t->base == BASE_FLOAT && !is_leaf(s,x) && x->base == BASE_HALF && term_is_pair(x) && is_texel(x->in[0].of) && is_texel(x->in[1].of) && t->width > 1 && !s->cg->hints.single && (uses(x) > 1 || x->width == 4) && !(k < 2 && t->width == 3 && t->in[1-k].of->width == 3 && !is_leaf(s,t->in[1-k].of) && !t->in[1-k].of->secondary && uses(t->in[1-k].of) > 1))) /* an internal register has no halves */
+                if (!(term_is_mask(t) && s->p->cg->fragment && !s->early && !is_leaf(s,x) && x->base == BASE_HALF && term_is_pair(x))) /* it is compared as a float */
             halves += (unsigned)holds_half(s,x) | x->lifted;
         if (is_texel(x) && x->base == BASE_FLOAT && t->base == BASE_HALF) ++halves; /* it is in an internal register anyway */
         else floats += is_leaf(s,x) && x->base == BASE_FLOAT && !is_loaded_for(s,x,t);
@@ -9009,6 +9010,7 @@ static int third_inside(const Term *t) {
         for (unsigned l = 0; l+1 < u->width && u->kind == TERM_JOIN; l += 2) if (u->in[l].of == t && u->in[l+1].of == t && (u->in[l].lane[0] == LANE_Z) != (u->in[l+1].lane[0] == LANE_Z)) return 0; /* and so does a copy of two */
         if (!u->direct && !u->split && !u->halved && u->width > 2) return 0;
         if (!u->color && u->base == BASE_HALF && u->width > 2 && t->base == BASE_FLOAT) return 0; /* one instruction makes halves of all lanes */
+        if (fills_color(u) && u->kind == TERM_COPY) return 0; /* and so it does of a color that is written with all four */
     }
     return 1;
 }
