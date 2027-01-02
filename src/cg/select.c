@@ -4285,10 +4285,11 @@ static int is_mapped(const Term *join) {
     return join->count > 1;
 }
 static int is_wide_map(const Term *t) { return t->kind == TERM_JOIN && t->width > 2 && is_mapped(t); }
+static int has_computed_lane(const Term *t, const Term *x);
 /* A single lane of a value that is put together is read where it comes from. */
 static void open_join(Select *s, Term *t) {
-    (void)s;
     if (term_is_leaf(t) || t->kind == TERM_JOIN || term_reads(t) != 1) return;
+    if (s->p->cg->fragment && !s->cg->hints.single && is_guarded(t) && t->when && t->kind == TERM_COPY && t->in[0].of->kind == TERM_JOIN && t->in[0].of->width == 4 && has_computed_lane(t,t->in[0].of)) return; /* a lane that a statement keeps */
     for (unsigned k = 0; k < t->count; ++k) while (t->in[k].of->kind == TERM_JOIN && !t->in[k].of->abreast && t->in[k].lane[0] <= LANE_W && !(term_is_scalar(t) && is_mapped(t->in[k].of))) {
         Use u = t->in[k], v = u.of->in[u.lane[0]];
         t->in[k].of = v.of;
@@ -14687,7 +14688,8 @@ static int swap_lanes(Select *s, Term *t) {
         y->web->chained = 1; /* it takes what the other values leave */
         of = plain_use(y);
     }
-    for (unsigned l = n; l < 4; ++l) if (built ? !equal_uses(join->in+l,no->of->in+l,1) : join->in[l].of != no->of || join->in[l].lane[0] != l || join->in[l].negative || join->in[l].absolute) return 0;
+    for (unsigned l = n; l < 4 && built; ++l) if (!term_is_leaf(no->of->in[l].of) && no->of->in[l].of->base == BASE_HALF && join->in[l].of == no->of) return 0; /* a product of halves is not copied under a condition */
+    for (unsigned l = n; l < 4; ++l) if (!(built && equal_uses(join->in+l,no->of->in+l,1)) && (join->in[l].of != no->of || join->in[l].lane[0] != l || join->in[l].negative || join->in[l].absolute)) return 0;
     Term *g = NEW(s->cg,Term), *mask = t->in[0].of;
     if (!compares) {
         Ref zero = term_literal(s->p,BASE_FLOAT,0);
@@ -14919,9 +14921,15 @@ static int is_earlier(const Term *t, const Term *y) {
     if (y->kind == TERM_SAMPLE) return !y->part && t->body; /* a lookup stays where the source has it */
     return t->body && y->body && (y->kind == TERM_GUARD || term_is_choice(y)) && y->body < t->body;
 }
+/* A vector of which an operation in front of the selection t computes lanes that its other value does not have. */
+static int has_computed_lane(const Term *t, const Term *x) {
+    for (unsigned k = 0; k < x->count; ++k) if (!term_is_leaf(x->in[k].of) && !only_uniforms(x->in[k].of) && (t->count < 3 || x->in[k].of != t->in[2].of)) return 1;
+    return 0;
+}
 static void find_inner(const Select *s, const Term *t, const Use *u, Inner *x) {
     x->count = x->cost = 0;
     if (term_is_leaf(u->of) || is_result(s,u->of) || is_earlier(t,u->of) || t->in[1].of == t->in[2].of || !is_read_by(u->of,x,t)) return;
+    if (s->p->cg->fragment && !s->cg->hints.single && t->body && !t->both && u->of->place < t->body && (u->of->kind != TERM_JOIN || has_computed_lane(t,u->of))) return; /* the value that the statement changes is there before it */
     x->of[x->count++] = u->of;
     for (int more = 1; more;) {
         more = 0;
@@ -16234,6 +16242,21 @@ static void check_arms(Select *s, const Term *t) {
         if (x.cost > 1) cg_fail(s->cg,NULL,"branches are not supported");
     }
 }
+/* Lanes that a statement does not change are those of the value before it. */
+static void keep_lanes(Select *s, Term *t) {
+    Term *y = t->in[1].of, *x = t->in[2].of;
+    int computed = 0;
+    if (!s->p->cg->fragment || s->cg->hints.single || !t->body || t->both || t->base != BASE_FLOAT || t->width != 4 || y == x || y->kind != TERM_JOIN || x->kind != TERM_JOIN || y->width != 4 || x->width != 4 || y->users.count != 1) return;
+    if (!is_plain(t->in+1,4) || !is_plain(t->in+2,4) || t->in[1].negative || t->in[2].negative || t->in[1].absolute || t->in[2].absolute || x->place >= t->body) return;
+    for (unsigned l = 0; l < 4; ++l) computed |= !term_is_leaf(x->in[l].of) && !only_uniforms(x->in[l].of);
+    for (unsigned l = 0; l < 4 && computed; ++l) {
+        const Use *a = y->in+l, *b = x->in+l;
+        if (a->of != b->of || a->lane[0] != b->lane[0] || a->negative != b->negative || a->absolute != b->absolute || term_is_uniform(a->of)) continue;
+        y->in[l] = (Use){0};
+        y->in[l].of = x;
+        memset(y->in[l].lane,(int)l,4);
+    }
+}
 static void guard(Select *s, Term *t) {
     if (term_is_choice(t) && t->base == BASE_HALF && t->width > 1) restore_condition(t);
     check_arms(s,t);
@@ -16243,6 +16266,7 @@ static void guard(Select *s, Term *t) {
         if (!s->cg->hints.unguarded) (void)swap_lanes(s,t);
         return;
     }
+    keep_lanes(s,t);
     if (t->base == BASE_HALF && s->p->cg->fragment && fork_halves(s,t)) return;
     if (t->base == BASE_HALF && guard_half(s,t)) return;
     Term *mask = t->in[0].of;
@@ -16293,7 +16317,7 @@ static void guard(Select *s, Term *t) {
     if (t->body && t->both && t->base != BASE_HALF && ((is_value(yes) && !is_guardable(yes,n,NULL,0)) || (is_value(no) && !is_guardable(no,n,NULL,0)))) cg_fail(s->cg,NULL,"branches are not supported");
     int constant = chain && t->body && !t->both && op == yes && adds_constants(yes,no);
     int moved = swapped || t->carries || constant || ((chain || lane) && !is_value(op) && op->of->kind != TERM_JOIN); /* it only moves the other value */
-    if (good && (moved || is_guardable(op,width,statement ? first->of : NULL,t->body)) && (statement || !has_guard(first->of)) && (first->of->kind != TERM_JOIN || (statement && n == 4 && first->of->width == 4 && in_order(first,4) && !first->negative && !first->absolute && !moved && width == n))) {
+    if (good && (moved || is_guardable(op,width,statement ? first->of : NULL,t->body)) && (statement || !has_guard(first->of)) && (first->of->kind != TERM_JOIN || (statement && n == 4 && first->of->width == 4 && in_order(first,4) && !first->negative && !first->absolute && !moved && (width == n || (!s->cg->hints.single && !at && first->of->place < t->body && has_computed_lane(t,first->of)))))) {
         Term *test = test_of(s,mask,0), *base, *x = NEW(s->cg,Term), *leaf = first->of;
         *x = moved ? *moved_value(s,op,width) : *op->of;
         if (constant) { /* the row with the constants is computed in any case */
