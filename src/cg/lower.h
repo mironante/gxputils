@@ -50,6 +50,7 @@ typedef struct {
     uint16_t arm;            /* the current one, 0 outside */
     uint32_t stores;         /* assignments so far */
     const Variable *output;  /* whose parts become outputs */
+    uint32_t flags;          /* of the parameter that is taken apart */
     uint8_t chosen;          /* as in Node */
 } Lower;
 

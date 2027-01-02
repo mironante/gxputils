@@ -9,10 +9,11 @@ typedef struct { const char *name; uint8_t code; } Semantic;
 static const Semantic vertex_semantics[] = {
     {"ATTR",1},{"BCOL",2},{"BINORMAL",3},{"BLENDINDICES",4},{"BLENDWEIGHT",5},{"COLOR",6},{"COL",6},{"DIFFUSE",7},{"FOGCOORD",8},
     {"NORMAL",9},{"PSIZE",10},{"POSITION",11},{"HPOS",11},{"SPECULAR",12},{"TANGENT",13},{"TEXCOORD",14},{"TEX",14}};
-enum { SEM_POSITION, SEM_COLOR, SEM_FOG, SEM_TEXCOORD, SEM_PSIZE, SEM_CLIP, SEM_WINDOW, SEM_DEPTH };
+enum { SEM_POSITION, SEM_COLOR, SEM_FOG, SEM_TEXCOORD, SEM_PSIZE, SEM_CLIP, SEM_WINDOW, SEM_DEPTH, SEM_TARGET };
 static const Semantic varying_semantics[] = {
     {"POSITION",SEM_POSITION},{"HPOS",SEM_POSITION},{"COLOR",SEM_COLOR},{"COL",SEM_COLOR},{"FOG",SEM_FOG},{"FOGC",SEM_FOG},
-    {"TEXCOORD",SEM_TEXCOORD},{"TEX",SEM_TEXCOORD},{"PSIZE",SEM_PSIZE},{"PSIZ",SEM_PSIZE},{"CLP",SEM_CLIP},{"WPOS",SEM_WINDOW},{"DEPTH",SEM_DEPTH}};
+    {"TEXCOORD",SEM_TEXCOORD},{"TEX",SEM_TEXCOORD},{"PSIZE",SEM_PSIZE},{"PSIZ",SEM_PSIZE},{"CLP",SEM_CLIP},{"WPOS",SEM_WINDOW},{"DEPTH",SEM_DEPTH},
+    {"FRAGCOLOR",SEM_TARGET}};
 
 /* Letters in any case with a number behind them. */
 static int find_semantic(const Semantic *table, unsigned count, const Name *name, unsigned *code, unsigned *index) {
@@ -98,6 +99,23 @@ static Record *add_record(Program *p, const Name *name, unsigned category, unsig
 
 static int is_live(const Web *w) { return w && w->used; }
 
+/* Uniforms of a buffer lie there in the order of their declaration, also those that nothing reads. */
+static int in_buffer(const Uniform *u) { return u->variable->slot >= 0; }
+static unsigned place_in_buffer(Program *p, uint32_t slot, int place) {
+    const Graph *g = p->graph;
+    unsigned words = 0;
+    for (uint32_t i = 0; i < g->uniforms.count; ++i) {
+        const Uniform *u = g->uniforms.items+i;
+        if (!in_buffer(u) || (uint32_t)u->variable->slot != slot) continue;
+        if (slot > 13 || u->variable->element >= 0) cg_fail(p->cg,u->variable->at,"this place of a uniform is not supported");
+        Shape s = uniform_shape(p,u);
+        words = (words+s.alignment-1)/s.alignment*s.alignment;
+        if (place) p->uniform_register[i] = (uint16_t)words;
+        words += s.words;
+        if (words > 0xffff) cg_fail(p->cg,u->variable->at,"the buffer is too large");
+    }
+    return words;
+}
 /* Uniforms that are read more often come first. Returns those that have a place. */
 static uint8_t *order_uniforms(Program *p, unsigned *loads) {
     const Graph *g = p->graph;
@@ -107,11 +125,10 @@ static uint8_t *order_uniforms(Program *p, unsigned *loads) {
     for (uint32_t i = 0; i < n; ++i) if (loads[i] && g->uniforms.items[i].loads.count > 1) loads[i] += g->uniforms.items[i].loads.count-1;
     for (;;) {
         uint32_t best = n;
-        for (uint32_t i = 0; i < n; ++i) if (loads[i] && !placed[i] && (best == n || loads[i] > loads[best])) best = i;
+        for (uint32_t i = 0; i < n; ++i) if (loads[i] && !placed[i] && !in_buffer(g->uniforms.items+i) && (best == n || loads[i] > loads[best])) best = i;
         if (best == n) break;
         const Uniform *u = g->uniforms.items+best;
         Shape s = uniform_shape(p,u);
-        if (u->variable->slot >= 0) cg_fail(p->cg,u->variable->at,"uniform buffers are not supported");
         words = (words+s.alignment-1)/s.alignment*s.alignment;
         if (words+s.words > UNIFORM_WORDS) cg_fail(p->cg,u->variable->at,"the uniforms do not fit into the registers");
         p->uniform_register[best] = (uint16_t)words;
@@ -119,6 +136,17 @@ static uint8_t *order_uniforms(Program *p, unsigned *loads) {
         placed[best] = 1;
     }
     p->uniform_words = (words+1) & ~1u;
+    p->buffers.count = 0;
+    for (uint32_t i = 0; i < n; ++i) { /* a buffer counts from its first uniform on, whether that one is read or not */
+        const Uniform *u = g->uniforms.items+i;
+        uint32_t k = 0, used = 0;
+        if (!in_buffer(u)) continue;
+        uint32_t slot = (uint32_t)u->variable->slot;
+        while (k < p->buffers.count && p->buffers.items[k].slot != slot) ++k;
+        for (uint32_t j = 0; j < n; ++j) used |= in_buffer(g->uniforms.items+j) && (uint32_t)g->uniforms.items[j].variable->slot == slot && loads[j];
+        if (k < p->buffers.count || !used) continue;
+        *PUSH(p->cg,p->buffers) = (Buffer){slot,4*place_in_buffer(p,slot,1)};
+    }
     return placed;
 }
 void cg_guess_uniforms(Program *p) {
@@ -134,6 +162,7 @@ static void place_uniforms(Program *p) {
         const Term *t = p->terms.items[i];
         if (t->kind == TERM_UNIFORM && is_live(t->web)) ++loads[t->leaf];
     }
+    for (uint32_t i = 0; i < p->indexed.count; ++i) if (is_live(p->indexed.items[i].term->web)) ++loads[p->indexed.items[i].uniform];
     const uint8_t *placed = order_uniforms(p,loads);
     for (uint32_t i = 0; i < p->terms.count; ++i) {
         const Term *t = p->terms.items[i];
@@ -146,6 +175,22 @@ static void place_uniforms(Program *p) {
         Record *r = add_record(p,u->name,1,s.type,s.components,14);
         r->count = s.elements;
         r->resource = p->uniform_register[i];
+    }
+    for (uint32_t k = 0; k < p->buffers.count; ++k) { /* and what the program reads from every buffer, with its size behind them */
+        const Buffer *b = p->buffers.items+k;
+        for (uint32_t i = 0; i < n; ++i) {
+            const Uniform *u = g->uniforms.items+i;
+            if (!loads[i] || !in_buffer(u) || (uint32_t)u->variable->slot != b->slot) continue;
+            Shape s = uniform_shape(p,u);
+            Record *r = add_record(p,u->name,1,s.type,s.components,b->slot);
+            r->count = s.elements;
+            r->resource = p->uniform_register[i];
+        }
+        Record *r = add_record(p,cg_name(p->cg,"",0),4,9,0,0);
+        r->count = b->bytes;
+        r->resource = (int32_t)b->slot;
+        for (uint32_t i = 0; i < p->indexed.count; ++i) /* the program computes addresses in it */
+            if (is_live(p->indexed.items[i].term->web) && (uint32_t)g->uniforms.items[p->indexed.items[i].uniform].variable->slot == b->slot) r->flags |= 0x10000u;
     }
 }
 
@@ -323,22 +368,23 @@ static void place_literals(Program *p) {
         else if (low+1 == high) c->halved = 1;
     }
     unsigned at = 0;
-    if (p->reserved_words) { *PUSH(p->cg,p->pool) = 0x0000e000u; ++at; }
+    unsigned gap = p->fixed_words; /* the word behind them is free in front of the samplers when their number is odd */
+    for (; at < gap; ++at) *PUSH(p->cg,p->pool) = at || p->buffers.count == gap ? 0 : 0x0000e000u;
     for (uint32_t left = list.count; left || at < p->reserved_words;) {
         Constant *best = NULL;
         for (uint32_t i = 0; i < list.count; ++i) {
             Constant *c = list.items+i;
-            if (at == 1 && p->reserved_words == 2 && c->halved) continue;
+            if (at == gap && p->reserved_words == gap+1 && c->halved) continue;
             if (c->web && at%c->alignment == 0 && (!best || constant_before(c,best))) best = c;
         }
-        if (at == 1 && p->reserved_words == 2 && best && best->size == 3) { /* three words fill the pair and another one */
+        if (gap && at == gap && p->reserved_words == gap+1 && best && best->size == 3) { /* three words fill the pair and another one */
             for (uint32_t i = 0; i < p->webs.count; ++i) {
                 Web *w = p->webs.items[i];
-                if (w->bank == BANK_SA && w->index >= p->uniform_words+2 && w->index < p->uniform_words+2+p->sampler_words) w->index = (uint16_t)(w->index+2);
+                if (w->bank == BANK_SA && w->index >= p->uniform_words+p->reserved_words && w->index < p->uniform_words+p->reserved_words+p->sampler_words) w->index = (uint16_t)(w->index+2);
             }
-            p->reserved_words = 4;
+            p->reserved_words += 2;
         }
-        if (at == 1 && p->reserved_words == 2 && best && best->size > 1) best = NULL; /* one word is free in front of the samplers */
+        if (gap && at == gap && p->reserved_words == gap+1 && best && best->size > 1) best = NULL; /* one word is free in front of the samplers */
         if (!best) { *PUSH(p->cg,p->pool) = 0xffffffffu; ++at; continue; }
         best->web->index = (uint16_t)(p->uniform_words+(at < p->reserved_words ? at : p->sampler_words+at));
         for (unsigned k = 0; k < best->size; ++k) *PUSH(p->cg,p->pool) = literal_word(best,k);
@@ -392,9 +438,60 @@ static void place_vertex_outputs(Program *p) {
     p->interface_words[6] = half24;
 }
 
+/* The main program unpacks an attribute in front of the first operation that reads it. */
+static void unpack_input(Program *p, Web *w, const Interface *io, unsigned index) {
+    unsigned base = io->type->base, format = base == BASE_HALF ? FORMAT_F16 : base == BASE_SHORT ? FORMAT_S16 : base == BASE_USHORT ? FORMAT_U16 : base == BASE_UCHAR ? FORMAT_U8 : FORMAT_S8;
+    int pairs = base == BASE_HALF || (io->flags & IS_SCALED && (base == BASE_UCHAR || base == BASE_CHAR));
+    unsigned words = 0;
+    uint32_t at = 0;
+    Web *raw = NEW(p->cg,Web);
+    *PUSH(p->cg,p->webs) = raw;
+    raw->bank = BANK_PA;
+    raw->index = (uint16_t)index;
+    raw->words = base == BASE_UCHAR || base == BASE_CHAR ? 1 : 2;
+    raw->half = raw->used = raw->placed = 1;
+    raw->raw = base == BASE_UCHAR || base == BASE_CHAR ? 2 : 1;
+    raw->lanes = 15;
+    for (uint32_t i = 0; i < p->early.count; ++i) for (unsigned k = 0; k < 3; ++k) if (p->early.items[i].in[k].used && p->early.items[i].in[k].web == w) cg_fail(p->cg,io->at,"this type of an input is not supported");
+    while (at < p->main.count) {
+        int reads = 0;
+        for (unsigned k = 0; k < 3; ++k) reads |= p->main.items[at].in[k].used && (p->main.items[at].in[k].web == w || p->main.items[at].in[k].beside == w);
+        if (reads) break;
+        ++at;
+    }
+    while (at && p->main.items[at-1].dual) --at;
+    for (unsigned l = 0; l < 4; l += pairs ? 2 : 1) {
+        unsigned lanes = w->lanes>>l & (pairs ? 3u : 1u);
+        if (!lanes) continue;
+        Step x;
+        memset(&x,0,sizeof x);
+        x.op = MOP_PACK;
+        x.to = FORMAT_F32;
+        x.from = (uint8_t)format;
+        x.scaled = io->flags & IS_SCALED ? 1 : 0;
+        x.mask = (uint8_t)(lanes<<l);
+        x.alone = 1;
+        x.web = w;
+        memset(x.rest,LANE_NONE,4);
+        for (unsigned k = 0; k < 3; ++k) memset(x.in[k].lane,LANE_NONE,4);
+        x.in[0].used = 1;
+        x.in[0].web = raw;
+        for (unsigned i = l; i < l+(pairs ? 2u : 1u); ++i) if (lanes>>(i-l) & 1) x.in[0].lane[i] = (uint8_t)i;
+        *PUSH(p->cg,p->main) = x;
+        memmove(p->main.items+at+1,p->main.items+at,(p->main.count-1-at)*sizeof x);
+        p->main.items[at++] = x;
+    }
+    for (uint32_t k = 0; k < p->main.count; ++k) p->main.items[k].time = k+1;
+    for (unsigned l = 0; l < 4; ++l) if (w->lanes>>l & 1) words = l+1;
+    w->bank = BANK_NONE;
+    w->index = 0;
+    w->words = (uint8_t)words;
+    w->even = words > 1;
+}
 static void place_vertex_inputs(Program *p) {
     const Graph *g = p->graph;
-    uint64_t live = 0;
+    p->index_web = cg_alloc(p->cg,(g->inputs.count+1)*sizeof *p->index_web);
+    uint64_t live = 0, whole = 0; /* registers that the program reads, and those of attributes in the form they have in memory */
     unsigned at = 0;
     for (uint32_t i = 0; i < g->inputs.count; ++i) {
         const Interface *io = &g->inputs.items[i];
@@ -405,18 +502,47 @@ static void place_vertex_inputs(Program *p) {
             if (t->kind == TERM_INPUT && t->leaf == i && is_live(t->web)) web = t->web;
         }
         if (io->semantic && !find_semantic(vertex_semantics,COUNT(vertex_semantics),io->semantic,&code,&index)) cg_fail(p->cg,io->at,"unknown semantic of an input");
+        for (uint32_t k = 0; k < p->indexed.count && !web; ++k) if (p->indexed.items[k].input == i && is_live(p->indexed.items[k].term->web)) { /* the program only reads indices there */
+            web = NEW(p->cg,Web);
+            *PUSH(p->cg,p->webs) = web;
+            web->bank = BANK_PA;
+            web->words = 2;
+            web->half = web->raw = !p->indexed.items[k].number;
+            web->used = web->placed = 1;
+            if (!web->half) web->words = 4;
+            for (uint32_t j = k; j < p->indexed.count; ++j) if (p->indexed.items[j].input == i && is_live(p->indexed.items[j].term->web)) web->lanes |= (uint8_t)(1u<<p->indexed.items[j].lane);
+        }
+        if (web && !web->raw) for (uint32_t k = 0; k < p->indexed.count; ++k) if (p->indexed.items[k].input == i) {
+            if (!p->indexed.items[k].number || (io->flags & IS_RAW && io->type->base != BASE_FLOAT)) cg_fail(p->cg,io->at,"this type of an input is not supported");
+            p->index_web[i] = web;
+            web->lanes |= (uint8_t)(1u<<p->indexed.items[k].lane);
+        }
         if (!web) continue;
-        if (at >= 64) cg_fail(p->cg,io->at,"too many inputs");
+        unsigned raw = io->flags & IS_RAW ? io->type->base : BASE_VOID, size = 4, columns = io->type->columns ? io->type->columns : 1, words = 4;
+        int type = raw ? base_code(raw,&size) : 0;
+        if (type < 0 || (raw && (io->type->rows || columns > 4))) cg_fail(p->cg,io->at,"this type of an input is not supported");
+        if (raw) words = raw == BASE_HALF ? columns > 1 ? 2 : 1 : (columns*size+3)/4;
+        if (words == 3) words = 4;
+        if (words > 1) at = (at+1) & ~1u;
+        if (at+words > 64) cg_fail(p->cg,io->at,"too many inputs");
+        unsigned lanes = web->lanes;
+        for (unsigned l = 0; l < 4 && size < 4; ++l) if (web->lanes>>l & 1) lanes = (l ? lanes & ~(1u<<l) : lanes & ~1u) | 1u<<(4+l*size/4);
+        if (size < 4) lanes >>= 4;
+        live |= (uint64_t)lanes<<at;
+        if (raw) whole |= (uint64_t)((1u<<words)-1)<<at;
         web->index = (uint16_t)at;
-        live |= (uint64_t)web->lanes<<at;
-        Record *r = add_record(p,io->name,0,0,4,0);
+        if (web->raw) p->index_web[i] = web;
+        else if (size < 4 && !(raw == BASE_HALF && web->half)) unpack_input(p,web,io,at);
+        Record *r = add_record(p,io->name,0,(unsigned)type,raw ? columns : 4,0);
         r->flags |= code<<16 | index<<24;
         r->resource = (int32_t)at;
-        at += 4;
+        at += words;
     }
     p->primary_words = at;
     p->interface_words[0] = (uint32_t)live;
     p->interface_words[1] = (uint32_t)(live>>32);
+    p->interface_words[2] = (uint32_t)whole;
+    p->interface_words[3] = (uint32_t)(whole>>32);
 }
 
 /* Fragment programs -------------------------------------------------------- */
@@ -432,6 +558,7 @@ static unsigned take(Item *list, unsigned count, int query, int narrow) {
 
 static unsigned bits_above(unsigned mask) { unsigned n = 0; while (mask>>n) ++n; return n; }
 
+static unsigned columns_of(const Type *t) { return t->columns ? t->columns : 1; }
 /* The iterator writes varyings and texels in pairs of one of each. Single words fill the gaps. */
 static void place_varyings(Program *p) {
     const Graph *g = p->graph;
@@ -453,10 +580,17 @@ static void place_varyings(Program *p) {
             if (t->kind == TERM_INPUT && t->leaf == i && is_live(t->web)) web = t->web;
         }
         if (!io->semantic || !find_semantic(varying_semantics,COUNT(varying_semantics),io->semantic,&code,&index) ||
-            (code != SEM_COLOR && code != SEM_TEXCOORD && code != SEM_FOG && code != SEM_WINDOW) ||
+            (code != SEM_COLOR && code != SEM_TEXCOORD && code != SEM_FOG && code != SEM_WINDOW && code != SEM_TARGET) ||
             index > (code == SEM_TEXCOORD ? 9u : code == SEM_COLOR ? 1u : 0u)) cg_fail(p->cg,io->at,"unknown semantic of an input");
         if (io->type->base != BASE_FLOAT && !half) cg_fail(p->cg,io->at,"only inputs of real numbers are supported");
+        if ((code == SEM_TARGET) != !!(io->flags & IS_RAW) || (code == SEM_TARGET && (!p->cg->native || !half || columns_of(io->type) != 4))) cg_fail(p->cg,io->at,"this form of an input is not supported");
         if (!web) continue;
+        if (code == SEM_TARGET) { /* what is there already lies in the output register */
+            web->bank = BANK_OUTPUT;
+            web->index = 0;
+            p->flags |= 0x80;
+            continue;
+        }
         if (count == COUNT(list)) cg_fail(p->cg,io->at,"too many inputs");
         components = code == SEM_COLOR ? 4 : bits_above(web->lanes);
         if (components == 3) components = 4;
@@ -525,8 +659,9 @@ static void place_varyings(Program *p) {
     if (varyings) p->flags |= 0x1000;
     if (queries) p->flags |= 0x800;
     p->query_count = queries;
-    unsigned to = p->color ? p->color->index : 0;
-    unsigned words = cg_color_words(p);
+    if (p->cg->native) p->flags |= p->main.count ? 0x2040u : 0x40u;
+    unsigned to = p->color && !p->cg->native ? p->color->index : 0;
+    unsigned words = p->cg->native ? 0 : cg_color_words(p);
     p->primary_words = to+words <= at ? at : (at+1)/2*2+words;
 }
 
@@ -614,12 +749,27 @@ static void place_words(Program *p) {
     }
 }
 /* The textures that are read take the lowest units. */
+/* The texture unit that the source gives a sampler, or -1. */
+static int unit_of(const Program *p, const Uniform *u) {
+    const Name *n = u->variable->semantic;
+    unsigned unit = 0;
+    if (!n || (u->type->base != BASE_SAMPLER2D && u->type->base != BASE_SAMPLERCUBE) || n->length < 8 || n->length > 9 || memcmp(n->text,"TEXUNIT",7)) return -1;
+    for (size_t i = 7; i < n->length; ++i) {
+        if (n->text[i] < '0' || n->text[i] > '9') return -1;
+        unit = unit*10+(unsigned)(n->text[i]-'0');
+    }
+    if (unit > 15) cg_fail(p->cg,u->variable->at,"unknown texture unit");
+    return (int)unit;
+}
 static void place_samplers(Program *p) {
     const Graph *g = p->graph;
     const Steps *streams[2] = {&p->early,&p->main};
-    unsigned unit = 0;
-    if (p->tests.count) p->reserved_words = 1; /* a program with a discard has a word of its own there */
-    for (uint32_t i = 0; i < p->main.count && p->reserved_words; ++i) if (p->main.items[i].op == MOP_SAMPLE) p->reserved_words = 2;
+    unsigned next = 0, taken = 0;
+    for (uint32_t i = 0; i < g->uniforms.count; ++i) { /* the units that the source names */
+        int named = unit_of(p,g->uniforms.items+i);
+        if (named >= 0) taken |= 1u<<named;
+    }
+    for (uint32_t i = 0; i < p->main.count && p->reserved_words; ++i) if (p->main.items[i].op == MOP_SAMPLE) p->reserved_words = (p->fixed_words+1)/2*2;
     for (uint32_t i = 0; i < g->uniforms.count; ++i) {
         const Uniform *u = g->uniforms.items+i;
         unsigned mask = 0, flags = 0, width = 4;
@@ -637,14 +787,24 @@ static void place_samplers(Program *p) {
             flags |= 2;
         }
         if (!mask) continue;
+        int shadow = 0;
+        for (uint32_t k = 0; k < g->nodes.count && flags & 2; ++k) { /* the type that the source reads */
+            const Node *n = g->nodes.items+k;
+            if (n->op != OP_TEXTURE || n->value != i || !p->reads[k]) continue;
+            shadow |= n->detail == TEXTURE_SHADOW;
+            width = n->width;
+        }
+        int named = unit_of(p,u);
+        while (named < 0 && next < 16 && taken>>next & 1) ++next;
+        unsigned unit = named >= 0 ? (unsigned)named : next++;
         if (unit > 15) cg_fail(p->cg,u->variable->at,"too many textures");
         int cube = u->type->base == BASE_SAMPLERCUBE;
         p->uniform_register[i] = (uint16_t)unit;
-        p->query_table[unit] = (uint16_t)(mask | (width-1)<<8 | (cube ? 0x800u : 0));
+        p->query_table[unit] = (uint16_t)(mask | (width-1)<<8 | (cube ? 0x800u : 0) | (shadow ? 0x3000u : 0));
         p->texture_flags[unit/8] |= flags<<4*(unit%8);
         Record *r = add_record(p,u->name,2,0,width,0);
         r->flags |= mask<<16 | (cube ? 0x10u<<24 : 0);
-        r->resource = (int32_t)unit++;
+        r->resource = (int32_t)unit;
     }
     place_words(p);
 }
@@ -660,6 +820,7 @@ void cg_outputs(Program *p) {
         unsigned code = SEM_COLOR, index = 0;
         if (io->semantic && (!find_semantic(varying_semantics,COUNT(varying_semantics),io->semantic,&code,&index) || code != SEM_COLOR || index))
             cg_fail(p->cg,io->at,"unknown semantic of an output");
+        if (p->cg->native ? !(io->flags & IS_RAW) || io->type->base != BASE_HALF || io->type->columns != 4 : io->flags & IS_RAW) cg_fail(p->cg,io->at,"this form of a color is not supported");
         if (i) cg_fail(p->cg,io->at,"only one color is supported");
     }
 }
@@ -1008,6 +1169,206 @@ static void copy_crossing(Program *p) {
         }
     }
 }
+/* Whether x reads the web w. */
+static int reads_web(const Step *x, const Web *w) {
+    for (unsigned k = 0; k < 3; ++k) if (x->in[k].used && (x->in[k].web == w || x->in[k].beside == w)) return 1;
+    return 0;
+}
+typedef struct { LIST(Web *) webs; uint32_t depth; } Wanted;
+/* The uniforms of buffers that a step needs: its own operands first, then those of the operations that compute the others. */
+static void want(Program *p, Wanted *found, const Steps *steps, uint32_t at) {
+    const Step *x = steps->items+at, *from[3];
+    uint32_t place[3], n = 0;
+    if (++found->depth > 200) { --found->depth; return; }
+    for (unsigned k = 0; k < 3; ++k) {
+        Web *w = x->in[k].used ? x->in[k].web : NULL;
+        uint32_t i = at;
+        for (int more = 1; w && more;) { /* through copies */
+            more = 0;
+            while (i > 0 && steps->items[i-1].web != w) --i;
+            if (!i) break;
+            const Step *y = steps->items+--i;
+            if ((y->op == MOP_MOVE || y->op == MOP_PACK || y->op == MOP_OR) && y->in[0].used && y->in[0].web && !y->in[1].used) { w = y->in[0].web; more = 1; }
+            else { from[n] = y; place[n++] = i; w = NULL; }
+        }
+        uint32_t k2 = 0;
+        while (w && k2 < found->webs.count && found->webs.items[k2] != w) ++k2;
+        if (w && k2 == found->webs.count && w->term && w->term->kind == TERM_UNIFORM && in_buffer(p->graph->uniforms.items+w->term->leaf)) *PUSH(p->cg,found->webs) = w;
+    }
+    for (uint32_t k = 0; k < n; ++k) { (void)from[k]; want(p,found,steps,place[k]); }
+    --found->depth;
+}
+/* The secondary program loads what the program reads from buffers, in front of the first operation there that needs it. */
+static void load_buffers(Program *p) {
+    const Graph *g = p->graph;
+    if (!p->buffers.count) return;
+    Wanted found = {0};
+    for (uint32_t i = p->main.count; i-- > 0;) want(p,&found,&p->main,i);
+    for (uint32_t i = 0; i < p->terms.count; ++i) {
+        uint32_t k = 0;
+        if (p->terms.items[i]->kind != TERM_UNIFORM || !is_live(p->terms.items[i]->web)) continue;
+        while (k < found.webs.count && found.webs.items[k] != p->terms.items[i]->web) ++k;
+        if (k == found.webs.count) *PUSH(p->cg,found.webs) = p->terms.items[i]->web;
+    }
+    for (unsigned n = 0; n < 2; ++n) for (uint32_t i = 0; i < found.webs.count; ++i) {
+        const Term *t = found.webs.items[i]->term;
+        uint32_t at = 0, buffer = 0;
+        if (!t || t->kind != TERM_UNIFORM || t->web != found.webs.items[i] || !is_live(t->web) || !in_buffer(g->uniforms.items+t->leaf) || t->web->loaded) continue;
+        const Uniform *u = g->uniforms.items+t->leaf;
+        Web *w = t->web;
+        while (at < p->early.count && !reads_web(p->early.items+at,w)) ++at;
+        if ((at == p->early.count) != (n > 0)) continue; /* those of the main program behind the others */
+        while (p->buffers.items[buffer].slot != (uint32_t)u->variable->slot) ++buffer;
+        Step x;
+        memset(&x,0,sizeof x);
+        unsigned lanes = 0;
+        for (unsigned l = 0; l < 4; ++l) if (w->lanes>>l & 1) lanes = l+1;
+        unsigned words = w->half ? (lanes+1)/2 : lanes;
+        x.op = MOP_LOAD;
+        x.to = x.from = FORMAT_F32;
+        x.mask = (uint8_t)((1u<<(w->half ? 2*words : words))-1);
+        x.detail = (uint8_t)words;
+        x.alone = 1;
+        x.web = w;
+        memset(x.rest,LANE_NONE,4);
+        for (unsigned k = 0; k < 3; ++k) memset(x.in[k].lane,LANE_NONE,4);
+        x.in[1].immediate = 1;
+        x.in[1].value[0] = p->uniform_register[t->leaf]+t->row*uniform_shape(p,u).stride;
+        x.in[1].value[1] = p->uniform_words+(p->fixed_words-p->buffers.count)+buffer;
+        w->loaded = 1;
+        w->bank = BANK_NONE;
+        w->words = (uint8_t)words;
+        w->even = words > 1;
+        *PUSH(p->cg,p->early) = x;
+        memmove(p->early.items+at+1,p->early.items+at,(p->early.count-1-at)*sizeof x);
+        p->early.items[at] = x;
+        for (uint32_t k = 0; k < p->early.count; ++k) p->early.items[k].time = k+1;
+    }
+}
+/* The main program loads whole elements of arrays before anything else. */
+static void load_indexed(Program *p) {
+    const Graph *g = p->graph;
+    uint32_t at = 0, words = 0;
+    uint8_t *done = cg_alloc(p->cg,p->indexed.count+1);
+    LIST(uint32_t) first = {0};
+#define OF(i,w) (p->indexed.items[i].term->web == (w))
+    for (uint32_t i = 0; i < p->main.count; ++i) for (unsigned k = 0; k < 3; ++k) for (uint32_t n = 0; n < p->indexed.count; ++n) { /* in the order of their use */
+        const Read *r = p->main.items[i].in+k;
+        const Indexed *x = p->indexed.items+n;
+        if (!r->used || !r->web || !is_live(x->term->web) || !(OF(n,r->web) || OF(n,r->beside)) || done[n]) continue;
+        *PUSH(p->cg,first) = n;
+        for (uint32_t j = 0; j < p->indexed.count; ++j) if (p->indexed.items[j].uniform == x->uniform && p->indexed.items[j].input == x->input && p->indexed.items[j].lane == x->lane) done[j] = 1;
+        words += (x->stride+3)/4*4;
+    }
+#undef OF
+    for (uint32_t i = 0; i < p->early.count; ++i) for (unsigned k = 0; k < 3; ++k) for (uint32_t n = 0; n < p->indexed.count; ++n)
+        if (p->early.items[i].in[k].used && p->early.items[i].in[k].web && p->early.items[i].in[k].web == p->indexed.items[n].term->web) cg_fail(p->cg,NULL,"this index is not supported");
+    if (!first.count) return;
+    if (words > 96) cg_fail(p->cg,NULL,"the program needs too many registers");
+    p->indexed_words = words;
+    for (uint32_t i = 0; i < first.count; ++i) { /* numbers become integers first */
+        const Indexed *x = p->indexed.items+first.items[i];
+        Web *w = p->index_web[x->input], *raw;
+        unsigned lanes = 0;
+        if (!x->number || w->raw) continue;
+        for (uint32_t j = 0; j < p->indexed.count; ++j) if (p->indexed.items[j].input == x->input && is_live(p->indexed.items[j].term->web)) lanes |= 1u<<p->indexed.items[j].lane;
+        raw = NEW(p->cg,Web);
+        *PUSH(p->cg,p->webs) = raw;
+        raw->bank = BANK_NONE;
+        raw->words = lanes & 12 ? 2 : 1;
+        raw->half = raw->raw = raw->used = raw->even = 1;
+        raw->lanes = (uint8_t)lanes;
+        for (unsigned l = 0; l < 4; l += 2) {
+            if (!(lanes>>l & 3)) continue;
+            Step y;
+            memset(&y,0,sizeof y);
+            y.op = MOP_PACK;
+            y.to = FORMAT_U16;
+            y.from = FORMAT_F32;
+            y.mask = (uint8_t)(lanes & 3u<<l);
+            y.alone = 1;
+            y.web = raw;
+            memset(y.rest,LANE_NONE,4);
+            for (unsigned k = 0; k < 3; ++k) memset(y.in[k].lane,LANE_NONE,4);
+            y.in[0].used = 1;
+            y.in[0].web = w;
+            for (unsigned k = l; k < l+2; ++k) if (lanes>>k & 1) y.in[0].lane[k] = (uint8_t)k;
+            *PUSH(p->cg,p->main) = y;
+            memmove(p->main.items+at+1,p->main.items+at,(p->main.count-1-at)*sizeof y);
+            p->main.items[at++] = y;
+        }
+        p->index_web[x->input] = raw;
+    }
+    for (uint32_t i = 0; i < first.count; ++i) {
+        const Indexed *x = p->indexed.items+first.items[i];
+        const Uniform *u = g->uniforms.items+x->uniform;
+        uint32_t buffer = 0;
+        words -= (x->stride+3)/4*4;
+        while (p->buffers.items[buffer].slot != (uint32_t)u->variable->slot) ++buffer;
+        Web *address = NEW(p->cg,Web);
+        *PUSH(p->cg,p->webs) = address;
+        address->bank = BANK_NONE;
+        address->words = 1;
+        address->used = 1;
+        address->lanes = 1;
+        Step y;
+        memset(&y,0,sizeof y);
+        y.op = MOP_ADDRESS;
+        y.to = y.from = FORMAT_U32;
+        y.mask = 1;
+        y.alone = 1;
+        y.web = address;
+        memset(y.rest,LANE_NONE,4);
+        for (unsigned k = 0; k < 3; ++k) memset(y.in[k].lane,LANE_NONE,4);
+        y.in[0].used = 1;
+        y.in[0].web = p->index_web[x->input];
+        y.in[0].lane[0] = (uint8_t)x->lane;
+        y.in[1].immediate = 1;
+        y.in[1].value[0] = 4*x->stride;
+        y.in[1].value[1] = p->uniform_words+(p->fixed_words-p->buffers.count)+buffer;
+        *PUSH(p->cg,p->main) = y;
+        memmove(p->main.items+at+1,p->main.items+at,(p->main.count-1-at)*sizeof y);
+        p->main.items[at++] = y;
+        if (4*x->stride > 63) { /* the instruction takes small numbers only: half of it, twice */
+            p->main.items[at-1].in[1].value[0] = y.in[1].value[0] = 2*x->stride;
+            y.in[2].used = 1;
+            y.in[2].web = address;
+            y.in[2].lane[0] = LANE_X;
+            *PUSH(p->cg,p->main) = y;
+            memmove(p->main.items+at+1,p->main.items+at,(p->main.count-1-at)*sizeof y);
+            p->main.items[at++] = y;
+            y.in[2].used = 0;
+            y.in[2].web = NULL;
+            y.in[2].lane[0] = LANE_NONE;
+        }
+        int silent = 0;
+        for (uint32_t j = 0; j < p->indexed.count; ++j) {
+            const Indexed *z = p->indexed.items+j;
+            if (z->uniform != x->uniform || z->input != x->input || z->lane != x->lane || !is_live(z->term->web)) continue;
+            Web *row = z->term->web;
+            row->bank = BANK_TEMP;
+            row->index = (uint16_t)(words+z->offset%x->stride);
+            row->words = 4;
+            row->placed = 1;
+            y.op = MOP_LOAD;
+            y.to = y.from = FORMAT_F32;
+            y.mask = 15;
+            y.detail = (uint8_t)x->stride;
+            y.silent = (uint8_t)silent;
+            y.web = row;
+            y.in[0].web = address;
+            y.in[0].lane[0] = LANE_X;
+            y.in[1].value[0] = p->uniform_register[x->uniform]+(x->offset-x->offset%x->stride);
+            y.in[1].value[1] = words;
+            *PUSH(p->cg,p->main) = y;
+            memmove(p->main.items+at+1,p->main.items+at,(p->main.count-1-at)*sizeof y);
+            p->main.items[at++] = y;
+            silent = 1;
+        }
+    }
+    if (p->temporaries < p->indexed_words) p->temporaries = p->indexed_words;
+    for (uint32_t k = 0; k < p->main.count; ++k) p->main.items[k].time = k+1;
+}
 void cg_layout(Program *p) {
     read_halves(&p->early);
     read_halves(&p->main);
@@ -1019,6 +1380,7 @@ void cg_layout(Program *p) {
         place_vertex_inputs(p);
     }
     place_uniforms(p);
+    p->reserved_words = p->fixed_words = (p->cg->fragment && p->tests.count)+p->buffers.count; /* a program with a discard has a word of its own there */
     drop_upper(p);
     drop_halves(p);
     join_words(p);
@@ -1028,6 +1390,7 @@ void cg_layout(Program *p) {
     copy_chosen(p);
     copy_tested(p);
     if (!p->cg->fragment) copy_crossing(p);
+    if (!p->cg->fragment) for (uint32_t i = 0; i < p->main.count; ++i) if (p->main.items[i].op == MOP_SAMPLE) { place_samplers(p); break; }
     if (p->cg->fragment) {
         place_samplers(p);
         place_varyings(p);
@@ -1037,4 +1400,6 @@ void cg_layout(Program *p) {
         }
     }
     place_literals(p);
+    load_indexed(p);
+    load_buffers(p);
 }

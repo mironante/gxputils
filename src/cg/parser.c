@@ -416,7 +416,8 @@ int64_t cg_constant(Cg *cg, const Expr *e) {
 static uint32_t qualifiers(Parser *p) {
     static const struct { const char *text; uint32_t flag; } table[] = {
         {"uniform",IS_UNIFORM},{"const",IS_CONST},{"static",IS_STATIC},{"in",IS_IN},{"out",IS_OUT},{"inout",IS_IN|IS_OUT},
-        {"row_major",IS_ROW_MAJOR},{"column_major",IS_COLUMN_MAJOR},{"packed",IS_PACKED},{"extern",0},{"inline",0},{"varying",0}
+        {"row_major",IS_ROW_MAJOR},{"column_major",IS_COLUMN_MAJOR},{"packed",IS_PACKED},{"extern",0},{"inline",0},{"varying",0},
+        {"__nativecolor",IS_NATIVE},{"__msaa",0},{"__regformat",IS_RAW}
     };
     uint32_t flags = 0;
     for (;;) {
@@ -794,7 +795,9 @@ void cg_parse(Cg *cg) {
             Name *name = p->at++->name;
             name->type = bounds(p,t);
             need(p,P1(';'),"expected ;");
-        } else if (p->at[1].punctuator == P1('(')) function(p,t,&p->at->name->functions,NULL);
-        else for (*link = declarators(p,t,flags|IS_GLOBAL); *link; link = &(*link)->next) {}
+        } else if (p->at[1].punctuator == P1('(')) {
+            if (flags & IS_NATIVE) cg->native = 1;
+            function(p,t,&p->at->name->functions,NULL);
+        } else for (*link = declarators(p,t,flags|IS_GLOBAL); *link; link = &(*link)->next) {}
     }
 }

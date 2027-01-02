@@ -23,6 +23,7 @@ typedef enum {
     TERM_FRACTION,  /* the first operand without the floor of the second */
     TERM_FLOOR, TERM_SIN, TERM_COS, /* before the rewriting only, as TERM_SQRT */
     TERM_DDX, TERM_DDY,
+    TERM_SHADOW,    /* what the weights of four texels give when these are larger than a number: the texels, the weights and the number */
     TERM_SQRT, TERM_RCP, TERM_RSQ, TERM_LOG, TERM_EXP,             /* one lane, behind the rewriting */
     TERM_PACK,      /* the parts of one output, which are evaluated together */
     TERM_KEEP,      /* the place in the order where an output gets a value that was computed before */
@@ -148,6 +149,8 @@ struct Term {
     uint8_t doubles;    /* a product that a sum computes again while others still read it */
     Term *jump, *exit;  /* of a guarded value: what leaps over its operations, and where. The latter also of the jump itself */
     Term *leave, *other;    /* when both values have a block: the jump behind the first one and the place of the second one */
+    uint8_t shadowed;   /* a lookup of the four texels around a place and their weights */
+    Term *around;       /* the lookup whose weights this is */
     Term **relays;      /* what stands around blocks with derivatives, see Relay */
     uint8_t sync;       /* of a jump, as in Instruction */
     uint8_t picked;     /* lanes of a lookup that the source selects from a variable */
@@ -348,9 +351,12 @@ struct Web {
     uint8_t even;           /* there from an even register on */
     uint8_t half;           /* two lanes in every register */
     uint8_t held;           /* lanes of the texel that are lanes of the color */
+    uint8_t loaded;         /* the secondary program reads it from a buffer */
     uint8_t result;         /* the color of a fragment */
     uint8_t moved, place[4];    /* of a copy: where the lanes lie */
     Web *over;              /* the varying whose register this value takes */
+    uint8_t raw;            /* an attribute as it lies in memory: 1 two lanes in every register, 2 four of them */
+    Web *tail;              /* the weights behind the texels of a shadow lookup */
     int8_t apart;           /* its first lane counted from that register */
     uint8_t covered;        /* lanes that are there already */
     Web *twin[2];           /* a row that the main program reads from two register pairs, which are lanes of these webs */
@@ -414,6 +420,9 @@ typedef struct {
     uint8_t predicate;      /* that a test sets */
     uint8_t edge;           /* a copy between inputs and outputs, which no other instruction joins */
     uint8_t alone;          /* never half of a pair */
+    uint8_t scaled;         /* as in Instruction */
+    uint8_t shadow;         /* as in Instruction */
+    uint8_t silent;         /* stands for a row that the load in front of it gives as well */
     uint8_t sync;           /* as in Instruction */
     uint8_t kept;           /* copies a value to its output, nothing if it is there already */
     uint8_t row;            /* place in the vector */
@@ -449,6 +458,9 @@ typedef struct {
 } Query;
 
 typedef struct { uint32_t word[4]; } Descriptor;
+typedef struct { uint32_t slot, bytes; } Buffer;
+/* A row that the main program loads from an array in a buffer: its lane there, those of an element, and the lane of the attribute with the index. */
+typedef struct { uint32_t uniform, offset, stride, input, lane, number; Term *term; } Indexed; /* number: the attribute has floats */
 typedef struct { const Term *leaf; unsigned lane; } Early;
 typedef struct { uint32_t place, opens; int wide; } Cut;    /* a selection, what decides it, and whether it is one of vectors */
 
@@ -482,6 +494,11 @@ typedef struct {
     LIST(uint32_t) compared; /* literals that selections subtract */
     LIST(Cut) cuts;          /* selections that are blocks of their own */
     LIST(Early) early_reads; /* variables that are read in front of a selection for an operation behind it */
+    LIST(Indexed) indexed;
+    Web **index_web;            /* of every input */
+    uint32_t indexed_words; /* temporaries in which these rows lie */
+    LIST(Buffer) buffers;       /* uniform buffers that the program reads, in the order of their declaration */
+    unsigned fixed_words;       /* the word of a discard and the addresses of the buffers, which stand first among the literals */
     unsigned uniform_words, sampler_words, reserved_words, secondary_used, temporaries;
     LIST(uint16_t) samplers;    /* texture units of the lookups in the program, four words each behind the uniforms */
     LIST(uint32_t) pool;        /* literals behind them */
@@ -514,7 +531,7 @@ static inline int term_is_chain(const Term *t) { return (term_is_mask(t) || t->k
 static inline uint32_t term_key(const Term *t) { return t->place<<6 | t->kind; }
 static inline int term_is_pair(const Term *t) { return t->kind >= TERM_MUL && t->kind <= TERM_MAX; }
 /* The lanes operand k has. */
-static inline unsigned term_reads(const Term *t) { return t->kind == TERM_DOT || t->kind == TERM_SAMPLE ? t->lanes : t->kind == TERM_JOIN ? 1 : t->width; }
+static inline unsigned term_reads(const Term *t) { return t->kind == TERM_DOT || t->kind == TERM_SAMPLE ? t->lanes : t->kind == TERM_SHADOW ? 4 : t->kind == TERM_JOIN ? 1 : t->width; }
 
 /* A constant for operations on halves that is also read as a float. */
 static inline int term_is_widening(const Term *t) { return t->kind == TERM_COPY && (t->secondary || t->moves == 4) && t->base == BASE_FLOAT && t->in[0].of->base == BASE_HALF; }

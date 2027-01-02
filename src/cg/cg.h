@@ -89,7 +89,10 @@ struct Struct {
 enum {
     IS_UNIFORM = 1, IS_CONST = 2, IS_STATIC = 4, IS_IN = 8, IS_OUT = 16, IS_ROW_MAJOR = 32,
     IS_COLUMN_MAJOR = 64, IS_GLOBAL = 128, IS_PACKED = 256,
-    IS_FIELD = 512       /* a member seen from inside a method */
+    IS_FIELD = 512,      /* a member seen from inside a method */
+    IS_NATIVE = 1024,    /* a function that writes the form of its target itself */
+    IS_RAW = 2048,       /* a parameter that keeps the form it has in its registers */
+    IS_SCALED = 4096     /* one of integers that is read as a part of the largest one */
 };
 
 struct Variable {
@@ -206,6 +209,7 @@ struct Cg {
     const char *source;
     size_t length;
     int fragment;
+    int native;          /* the color goes to the output register in the form of the target */
     Syntax syntax;
     const Type *types[BASE_ARRAY+1][5][5];
 };

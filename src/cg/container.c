@@ -71,7 +71,9 @@ static size_t write_file(Program *p, const Words *early, const Words *main, cons
         if (word>>59 == 31 && (word>>38 & 0x3ffff) == 1 && word>>56 & 7 && !equal) branches = 1;
     }
     put(w,0x14,p->flags | 0x180000 | open<<2 | branches<<1);
-    put(w,0x18,p->uniform_words ? 1u<<28 : 0);
+    uint32_t access = p->uniform_words ? 1u<<28 : 0;
+    for (uint32_t i = 0; i < p->buffers.count; ++i) access |= 2u<<2*p->buffers.items[i].slot;
+    put(w,0x18,access);
     put(w,0x1c,p->texture_flags[0]);
     put(w,0x20,p->texture_flags[1]);
     unsigned extra = p->sampler_words+p->pool.count, secondary = p->uniform_words+extra;
@@ -87,7 +89,7 @@ static size_t write_file(Program *p, const Words *early, const Words *main, cons
     if (p->cg->fragment) {
         add(w,0);
         add(w,0);
-        add(w,(p->color ? p->color->index : 0u) | 0x04010000); /* four halves */
+        add(w,(p->color && !p->cg->native ? p->color->index : 0u) | 0x04010000); /* four halves */
         add(w,p->descriptors.count | p->query_count<<16);
         add(w,4);
         for (uint32_t i = 0; i < p->descriptors.count; ++i) for (unsigned k = 0; k < 4; ++k) add(w,p->descriptors.items[i].word[k]);
@@ -100,10 +102,12 @@ static size_t write_file(Program *p, const Words *early, const Words *main, cons
     put(w,0x3c,main->count);
     point(w,0x40);
     add_words(w,main);
-    put(w,0x70,p->pool.count);
+    put(w,0x70,p->pool.count-p->buffers.count);
     point(w,0x74);
     for (uint32_t i = 0; i < p->pool.count; ++i) {
-        uint32_t k = p->reserved_words ? (i+1)%p->pool.count : i; /* the word of a discard comes last in the list */
+        int kills = p->fixed_words > p->buffers.count;
+        uint32_t k = kills ? (i+1)%p->pool.count : i; /* the word of a discard comes last in the list */
+        if (k >= (uint32_t)kills && k < p->fixed_words) continue; /* the addresses of buffers */
         add(w,k < p->reserved_words ? k : p->sampler_words+k);
         add(w,p->pool.items[k]);
     }
@@ -118,6 +122,8 @@ static size_t write_file(Program *p, const Words *early, const Words *main, cons
     if (p->uniform_words) { add(w,14); add(w,p->uniform_words<<16); }
     if (extra) { add(w,19); add(w,p->uniform_words | extra<<16); }
     point(w,0x7c);
+    put(w,0x78,p->buffers.count);
+    for (uint32_t slot = 0; slot < 14; ++slot) for (uint32_t i = 0; i < p->buffers.count; ++i) if (p->buffers.items[i].slot == slot) { add(w,slot | (p->fixed_words-p->buffers.count+i)<<16); add(w,0xfffffffcu); }
     put(w,0x24,p->records.count);
     point(w,0x28);
     size_t table = w->size;
@@ -136,6 +142,7 @@ static size_t write_file(Program *p, const Words *early, const Words *main, cons
     for (uint32_t i = 0; i < p->records.count; ++i) {
         const Name *n = p->records.items[i].name;
         size_t at = table+16*i;
+        if (!n->length) continue; /* the record of a buffer */
         put(w,at,(uint32_t)(names-at));
         names += n->length+1;
     }
@@ -145,6 +152,7 @@ static size_t write_file(Program *p, const Words *early, const Words *main, cons
     size_t at = w->size;
     for (uint32_t i = 0; i < p->records.count; ++i) {
         const Name *n = p->records.items[i].name;
+        if (!n->length) continue;
         memcpy(out+at,n->text,n->length);
         at += n->length+1;
     }

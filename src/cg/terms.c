@@ -85,7 +85,7 @@ Term *term_signs(Program *p, unsigned width, unsigned mask, uint32_t place) {
 Term *term_sample(Program *p, const Term *like, const Use *in, unsigned count) {
     for (uint32_t i = p->terms.count; i-- > 0;) {
         Term *t = p->terms.items[i];
-        if (t->kind != TERM_SAMPLE || t->part != like->part || t->leaf != like->leaf || t->lookup != like->lookup || t->lanes != like->lanes || t->base != like->base || t->count != count) continue;
+        if (t->kind != TERM_SAMPLE || t->part != like->part || t->leaf != like->leaf || t->lookup != like->lookup || t->shadowed != like->shadowed || t->lanes != like->lanes || t->base != like->base || t->count != count) continue;
         unsigned k = 0;
         while (k < count && same_use(t->in+k,in+k,like->lanes)) ++k;
         if (k == count) return t;
@@ -93,6 +93,7 @@ Term *term_sample(Program *p, const Term *like, const Use *in, unsigned count) {
     Term *t = add_term(p,TERM_SAMPLE,like->base,4);
     t->leaf = like->leaf;
     t->lookup = like->lookup;
+    t->shadowed = like->shadowed;
     t->lanes = like->lanes;
     t->place = like->place;
     t->part = like->part;
@@ -360,6 +361,7 @@ static int is_iterated(const Program *p, const Node *n) {
     const Node *input = cg_node(p->graph,*l);
     unsigned need = p->graph->uniforms.items[n->value].type->base == BASE_SAMPLERCUBE ? 3 : 2;
     static const uint8_t projected[] = {0,1,3};
+    if (!p->cg->fragment) return 0; /* there is none */
     if (n->detail != TEXTURE_PLAIN && n->detail != TEXTURE_PROJECTED) return 0;
     if (n->detail == TEXTURE_PLAIN && p->cg->fragment && chosen(p,first_lookup(p,n))) return 0; /* the program reads it only when it needs it */
     for (const Node *x = p->graph->nodes.items; x < n; ++x) if (x->op == OP_KILL) return 0; /* only surviving fragments read it */
@@ -371,7 +373,7 @@ static int is_iterated(const Program *p, const Node *n) {
 }
 Term *term_iterated(Program *p, const Term *like, const Use *in) {
     const Term *x = in->of;
-    if (like->part || like->lookup != TEXTURE_PLAIN || x->kind != TERM_INPUT || in->negative || in->absolute || !cg_is_coordinate(p->graph->inputs.items[x->leaf].semantic)) return NULL;
+    if (like->part || like->shadowed || like->lookup != TEXTURE_PLAIN || x->kind != TERM_INPUT || in->negative || in->absolute || !cg_is_coordinate(p->graph->inputs.items[x->leaf].semantic)) return NULL;
     for (unsigned l = 0; l < like->lanes; ++l) if (in->lane[l] != l) return NULL;
     for (uint32_t i = 0; i < like->place && i < p->graph->nodes.count; ++i) if (p->graph->nodes.items[i].op == OP_KILL) return NULL;
     for (uint32_t i = 0; i < p->queries.count; ++i) {
@@ -400,17 +402,52 @@ static Term *query(Program *p, const Node *n, uint32_t index) {
     return t;
 }
 
+/* Compares the texels around a place with a number. The lookup writes their weights behind them. */
+static void shadow(Program *p, const Node *n, uint32_t index, Ref *out) {
+    Term like = {0}, *texels, *weights;
+    Ref a[4], z[4];
+    Use in[3], coordinate;
+    if (!p->cg->fragment || n->stride != 3) cg_fail(p->cg,n->at,"this lookup is not supported");
+    const Node *first = first_lookup(p,n);
+    unsigned way = chosen(p,first);
+    if (way) like.part = (uint32_t)first->block<<16 | (first->arm+1u);
+    like.steep = way > 1;
+    like.leaf = (uint16_t)n->value;
+    like.lookup = TEXTURE_PLAIN;
+    like.shadowed = 1;
+    like.lanes = 2;
+    like.base = BASE_FLOAT;
+    like.place = index;
+    operand_lanes(p,n->in,3,a);
+    coordinate = term_use(p,a,2);
+    for (unsigned l = 0; l < 4; ++l) z[l] = a[2];
+    in[2] = term_use(p,z,4);
+    if (coordinate.of->base != BASE_FLOAT || in[2].of->base != BASE_FLOAT || in[2].negative || in[2].absolute) cg_fail(p->cg,n->at,"this lookup is not supported");
+    texels = term_sample(p,&like,&coordinate,1);
+    weights = add_term(p,TERM_QUERY,BASE_HALF,4);
+    weights->around = texels;
+    weights->place = index;
+    memset(in,0,2*sizeof *in);
+    in[0].of = texels;
+    in[1].of = weights;
+    for (unsigned l = 0; l < 4; ++l) in[0].lane[l] = in[1].lane[l] = (uint8_t)l;
+    term_lanes(term_make(p,TERM_SHADOW,BASE_HALF,1,in,3,index),out);
+}
+
 /* The program reads the texture. A projected coordinate is divided first. */
 static void sample(Program *p, const Node *n, uint32_t index, Ref *out) {
     Term like = {0};
     Use in[2];
     Ref a[4], b[4];
+    if (n->detail == TEXTURE_SHADOW) { shadow(p,n,index,out); return; }
     unsigned cube = p->graph->uniforms.items[n->value].type->base == BASE_SAMPLERCUBE, need = cube ? 3 : 2;
     int packed = n->detail == TEXTURE_BIAS || n->detail == TEXTURE_LEVEL;
-    if (!p->cg->fragment || (p->graph->uniforms.items[n->value].type->base != BASE_SAMPLER2D && !cube) ||
-        !(packed ? n->stride == 4 : n->detail == TEXTURE_PLAIN && n->stride == need)) cg_fail(p->cg,n->at,"this lookup is not supported");
+    int divided = n->detail == TEXTURE_PROJECTED && !cube && (n->stride == 3 || n->stride == 4);
+    int level = !p->cg->fragment && n->detail == TEXTURE_PLAIN && n->stride == need; /* there are no derivatives */
+    if ((!p->cg->fragment && !level && n->detail != TEXTURE_LEVEL) || (p->graph->uniforms.items[n->value].type->base != BASE_SAMPLER2D && !cube) ||
+        !(divided || (packed ? n->stride == 4 : n->detail == TEXTURE_PLAIN && n->stride == need))) cg_fail(p->cg,n->at,"this lookup is not supported");
     like.leaf = (uint16_t)n->value;
-    like.lookup = n->detail;
+    like.lookup = divided ? TEXTURE_PLAIN : level ? TEXTURE_LEVEL : n->detail;
     like.lanes = (uint8_t)need;
     like.base = p->reads[index] & READ_FLOAT ? BASE_FLOAT : n->base;
     like.place = index;
@@ -422,12 +459,26 @@ static void sample(Program *p, const Node *n, uint32_t index, Ref *out) {
     if (way > 1 && (n->detail != TEXTURE_PLAIN || cube)) cg_fail(p->cg,n->at,"this lookup is not supported behind such a condition");
     operand_lanes(p,n->in,need,a);
     in[0] = term_use(p,a,need);
+    if (divided) {
+        operand_lanes(p,n->in+1,1,b);
+        Use q = term_use(p,b,1);
+        if (q.of->base != BASE_FLOAT || in[0].of->base != BASE_FLOAT) cg_fail(p->cg,n->at,"only float coordinates are supported");
+        Ref one = {term_make(p,TERM_RCP,BASE_FLOAT,1,&q,1,index),0,0,0,0,0}, both[2] = {one,one};
+        Use factors[2] = {in[0],term_use(p,both,2)};
+        term_lanes(term_make(p,TERM_MUL,BASE_FLOAT,2,factors,2,index),a);
+        in[0] = term_use(p,a,2);
+    }
     if (packed) {
         operand_lanes(p,n->in+1,1,b);
         for (unsigned l = 1; l < need; ++l) b[l] = b[0];
         in[1] = term_use(p,b,need);
     }
-    for (unsigned k = 0; k < 1u+(unsigned)packed; ++k) if (in[k].of->base != BASE_FLOAT) cg_fail(p->cg,n->at,"only float coordinates are supported");
+    if (level) { /* the first one */
+        for (unsigned l = 0; l < need; ++l) b[l] = term_literal(p,BASE_FLOAT,0);
+        in[1] = term_use(p,b,need);
+        packed = 1;
+    }
+    for (unsigned k = 0; k < 1u+(unsigned)packed; ++k) if (in[k].of->base != BASE_FLOAT && (packed || !p->cg->fragment || in[k].of->base != BASE_HALF)) cg_fail(p->cg,n->at,"only float coordinates are supported");
     term_lanes(term_sample(p,&like,in,1u+(unsigned)packed),out);
 }
 
@@ -687,7 +738,7 @@ static Term *compared_part(Program *p, Lane l, uint32_t index, Term *before, Par
     } else {
         if (n->op != OP_COMPARE) cg_fail(p->cg,n->at,"this condition is not supported");
         base = cg_node(p->graph,n->in[0].lane[l.lane])->base;
-        if (base != BASE_FLOAT) cg_fail(p->cg,n->at,"this condition is not supported");
+        if (base != BASE_FLOAT && base != BASE_HALF) cg_fail(p->cg,n->at,"this condition is not supported");
         for (unsigned k = 0; k < 2; ++k) {
             Operand v = {0};
             v.lane[0] = n->in[k].lane[l.lane];
@@ -726,7 +777,7 @@ static void choice(Program *p, const Node *n, uint32_t index, const Operand *whe
     const Node *joined = first;
     for (Lane at = when->lane[0]; joined->op == OP_XOR && joined->base == BASE_BOOL;) { at = joined->in[0].lane[at.lane]; joined = cg_node(g,at); }
     int switches = p->cg->fragment && (n->base == BASE_FLOAT || n->base == BASE_HALF) && is_switch(p,when->lane[0],&kind_of,&relation_of,side[0]);
-    if (switches || (p->cg->fragment && (joined->op == OP_AND || joined->op == OP_OR) && n->base == BASE_FLOAT)) { /* several comparisons decide for all lanes, or a uniform that is no real number */
+    if (switches || (p->cg->fragment && (joined->op == OP_AND || joined->op == OP_OR) && (n->base == BASE_FLOAT || n->base == BASE_HALF))) { /* several comparisons decide for all lanes, or a uniform that is no real number */
         int same = n->width > 1;
         for (unsigned i = 1; i < n->width; ++i) spread = spread && cg_same(when->lane[i],when->lane[0]);
         for (unsigned i = 1; i < n->width; ++i) same = same && (switches || yes[i].of->kind != TERM_LITERAL) && is_same(yes,yes+i) && is_same(no,no+i);
@@ -893,7 +944,6 @@ static const Ref *node_lanes(Program *p, uint32_t index) {
     uint32_t known = p->terms.count;
     if (out->of) return out;
     if (n->base != BASE_FLOAT && n->base != BASE_HALF && n->op != OP_CONSTANT) cg_fail(p->cg,n->at,"only values of real numbers are supported");
-    if (n->base == BASE_HALF && !p->cg->fragment) cg_fail(p->cg,n->at,"only float operations are supported");
     switch (n->op) {
     case OP_TEXTURE:
         if (is_iterated(p,n)) term_lanes(query(p,n,index),out);
@@ -932,7 +982,6 @@ static const Ref *node_lanes(Program *p, uint32_t index) {
         for (unsigned i = 0; i < n->width; ++i) {
             if (a[i].of->base != BASE_FLOAT && a[i].of->base != BASE_HALF) cg_fail(p->cg,n->at,"this conversion is not supported");
             if (a[i].of->kind == TERM_LITERAL) a[i] = term_literal(p,n->base,a[i].of->bits[a[i].lane]);
-            else if (a[i].of->base != n->base && n->base != BASE_HALF && p->reads[index] & (READ_HALF|READ_FLOAT) && term_is_uniform(a[i].of)) cg_fail(p->cg,n->at,"this conversion of a uniform is not supported");
         }
         memcpy(out,a,n->width*sizeof *out);
         for (unsigned i = 0; i < n->width && n->detail; ++i) out[i].torn = 2;
@@ -950,6 +999,30 @@ static const Ref *node_lanes(Program *p, uint32_t index) {
         t->leaf = (uint16_t)n->value;
         t->place = index;
         term_lanes(t,out);
+        break;
+    }
+    case OP_INDEXED: {
+        const Graph *g = p->graph;
+        const Uniform *u = g->uniforms.items+n->value;
+        const Type *t = u->type;
+        Lane l = n->in[0].lane[0];
+        const Node *of = cg_node(g,l);
+        while (of->op == OP_CONVERT && !l.negative && !l.absolute && of->base >= BASE_CHAR && of->base <= BASE_UINT) { l = of->in[0].lane[l.lane]; of = cg_node(g,l); }
+        if (t->base == BASE_ARRAY) t = t->element;
+        if (p->cg->fragment || u->variable->slot < 0 || t->base != BASE_FLOAT || t->columns != 4 || u->variable->flags & IS_COLUMN_MAJOR || n->width != 4 || n->offset%4 || n->stride > 16 ||
+            of->op != OP_INPUT || (of->base != BASE_FLOAT && (of->base != BASE_SHORT || !(g->inputs.items[of->value].flags & IS_RAW))) || l.negative || l.absolute) cg_fail(p->cg,n->at,"this index is not supported");
+        uint32_t k = 0;
+        for (; k < p->indexed.count; ++k) {
+            const Indexed *x = p->indexed.items+k;
+            if (x->uniform == n->value && x->offset == n->offset && x->input == of->value && x->lane == l.lane) break;
+        }
+        if (k == p->indexed.count) {
+            Term *x = add_term(p,TERM_INPUT,BASE_FLOAT,4);
+            x->leaf = (uint16_t)(g->inputs.count+k);
+            x->place = index;
+            *PUSH(p->cg,p->indexed) = (Indexed){n->value,n->offset,n->stride,of->value,l.lane,of->base == BASE_FLOAT,x};
+        }
+        term_lanes(p->indexed.items[k].term,out);
         break;
     }
     case OP_ADD: case OP_MULTIPLY: case OP_MIN: case OP_MAX:
@@ -1031,6 +1104,88 @@ static void settle_roundings(Program *p) {
     for (unsigned l = 0; l < width && rounded; ++l) round_halves(g,o->value.lane[l]);
 }
 
+/* The largest value of an integer type that an attribute may have in memory, or 0. */
+static float largest(unsigned base) { return base == BASE_SHORT ? 32767.0f : base == BASE_USHORT ? 65535.0f : base == BASE_UCHAR ? 255.0f : base == BASE_CHAR ? 127.0f : 0; }
+static uint32_t lane_constant(const Graph *g, Lane l) {
+    uint32_t bits = cg_node(g,l)->value;
+    return (l.absolute ? bits & 0x7fffffffu : bits) ^ (uint32_t)l.negative<<31;
+}
+/* Integers that the program only reads as numbers are unpacked by the program. When the only use of these is a product with a constant, they
+ * are unpacked as parts of the largest one, and the constant makes up for that. */
+static void unpack_integers(Program *p, uint32_t index) {
+    Graph *g = p->graph;
+    Node *n = g->nodes.items+index, *number = NULL, *user = NULL;
+    Interface *io = &g->inputs.items[n->value];
+    unsigned numbers = 0, users = 0;
+    float most = largest(n->base);
+    if (!most || !(io->flags & IS_RAW)) return;
+#define READS(x,k,at) (((Node *)(x))->in[k].lane[l].node == (at))
+    for (uint32_t i = index+1; i < g->nodes.count; ++i) {
+        Node *x = g->nodes.items+i;
+        int reads = 0;
+        for (unsigned k = 0; k < x->count; ++k) for (unsigned l = 0; l < x->width && l < 4; ++l) reads |= READS(x,k,index);
+        if (!reads) continue;
+        if (x->op != OP_CONVERT || (x->base != BASE_FLOAT && x->base != BASE_HALF)) return;
+        number = x;
+        ++numbers;
+    }
+    for (uint32_t i = index+1; i < g->nodes.count && numbers == 1; ++i) {
+        Node *x = g->nodes.items+i;
+        int reads = 0;
+        for (unsigned k = 0; k < x->count; ++k) for (unsigned l = 0; l < 4; ++l) reads |= l < (x->op == OP_DOT ? x->value : x->width) && READS(x,k,(uint32_t)(number-g->nodes.items));
+        if (reads) { user = x; ++users; }
+    }
+    for (uint32_t i = 0; i < g->outputs.count; ++i) for (unsigned l = 0; l < 4; ++l) if (numbers == 1 && l < (g->outputs.items[i].io.type->columns ? g->outputs.items[i].io.type->columns : 1u) && g->outputs.items[i].value.lane[l].node == (uint32_t)(number-g->nodes.items)) users = 2;
+#undef READS
+    if (users == 1 && user->op == OP_MULTIPLY) for (unsigned k = 0; k < 2; ++k) {
+        int constant = 1, plain = 1, ones = 1;
+        for (unsigned l = 0; l < user->width; ++l) {
+            constant = constant && cg_node(g,user->in[k].lane[l])->op == OP_CONSTANT;
+            plain = plain && user->in[!k].lane[l].node == (uint32_t)(number-g->nodes.items);
+        }
+        if (!constant || !plain) continue;
+        io->flags |= IS_SCALED;
+        uint32_t at = (uint32_t)(user-g->nodes.items);
+        float c[4];
+        for (unsigned l = 0; l < user->width; ++l) {
+            uint32_t bits = lane_constant(g,user->in[k].lane[l]);
+            memcpy(c+l,&bits,4);
+            c[l] *= most;
+            ones = ones && c[l] > 0.999f && c[l] < 1.001f;
+        }
+        if (ones) {
+            user->op = OP_CONVERT;
+            user->count = 1;
+            user->in[0] = user->in[!k];
+            break;
+        }
+        for (unsigned l = 0; l < g->nodes.items[at].width; ++l) {
+            Node one = {0};
+            Lane to = {0};
+            one.op = OP_CONSTANT;
+            one.base = BASE_FLOAT;
+            one.width = 1;
+            memcpy(&one.value,c+l,4);
+            to.node = g->nodes.count & 0xffffu;
+            if (g->nodes.count >= NO_BLOCK) cg_fail(p->cg,NULL,"the program is too large");
+            *PUSH(p->cg,g->nodes) = one;
+            g->nodes.items[at].in[k].lane[l] = to;
+        }
+        break;
+    }
+    g->nodes.items[index].base = BASE_FLOAT;
+}
+/* Vertex programs compute halves as floats. Only uniforms keep their form, and attributes that are read as they lie in memory. */
+static void widen_halves(Program *p) {
+    Graph *g = p->graph;
+    for (uint32_t i = 0; i < g->nodes.count; ++i) {
+        Node *n = g->nodes.items+i;
+        if (n->base != BASE_HALF || n->op == OP_UNIFORM || n->op == OP_INDEXED || ((n->op == OP_TEXTURE || (n->op == OP_INPUT && g->inputs.items[n->value].flags & IS_RAW)) && !p->cg->hints.single)) continue;
+        n->base = BASE_FLOAT;
+    }
+    for (uint32_t i = 0, count = g->nodes.count; i < count; ++i) if (g->nodes.items[i].op == OP_INPUT) unpack_integers(p,i);
+}
+
 /* Finds the values that the outputs need, and the texels that float operations read. */
 static void find_reads(Program *p) {
     const Graph *g = p->graph;
@@ -1080,6 +1235,12 @@ static void add_tests(Program *p, Lane l, int holds, unsigned when) {
         add_tests(p,n->in[0].lane[l.lane],bits ? !holds : holds,when);
         return;
     }
+    for (unsigned k = 0; k < 2 && (n->op == OP_AND || n->op == OP_OR); ++k) { /* one that does not decide */
+        const Node *c = cg_node(p->graph,n->in[k].lane[l.lane]);
+        if (c->op != OP_CONSTANT || !c->value != (n->op == OP_OR)) continue;
+        add_tests(p,n->in[!k].lane[l.lane],holds,when);
+        return;
+    }
     if (n->op == OP_AND || n->op == OP_OR) {
         unsigned chain = (n->op == OP_OR) == holds ? WHEN_P1 : WHEN_NOT_P1; /* all parts have to let it survive, or one of them */
         if (when != WHEN_ALWAYS && when != chain) cg_fail(p->cg,n->at,"this condition of a discard is not supported");
@@ -1122,6 +1283,14 @@ static void add_tests(Program *p, Lane l, int holds, unsigned when) {
             operand_lanes(p,&v,1,side[k].lane);
         }
     }
+    for (unsigned k = 0; k < 2; ++k) { /* a texel that other operations read as floats is compared as one */
+        Ref *r = side[k].lane;
+        if (r->of->base != BASE_HALF || side[!k].lane->of->base != BASE_FLOAT) continue;
+        if (r->of->kind == TERM_LITERAL) { *r = term_literal(p,BASE_FLOAT,r->of->bits[r->lane]); continue; }
+        Ref one = term_literal(p,BASE_FLOAT,0x3f800000u);
+        Use in[2] = {term_use(p,r,1),term_use(p,&one,1)};
+        *r = (Ref){term_make(p,TERM_MUL,BASE_FLOAT,1,in,2,l.node),0,0,0,0,0};
+    }
     for (unsigned k = 0; k < 2; ++k) *PUSH(p->cg,p->results) = side[k];
 }
 
@@ -1136,6 +1305,7 @@ static uint32_t next_output(const Graph *g, uint32_t last) {
 }
 void cg_terms(Program *p) {
     const Graph *g = p->graph;
+    if (!p->cg->fragment) widen_halves(p);
     settle_roundings(p);
     find_reads(p);
     for (uint32_t i = 0; i < g->nodes.count; ++i) if (g->nodes.items[i].op == OP_KILL) for (uint32_t k = 0; k < g->blocks.count; ++k) /* a discard in a statement */

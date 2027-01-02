@@ -26,7 +26,7 @@ typedef enum {
 } Op;
 
 typedef enum { REL_EQ, REL_NE, REL_LT, REL_LE, REL_GT, REL_GE } Relation;
-typedef enum { TEXTURE_PLAIN, TEXTURE_BIAS, TEXTURE_LEVEL, TEXTURE_GRADIENT, TEXTURE_PROJECTED } Lookup;
+typedef enum { TEXTURE_PLAIN, TEXTURE_BIAS, TEXTURE_LEVEL, TEXTURE_GRADIENT, TEXTURE_PROJECTED, TEXTURE_SHADOW } Lookup;
 
 /* A repeated lane is marked when the source selects it from a vector, which the SDK keeps apart from a widened scalar.
  * So is a lane that it selects from anything but the whole value of one node: from a changed variable or a constructor. */
@@ -64,6 +64,7 @@ typedef struct {
     Name *semantic;     /* NULL without one */
     const Type *type;   /* scalar or vector */
     const Token *at;
+    uint32_t flags;     /* of its parameter */
 } Interface;
 
 typedef struct {

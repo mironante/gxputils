@@ -2194,7 +2194,8 @@ static Span lane_span(const Assign *a, const Web *w) {
         const Step *x = a->steps->items+i;
         unsigned written = x->mask;
         if (x->op == MOP_OR && w->half) written |= (written & 3 ? 3u : 0u) | (written & 12 ? 12u : 0u); /* it copies a word of two lanes */
-        if (x->web == w) for (unsigned l = 0; l < 4; ++l) if (written>>l & 1) {
+        if (x->web && x->web->tail == w) written = 15;
+        if (x->web == w || (x->web && x->web->tail == w)) for (unsigned l = 0; l < 4; ++l) if (written>>l & 1) {
             if (s.born[l] == NEVER) s.born[l] = a->steps->items[copy_edge(a,i,0)].time;
             if (s.dies[l] <= x->time) s.dies[l] = x->time+1;
         }
@@ -2227,6 +2228,7 @@ static Span lane_span(const Assign *a, const Web *w) {
         }
         if (arranges) for (unsigned l = 0; l < 4; ++l) if (s.read>>l & 1 && s.dies[l] < x->time+1) s.dies[l] = x->time+1;
     }
+    for (unsigned l = 1; l < 4 && w->raw > 1; ++l) if (s.dies[l] > s.dies[0]) s.dies[0] = s.dies[1] = s.dies[l]; /* four lanes lie in one register */
     if (a->secondary && w->bank == BANK_SA && !w->literal && !w->half) for (uint32_t i = 0; i < a->steps->count; ++i) { /* nor is a uniform whose sign changes in a copy */
         const Step *x = a->steps->items+i;
         if (x->web && x->web->term && x->web->term->kind == TERM_JOIN && x->web->term->secondary && x->term != x->web->term && !x->term->target) continue; /* a lane among others that lie there */
@@ -2498,14 +2500,23 @@ static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
         if (a->secondary && there+count > a->p->secondary_used) a->p->secondary_used = (unsigned)there+count;
         return;
     }
+    int fetched = 0;
+    for (uint32_t i = 0; i < a->steps->count; ++i) fetched |= a->steps->items[i].op == MOP_SAMPLE && a->steps->items[i].web == w;
     for (unsigned f = file; f < 3; ++f) {
+        if (f == 1 && fetched) continue; /* a lookup does not write output registers */
         if (f == 1 && !a->secondary && !a->p->cg->fragment && !fits_output(a,w)) continue;
         unsigned limit = f == 1 ? r->outputs : f || a->secondary ? MAX_WORDS : r->words;
         for (unsigned at = home >= 0 && !f ? (unsigned)home : near > 0 && f == file ? (unsigned)near : (w->term && w->term->added && !(w->term->added & 1)) || (count == 1 && !f && feeds_second_lanes(a,w)); at+count <= limit; at += loose ? 1 : 2) {
             int good = 1;
             for (unsigned k = 0; k < count && good; ++k) good = is_word_free(r->file[f]+at+k,w,&s,first+k,!f && is_there(a,w,first+k,at+k)) || (home >= 0 && !f && at == (unsigned)home);
             if (good && !f && a->secondary && count == 4 && !w->half && a->p->cg->fragment) good = (w->term && w->term->kind == TERM_JOIN && !w->last) || !reads_upper(a,w,at+2);
+            const Span behind = w->tail ? lane_span(a,w->tail) : s;
+            for (unsigned k = 0; k < 2 && good && w->tail; ++k) good = is_word_free(r->file[f]+at+4+k,w->tail,&behind,k,0);
             if (!good) continue;
+            for (unsigned k = 0; k < 2 && w->tail; ++k) for (unsigned c = 0; c < 2; ++c) {
+                unsigned l = cell(w->tail,k,c);
+                if (behind.born[l] != NEVER) occupy_span(r->file[f]+at+4+k,c,behind.born[l],&behind,l);
+            }
             for (unsigned k = 0; k < count; ++k) for (unsigned c = 0; c < 2; ++c) {
                 unsigned l = cell(w,first+k,c);
                 if (s.born[l] != NEVER) occupy_span(r->file[f]+at+k,c,s.born[l],&s,l);
@@ -2514,7 +2525,12 @@ static void place_lanes(Registers *r, Web *w, unsigned first, unsigned count) {
             if (first) { w->upper = (uint16_t)at; w->upper_bank = (uint8_t)bank; }
             else { w->index = (uint16_t)at; w->bank = (uint8_t)bank; }
             w->placed = 1;
-            if (f == 2 && at+count > a->p->temporaries) a->p->temporaries = at+count;
+            if (w->tail) {
+                w->tail->index = (uint16_t)(at+4);
+                w->tail->bank = (uint8_t)bank;
+                w->tail->placed = 1;
+            }
+            if (f == 2 && at+count+(w->tail ? 2u : 0u) > a->p->temporaries) a->p->temporaries = at+count+(w->tail ? 2u : 0u);
             if (a->secondary && at+count > a->p->secondary_used) a->p->secondary_used = at+count;
             return;
         }
@@ -2734,14 +2750,20 @@ static void place_webs(Registers *r) {
     unsigned bank = r->bank;
     LIST(Web *) list = {0};
     Web *color = NULL;
+    for (unsigned k = 0; k < a->p->indexed_words && !a->secondary; ++k) r->file[2][k].taken = 1; /* rows of indexed elements */
     for (uint32_t i = 0; i < a->p->webs.count; ++i) {
         Web *w = a->p->webs.items[i];
         if (w->bank == BANK_OUTPUT && !a->secondary) {
             Span s = lane_span(a,w);
             for (unsigned l = 0; l < w->words; ++l) {
-                if (s.born[l] == NEVER || w->index+l >= MAX_WORDS) continue;
-                for (unsigned c = 0; c < 2; ++c) occupy_half(r->file[1]+w->index+l,c,s.born[l],NEVER);
-                if (w->index+l+1 > r->outputs) r->outputs = w->index+l+1;
+                int there = 0;
+                for (unsigned c = 0; c < 2 && w->index+l < MAX_WORDS; ++c) {
+                    unsigned k = cell(w,l,c);
+                    if (s.born[k] != NEVER) occupy_half(r->file[1]+w->index+l,c,s.born[k],NEVER);
+                    else if (s.dies[k]) occupy_half(r->file[1]+w->index+l,c,0,s.dies[k]); /* what was in the target before is there from the start */
+                    there |= s.born[k] != NEVER;
+                }
+                if (there && w->index+l+1 > r->outputs) r->outputs = w->index+l+1;
             }
         }
         if (w->bank != bank || w->twin[0]) continue;
@@ -2782,7 +2804,7 @@ static void place_webs(Registers *r) {
             if (word_read(w,&s,l) && w->index+l+1 > r->words) r->words = w->index+l+1;
             for (unsigned c = 0; c < 2; ++c) {
                 unsigned k = cell(w,l,c);
-                uint32_t born = w->half && !a->secondary ? s.born[k] : NEVER, end = 0;
+                uint32_t born = w->half && !a->secondary && !(w->held>>k & 1) ? s.born[k] : NEVER, end = 0;
                 if (!s.dies[k]) continue;
                 if (born == NEVER) { occupy_span(x,c,0,&s,k); continue; }
                 for (uint32_t n = 0; n < a->steps->count; ++n) for (unsigned m = 0; m < 3; ++m) { /* a lane that is read before it is written is free in between */
@@ -2829,7 +2851,7 @@ static void place_webs(Registers *r) {
         if (!w || w->bank || w->listed) continue;
         w->listed = 1;
         if (!a->secondary && (is_early_alpha(w) || (w->term && w->term->spilled && w->term->web == w))) w->chained = 1; /* they take what the rest leaves */
-        w->parted = (uint8_t)(!w->last && is_separable(a,w));
+        w->parted = (uint8_t)(!w->last && !w->tail && is_separable(a,w));
         *PUSH(a->cg,list) = w;
         for (uint32_t k = list.count-1; k > 0 && !a->secondary && !a->p->cg->fragment && w->written && list.items[k-1]->written > w->written; --k) { /* as they stood before the pairing */
             list.items[k] = list.items[k-1];
@@ -2976,6 +2998,7 @@ static void drop_copies(Steps *s) {
                    half_word(x->web,l) == half_word(x->in[0].web,x->in[0].lane[l]) &&
                    (x->web->bank != BANK_INTERNAL || x->in[0].lane[l] == l); /* these have four lanes each */
         if (same && !(x->term && x->term->rewrites)) continue;
+        if (same) { s->items[n++] = *x; continue; }
         s->items[n++] = *x;
         if (x->twin && x->to == x->from && is_soft(x->web) && is_soft(x->in[1].web)) { /* the second lane may lie there already */
             unsigned l = x->mask>>3 ? 3 : 1;
@@ -3074,8 +3097,10 @@ static int is_mixed(const Step *s) {
         const Web *w = s->in[k].used ? s->in[k].web : NULL;
         if (w && !is_inside(w) && (s->from == FORMAT_F16) != w->half) return 1;
     }
-    if (s->op == MOP_OR || s->op == MOP_NOP || s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_TEST || s->op == MOP_BRANCH || s->op == MOP_LABEL) return 0;
+    if (s->op == MOP_ADDRESS || s->op == MOP_OR || s->op == MOP_NOP || s->op == MOP_SAMPLE || s->op == MOP_KILL || s->op == MOP_TEST || s->op == MOP_BRANCH || s->op == MOP_LABEL || s->op == MOP_LOAD) return 0;
+    if (s->op == MOP_PACK && s->web && s->web->raw) return 0; /* numbers that become integers */
     if (s->web && !is_inside(s->web) && (s->to == FORMAT_F16) != s->web->half) return 1;
+    if (s->op == MOP_PACK && s->in[0].web && s->in[0].web->raw) return 0; /* an attribute in any form */
     for (unsigned k = 0; k < 3; ++k) {
         const Web *w = s->in[k].used ? s->in[k].web : NULL;
         if (w && !is_inside(w) && (s->from == FORMAT_F16) != w->half) return 1;
@@ -3145,20 +3170,120 @@ static void learn_mixed(Assign *a, const Step *s) {
     h->floats[h->floated++] = term_key(s->term);
     cg_retry(a->cg);
 }
+/* Exchanges the first two operands of an operation that allows it. */
+static int exchange_sources(Instruction *x) {
+    int product = x->op == MOP_MAD, negative = x->src[0].negative ^ x->src[1].negative;
+    if (!product && x->op != MOP_MUL && x->op != MOP_ADD && x->op != MOP_MIN && x->op != MOP_MAX && x->op != MOP_DOT) return 0;
+    Source s = x->src[0];
+    x->src[0] = x->src[1];
+    x->src[1] = s;
+    if (product) { /* the second factor has the sign */
+        x->src[0].negative = 0;
+        x->src[1].negative = (uint8_t)negative;
+    }
+    return 1;
+}
+/* Whether step i is an operation on halves whose result lies in registers of floats. */
+static int is_widened(const Assign *a, uint32_t i) {
+    const Step *x = a->steps->items+i;
+    Step y = *x;
+    if (a->secondary || !a->p->cg->fragment || x->dual || (i && x[-1].dual) || x->op < MOP_MUL || x->op > MOP_MAD || x->op == MOP_DOT || x->to != FORMAT_F16 || x->from != FORMAT_F16 || !x->web || x->web->half || is_inside(x->web) || x->web->bank == BANK_SA || x->when) return 0;
+    y.web = NULL;
+    return !is_mixed(&y);
+}
+/* An instruction that has no encoding takes its factors the other way round, or copies of operands in temporary registers, whose lanes lie in
+ * their places. */
+static void write_legal(Assign *a, Instructions *out, Instruction form) {
+    unsigned first = (a->p->temporaries+1)/2*2, operands = form.op == MOP_MAD || form.op == MOP_CHOOSE ? 3 : 2;
+    int halves = form.from == FORMAT_F16;
+    if (a->secondary || !a->p->cg->fragment || form.dual || (form.op < MOP_CHOOSE || (form.op > MOP_MAD && form.op != MOP_TEST)) || form.op == MOP_DDX || form.op == MOP_DDY || cg_encodes(a->cg,&form,0)) { *PUSH(a->cg,*out) = form; return; }
+    Instruction last = {0}; /* a mad of halves writes both lanes of a word, so a single lane is copied */
+    const unsigned written = form.dst.mask, pairs = (written & 3 ? 3u : 0u) | (written & 12 ? 12u : 0u);
+    if (halves && form.op == MOP_MAD && written != pairs && !form.when) {
+        last.op = MOP_MOVE;
+        last.to = last.from = FORMAT_F16;
+        last.dst = form.dst;
+        for (unsigned k = 0; k < 3; ++k) memset(last.src[k].lane,LANE_NONE,4);
+        last.src[0].bank = BANK_TEMP;
+        last.src[0].index = (uint16_t)first;
+        for (unsigned l = 0; l < 4; ++l) if (written>>l & 1) last.src[0].lane[l] = (uint8_t)l;
+        form.dst = (Destination){BANK_TEMP,(uint8_t)pairs,0,(uint16_t)first};
+        first += 2;
+    }
+    if (form.op == MOP_DOT && halves && form.detail == 4 && form.src[1].bank == BANK_CONSTANT && !form.src[1].index && form.src[0].lane[3] == LANE_0 && !form.src[1].negative) {
+        Instruction x = form;
+        x.src[0] = form.src[1];
+        x.src[1] = form.src[0];
+        x.src[0].value[3] = 0; /* the last lane counts nothing either way */
+        x.src[0].lane[3] = LANE_NONE;
+        x.src[1].lane[3] = LANE_1;
+        for (unsigned l = 0; l < 4; ++l) x.src[0].lane[l] = (uint8_t)l;
+        if (cg_encodes(a->cg,&x,0)) { *PUSH(a->cg,*out) = x; return; }
+    }
+    const unsigned need = form.op == MOP_DOT ? (1u<<form.detail)-1 : form.op == MOP_TEST && form.dst.bank == BANK_PREDICATE ? 1 : form.dst.mask; /* lanes that it reads */
+    for (unsigned copied = 0; copied < 1u<<operands; ++copied) {
+        Instruction copy[3], x = form;
+        unsigned n = 0;
+        int good = 1;
+        for (unsigned k = 0; k < operands && good; ++k) {
+            Source *s = x.src+k;
+            unsigned mask = 0;
+            if (!(copied>>k & 1)) continue;
+            for (unsigned l = 0; l < 4; ++l) if (need>>l & 1 && s->lane[l] <= LANE_W) mask |= 1u<<l;
+            good = mask && (s->bank == BANK_PA || s->bank == BANK_SA || s->bank == BANK_OUTPUT || s->bank == BANK_TEMP) && (halves || mask < 4);
+            if (!good) break;
+            Instruction *y = copy+n++;
+            memset(y,0,sizeof *y);
+            y->op = MOP_MOVE;
+            y->to = y->from = form.from;
+            y->dst = (Destination){BANK_TEMP,(uint8_t)mask,0,(uint16_t)(first+2*(n-1))};
+            for (unsigned l = 0; l < 3; ++l) memset(y->src[l].lane,LANE_NONE,4);
+            y->src[0] = *s;
+            y->src[0].negative = y->src[0].absolute = 0;
+            for (unsigned l = 0; l < 4; ++l) if (!(mask>>l & 1)) y->src[0].lane[l] = LANE_NONE;
+            s->bank = BANK_TEMP;
+            s->index = (uint16_t)(first+2*(n-1));
+            for (unsigned l = 0; l < 4; ++l) if (mask>>l & 1) s->lane[l] = (uint8_t)l;
+            good = cg_encodes(a->cg,y,0);
+            if (!good && halves) { /* a copy of halves that selects lanes is a conversion */
+                y->op = MOP_PACK;
+                good = cg_encodes(a->cg,y,0);
+            }
+        }
+        for (int turn = 0; turn < 4 && good; ++turn) {
+            if (turn == 2 && form.op != MOP_MUL && form.op != MOP_MAD && form.op != MOP_DOT) break;
+            if (turn == 2) { uint8_t sign = x.src[0].negative; x.src[0].negative = x.src[1].negative; x.src[1].negative = sign; } /* the sign of a product belongs to either factor */
+            if (turn & 1 && !exchange_sources(&x)) { if (turn > 1) break; continue; }
+            if (!cg_encodes(a->cg,&x,0)) continue;
+            for (unsigned k = 0; k < n; ++k) *PUSH(a->cg,*out) = copy[k];
+            *PUSH(a->cg,*out) = x;
+            if (last.op) *PUSH(a->cg,*out) = last;
+            if (first+2*n > a->p->temporaries && (n || last.op)) a->p->temporaries = first+2*n;
+            return;
+        }
+    }
+    *PUSH(a->cg,*out) = form;
+}
 static void write_stream(Assign *a, Instructions *out) {
     LIST(struct Leap) jumps = {0};
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         Step *x = a->steps->items+i;
+        if (x->silent && i && a->steps->items[i-1].dual) cg_fail(a->cg,NULL,"internal error: a load is half of a pair");
         if (!is_function(x->op)) continue;
         x->from = is_half_word(x->in[0].web) ? FORMAT_F16 : FORMAT_F32;
         x->to = is_half_word(x->web) ? FORMAT_F16 : FORMAT_F32;
     }
     for (uint32_t i = 0; i < a->steps->count; ++i) if (is_mixed(a->steps->items+i)) learn_mixed(a,a->steps->items+i);
-    for (uint32_t i = 0; i < a->steps->count; ++i) if (is_mixed(a->steps->items+i)) cg_fail(a->cg,NULL,"a value of this precision is not supported here");
+    for (uint32_t i = 0; i < a->steps->count; ++i) { /* an internal register holds numbers of any precision */
+        Step *x = a->steps->items+i;
+        if (is_mixed(x) && x->op == MOP_MOVE && x->web && x->web->half && !is_inside(x->web) && x->in[0].web && is_inside(x->in[0].web) && !x->in[1].used && !x->dual && !(i && x[-1].dual)) x->to = x->from = FORMAT_F16;
+    }
+    for (uint32_t i = 0; i < a->steps->count; ++i) if (is_mixed(a->steps->items+i) && !is_widened(a,i)) cg_fail(a->cg,NULL,"a value of this precision is not supported here");
     join_rows(a,a->steps);
     if (a->p->cg->fragment) fill_exponents(a);
     for (uint32_t i = 0; i < a->steps->count; ++i) {
         int paired = a->steps->items[i].dual || (i && a->steps->items[i-1].dual);
+        if (a->steps->items[i].silent) continue;
         if (a->steps->items[i].op == MOP_OR && a->steps->items[i].in[0].web && is_inside(a->steps->items[i].in[0].web)) a->steps->items[i].op = MOP_MOVE; /* it cannot select a lane */
         if (a->steps->items[i].op == MOP_OR && !a->steps->items[i].in[0].web && !a->steps->items[i].in[0].immediate) cg_fail(a->cg,NULL,"a copy of a constant is not supported here");
         const Step *move = a->steps->items+i;
@@ -3177,14 +3302,38 @@ static void write_stream(Assign *a, Instructions *out) {
         const Term *before = i ? a->steps->items[i-1].term : NULL, *now = a->steps->items[i].term;
         int torn = before && now && before->firm && now->firm && before->width == 1 && now->width == 3; /* the alpha of a tested color and the lane before it */
         if ((a->secondary || torn) && a->p->cg->fragment && i && !paired && !a->steps->items[i-1].dual && !(i > 1 && a->steps->items[i-2].dual) && merge_lanes(out->items+out->count-1,&form,a->steps->items[i].term && a->steps->items[i].term->aligned)) continue;
-        *PUSH(a->cg,*out) = form;
+        if (is_widened(a,i)) { /* halves in a temporary register first */
+            Destination to = form.dst;
+            unsigned at = (a->p->temporaries+1)/2*2;
+            a->p->temporaries = at+2;
+            form.dst = (Destination){BANK_TEMP,to.mask,0,(uint16_t)at};
+            write_legal(a,out,form);
+            for (unsigned p = 0; p < 4; p += 2) {
+                Instruction y = {0};
+                if (!(to.mask>>p & 3)) continue;
+                y.op = MOP_PACK;
+                y.to = FORMAT_F32;
+                y.from = FORMAT_F16;
+                for (unsigned k = 0; k < 3; ++k) memset(y.src[k].lane,LANE_NONE,4);
+                y.src[0].bank = BANK_TEMP;
+                y.src[0].index = (uint16_t)at;
+                y.dst = (Destination){to.bank,(uint8_t)(to.mask>>p & 3),0,(uint16_t)(to.index+p)};
+                for (unsigned l = 0; l < 2; ++l) if (to.mask>>(p+l) & 1) y.src[0].lane[l] = (uint8_t)(p+l);
+                *PUSH(a->cg,*out) = y;
+            }
+            continue;
+        }
+        if (i && a->steps->items[i-1].dual) *PUSH(a->cg,*out) = form;
+        else write_legal(a,out,form);
         if (i && a->steps->items[i-1].dual) complete_pair(a,(const Step *const[]){a->steps->items+i-1,a->steps->items+i},out->items+out->count-2);
         if (a->p->cg->fragment && !a->secondary && i && a->steps->items[i-1].dual && !cg_encodes(a->cg,out->items+out->count-2,0)) { /* the registers do not allow it */
             const Instruction x[2] = {cg_form(a->steps->items+i-1,0),cg_form(a->steps->items+i,0)};
             int first = can_follow(x,x+1) ? 0 : can_follow(x+1,x) ? 1 : 2; /* the one that is issued first */
+            if (first < 2) out->count -= 2;
             for (int k = 0; k < 2 && first < 2; ++k) {
-                out->items[out->count-2+(uint32_t)k] = x[first^k];
-                out->items[out->count-2+(uint32_t)k].dual = 0;
+                Instruction alone = x[first^k];
+                alone.dual = 0;
+                write_legal(a,out,alone);
             }
         }
     }
@@ -3346,7 +3495,9 @@ static void check_lookups(const Assign *a) {
     for (uint32_t i = 0; i < s->count; ++i) for (unsigned k = 0; k < 3; ++k) {
         const Read *r = s->items[i].in+k;
         if (!r->used || !is_inside(r->web)) continue;
-        unsigned open = read_mask(r) & (s->items[i].broad ? 7u : 15u);
+        unsigned open = read_mask(r) & (s->items[i].broad ? 7u : 15u), written = 0;
+        for (uint32_t n = 0; n < s->count; ++n) if (s->items[n].web && is_inside(s->items[n].web) && s->items[n].web->index == r->web->index) written |= s->items[n].mask;
+        open &= written; /* nobody cares for a lane that nothing writes */
         for (uint32_t n = i; open && n-- > 0;) {
             if (ends_block(s->items+n)) cg_fail(a->cg,NULL,"internal error: an internal register is read behind a lookup or a discard");
             const Web *w = s->items[n].web;
@@ -3609,6 +3760,74 @@ static void loosen_constants(Assign *a) {
         if (numbers) w->bank = BANK_ANY;
     }
 }
+/* A color that is built in the output register while something still reads what was in the target before has to be built elsewhere. */
+static void keep_target(Assign *a) {
+    Program *p = a->p;
+    Web *color = NULL, *target = NULL;
+    unsigned written = 0;
+    int late = 0;
+    for (uint32_t i = 0; i < p->webs.count; ++i) if (p->webs.items[i]->result) color = p->webs.items[i];
+    for (uint32_t i = 0; i < p->terms.count; ++i) if (p->terms.items[i]->kind == TERM_INPUT && p->terms.items[i]->web && p->terms.items[i]->web->bank == BANK_OUTPUT) target = p->terms.items[i]->web;
+    if (!color || !target || color == target || color->bank != BANK_OUTPUT) return;
+    for (uint32_t i = 0; i < a->steps->count; ++i) {
+        const Step *x = a->steps->items+i;
+        for (unsigned k = 0; k < 3; ++k) late |= x->in[k].used && x->in[k].web == target && read_mask(x->in+k) & written;
+        if (x->web == color) written |= x->mask;
+    }
+    if (late) color->bank = BANK_NONE;
+}
+/* The color of a program that writes the form of its target lies in the output register, unless it is a texel or something still reads
+ * there what was in the target before. Then a last instruction copies it. */
+static void place_native(Assign *a) {
+    Program *p = a->p;
+    Web *color = NULL, *target = NULL;
+    unsigned written = 0;
+    int copies = 0;
+    for (uint32_t i = 0; i < p->webs.count; ++i) if (p->webs.items[i]->result && p->webs.items[i]->used) color = p->webs.items[i];
+    for (uint32_t i = 0; i < p->webs.count && !color; ++i) if (p->webs.items[i]->result) color = p->webs.items[i];
+    if (color && color->bank == BANK_OUTPUT) { color->result = 0; color->placed = 1; return; }
+    if (!color) cg_fail(p->cg,NULL,"this color is not supported");
+    for (uint32_t i = 0; i < p->terms.count; ++i) {
+        const Term *t = p->terms.items[i];
+        if (t->kind != TERM_INPUT && t->kind != TERM_QUERY) continue;
+        if (t->web && t->web->bank == BANK_OUTPUT) target = t->web;
+        else copies |= t->web == color;
+    }
+    copies |= color == p->color && color != target;
+    for (uint32_t i = 0; i < a->steps->count && target && target != color; ++i) {
+        const Step *x = a->steps->items+i;
+        for (unsigned k = 0; k < 3; ++k) copies |= x->in[k].used && x->in[k].web == target && read_mask(x->in+k) & written;
+        if (x->web == color) written |= x->mask;
+    }
+    if (color == target) { color->result = 0; color->placed = 1; return; }
+    if (!copies) {
+        color->bank = BANK_OUTPUT;
+        color->index = 0;
+        color->result = 0;
+        color->placed = 1;
+        return;
+    }
+    Web *web = NEW(p->cg,Web);
+    *PUSH(p->cg,p->webs) = web;
+    web->bank = BANK_OUTPUT;
+    web->words = 2;
+    web->half = web->used = web->placed = 1;
+    uint32_t last = a->steps->count ? a->steps->items[a->steps->count-1].time+1 : 1;
+    Step *x = PUSH(p->cg,*a->steps);
+    memset(x,0,sizeof *x);
+    x->op = MOP_MOVE;
+    x->to = x->from = FORMAT_F16;
+    x->mask = 15;
+    x->web = web;
+    x->alone = 1;
+    x->time = last;
+    memset(x->rest,LANE_NONE,4);
+    for (unsigned k = 0; k < 3; ++k) memset(x->in[k].lane,LANE_NONE,4);
+    x->in[0].used = 1;
+    x->in[0].web = color;
+    for (unsigned l = 0; l < 4; ++l) x->in[0].lane[l] = (uint8_t)l;
+}
+
 void cg_assign(Program *p) {
     Assign early = {p,p->cg,&p->early,1,NULL,0,NULL,{{NULL,NULL,NULL}},0,0}, main = {p,p->cg,&p->main,0,NULL,0,NULL,{{NULL,NULL,NULL}},0,0};
     Assign *streams[2] = {&early,&main};
@@ -3633,7 +3852,9 @@ void cg_assign(Program *p) {
         release_varyings(a);
         for (uint32_t i = 0; i < a->steps->count && a->secondary && !a->p->cg->fragment; ++i) a->steps->items[i].alone = is_function(a->steps->items[i].op); /* functions of uniforms stand on their own there */
         for (uint32_t i = 0; i < a->steps->count; ++i) if (a->steps->items[i].web && !a->steps->items[i].web->written) a->steps->items[i].web->written = i+1;
+        if (n && p->cg->native) keep_target(a);
         place_all(a);
+        if (n && p->cg->native) place_native(a);
         place_unified(a,n ? BANK_PA : BANK_SA);
         drop_copies(a->steps);
         check_lookups(a);

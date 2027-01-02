@@ -316,6 +316,54 @@ Instruction cg_form(const Step *step, int paired) {
     const Step *s = &form;
     Instruction out = {0};
     int down = 0, moves;
+    if (s->op == MOP_ADDRESS) { /* of an element of a buffer */
+        out.op = MOP_ADDRESS;
+        out.to = out.from = FORMAT_U32;
+        out.dst.bank = s->web->bank;
+        out.dst.index = s->web->index;
+        out.dst.mask = 1;
+        for (unsigned k = 0; k < 3; ++k) memset(out.src[k].lane,LANE_NONE,4);
+        out.src[0].bank = s->in[0].web->bank;
+        out.src[0].index = (uint16_t)(s->in[0].web->index+s->in[0].lane[0]/2);
+        out.src[0].lane[0] = s->in[0].lane[0] & 1;
+        out.src[1].bank = BANK_IMMEDIATE;
+        out.src[1].value[0] = s->in[1].value[0];
+        out.src[2].bank = s->in[2].used ? s->in[2].web->bank : BANK_SA;
+        out.src[2].index = s->in[2].used ? s->in[2].web->index : (uint16_t)s->in[1].value[1];
+        out.src[2].lane[0] = LANE_X;
+        return out;
+    }
+    if (s->op == MOP_LOAD && s->in[0].used) { /* a whole element, whose address has been computed */
+        out.op = MOP_LOAD;
+        out.to = out.from = FORMAT_F32;
+        out.count = s->detail;
+        out.dst.bank = BANK_TEMP;
+        out.dst.index = (uint16_t)s->in[1].value[1];
+        out.dst.mask = 1;
+        for (unsigned k = 0; k < 3; ++k) memset(out.src[k].lane,LANE_NONE,4);
+        out.src[0].bank = s->in[0].web->bank;
+        out.src[0].index = s->in[0].web->index;
+        out.src[0].lane[0] = LANE_X;
+        out.src[1].bank = BANK_IMMEDIATE;
+        out.src[1].value[0] = s->in[1].value[0];
+        return out;
+    }
+    if (s->op == MOP_LOAD) { /* words from a buffer */
+        out.op = MOP_LOAD;
+        out.to = out.from = FORMAT_F32;
+        out.count = s->detail > 1 ? s->detail : 0;
+        out.dst.bank = s->web->bank;
+        out.dst.index = s->web->index;
+        out.dst.mask = 1;
+        memset(out.src[0].lane,LANE_NONE,4);
+        out.src[1] = out.src[0];
+        out.src[0].bank = BANK_SA;
+        out.src[0].index = (uint16_t)s->in[1].value[1];
+        out.src[0].lane[0] = LANE_X;
+        out.src[1].bank = BANK_IMMEDIATE;
+        out.src[1].value[0] = s->in[1].value[0]+(s->detail < 2); /* the addresses lie one word in front of the buffers */
+        return out;
+    }
     if (!paired) choose(&form);
     else if (form.op == MOP_ADD && (form.mask & 7) == 7 && form.in[0].negative && !form.in[1].negative && form.in[1].web && is_inside(form.in) && !is_inside(form.in+1)) exchange(&form); /* a difference names what lies in unified registers first */
     else if ((form.op == MOP_MUL || form.op == MOP_ADD) && (form.mask & 7) == 7 && !form.in[0].negative && !is_second(&form,1) && is_second(&form,0)) exchange(&form);
@@ -338,8 +386,10 @@ Instruction cg_form(const Step *step, int paired) {
     }
     out.dual = s->dual;
     out.matrix = s->matrix;
+    out.halved = s->op == MOP_SAMPLE && s->in[0].used && s->in[0].web && s->in[0].web->half;
     out.edge = s->term && s->term->edge && s->term->edge != 3;
     out.vector = s->vector;
+    out.scaled = s->scaled;
     out.trails = s->term && s->term->edge == 4;
     out.row = s->row;
     if (s->op == MOP_NOP || s->op == MOP_KILL || s->op == MOP_BRANCH) return out;
@@ -348,9 +398,24 @@ Instruction cg_form(const Step *step, int paired) {
         out.dst.index = s->predicate;
         out.dst.mask = 1;
     }
+    if (s->op == MOP_PACK && s->in[0].used && s->in[0].web && s->in[0].web->raw && s->from != FORMAT_F16) { /* integers in a register of an attribute */
+        const Read *r = s->in;
+        unsigned lane = 0, narrow = s->in[0].web->raw > 1;
+        out.dst.bank = (uint8_t)web_bank(s->web,lowest(s->mask));
+        out.dst.index = (uint16_t)(web_origin(s->web,lowest(s->mask))+(int)lowest(s->mask));
+        while (lane < 3 && !(s->mask>>lane & 1)) ++lane;
+        unsigned first = r->lane[lane];
+        memset(out.src[0].lane,LANE_NONE,4);
+        out.src[0].bank = r->web->bank;
+        out.src[0].index = (uint16_t)(r->web->index+(narrow ? 0 : first/2));
+        out.dst.mask = (uint8_t)(s->mask>>lane);
+        for (unsigned l = lane; l < 4; ++l) if (s->mask>>l & 1) out.src[0].lane[l-lane] = (uint8_t)(narrow ? r->lane[l] : r->lane[l] & 1);
+        return out;
+    }
     if (s->op == MOP_SAMPLE) { /* whole registers */
         out.dimension = s->dimension;
         out.width = 4;
+        if (s->shadow) { out.shadow = 1; out.width = 6; }
         out.dst.bank = s->web->bank;
         out.dst.index = s->web->index;
         out.dst.mask = 15;

@@ -193,9 +193,26 @@ static Value texture(const Site *s, const Expr *call, Value *a, unsigned count, 
     const Node *n = cg_node(l->graph,a[0].lanes[0]);
     for (uint32_t i = 0; i < l->graph->blocks.count && n->op == OP_PHI && n->count; ++i) n = cg_node(l->graph,n->in[0].lane[0]); /* nothing changes a sampler */
     if (n->op != OP_UNIFORM) cg_fail(l->cg,s->at,"the sampler is not a parameter");
-    const Type *t = call->type ? call->type : cg_type(l->cg,base,0,4);
-    Request r = {OP_TEXTURE,(Base)t->base,t->lanes,1,(uint8_t)lookup,n->value,0,{{{{0,0,0,0,0,0}}}},s->at};
+    int shadow = sampler == BASE_SAMPLER2D && ((lookup == TEXTURE_PLAIN && given == 3) || (lookup == TEXTURE_PROJECTED && given == 4)); /* the last lane is compared with the texels */
+    const Type *t = call->type ? call->type : shadow ? cg_type(l->cg,BASE_FLOAT,0,0) : cg_type(l->cg,l->cg->fragment ? base : BASE_FLOAT,0,4);
     Value uv = lower_convert(l,a[1],cg_type(l->cg,BASE_FLOAT,0,given),s->at);
+    if (shadow) {
+        if (t->base != BASE_FLOAT || t->lanes != 1) cg_fail(l->cg,s->at,"the result of a shadow lookup is a float");
+        if (given == 4) { /* all of them are divided first */
+            Value first = lower_new(l,cg_type(l->cg,BASE_FLOAT,0,3)), last = lower_new(l,cg_type(l->cg,BASE_FLOAT,0,0));
+            memcpy(first.lanes,uv.lanes,3*sizeof(Lane));
+            last.lanes[0] = uv.lanes[3];
+            uv = lower_binary(l,P1('/'),first,last,s->at);
+        }
+        Request q = {OP_TEXTURE,BASE_HALF,1,1,TEXTURE_SHADOW,n->value,0,{{{{0,0,0,0,0,0}}}},s->at};
+        memcpy(q.in[0].lane,uv.lanes,3*sizeof(Lane));
+        q.stride = 3;
+        Value v = lower_new(l,cg_type(l->cg,BASE_HALF,0,0));
+        Operand light = lower_emit(l,&q);
+        v.lanes[0] = light.lane[0];
+        return lower_convert(l,v,t,s->at);
+    }
+    Request r = {OP_TEXTURE,(Base)t->base,t->lanes,1,(uint8_t)lookup,n->value,0,{{{{0,0,0,0,0,0}}}},s->at};
     memcpy(r.in[0].lane,uv.lanes,given*sizeof(Lane));
     r.stride = given;
     if (packed) { r.count = 2; r.in[1].lane[0] = uv.lanes[given-1]; }

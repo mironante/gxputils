@@ -13,7 +13,7 @@
 
 typedef enum {
     WORD_OTHER, WORD_VMAD, WORD_VMUL, WORD_DOT, WORD_MAD, WORD_DUAL, WORD_SCALAR, WORD_MOVE, WORD_PACK,
-    WORD_TEST, WORD_BIT, WORD_SAMPLE, WORD_MEMORY
+    WORD_TEST, WORD_BIT, WORD_SAMPLE, WORD_MEMORY, WORD_ADDRESS
 } Layout;
 
 typedef struct { unsigned extended, bank, number; } Code;
@@ -641,10 +641,11 @@ static int encode_immediate(const Encoder *e, const Instruction *i, uint64_t *w)
 
 static int encode_sample(const Encoder *e, const Instruction *i, uint64_t *w) {
     Code c[3] = {{0,0,0},{0,0,0},{1,2,0}};
+    if (i->dst.bank == BANK_OUTPUT) return 0;
     unsigned d = i->dst.index+(i->dst.bank == BANK_INTERNAL ? 124 : 0);
     for (unsigned k = 0; k < 3; ++k) if (i->src[k].bank && !register_code(e,i->src+k,7,1,c+k)) return 0;
     *w = AT(28,59) | AT(i->when,56) | AT(i->to == FORMAT_F16 ? 2 : i->to == FORMAT_F32 ? 3 : 0,46) | AT(i->dimension,42) |
-         AT(i->detail,40) | AT(i->dst.bank == BANK_PA || i->dst.bank == BANK_SA,39) | AT(i->halved,35) |
+         AT(i->detail,40) | AT(i->dst.bank == BANK_PA || i->dst.bank == BANK_SA,39) | AT(i->halved,35) | AT(i->shadow ? 3 : 0,37) |
          AT(c[0].bank & 1,50) | AT(c[0].bank>>1,34) | AT(c[0].number,14) | AT(d,21) | first_source(c[1],7) | second_source(c[2],0);
     return 1;
 }
@@ -661,6 +662,16 @@ static int encode_memory(const Encoder *e, const Instruction *i, uint64_t *w) {
          AT(e->secondary ? 0 : base.bank & 1,50) | AT(base.bank>>1,34) | AT(base.number,14) | first_source(offset,7) | second_source(data,0);
     if (!store) *w |= AT(i->dst.bank == BANK_PA || i->dst.bank == BANK_SA,39) |
                       AT(i->dst.index+(i->dst.bank == BANK_INTERNAL ? 124 : 0),21);
+    return 1;
+}
+
+static int encode_address(const Encoder *e, const Instruction *i, uint64_t *w) {
+    Code index, base;
+    uint32_t bytes = i->src[1].value[0];
+    if (i->when || e->secondary || bytes > 63 || i->dst.index > 127 || (i->dst.bank != BANK_TEMP && i->dst.bank != BANK_OUTPUT && i->dst.bank != BANK_PA) ||
+        !register_code(e,i->src,7,0,&index) || !register_code(e,i->src+2,7,0,&base)) return 0;
+    *w = AT(21,59) | AT(i->src[0].lane[0] & 1,56) | BIT(55) | BIT(49) | BIT(43) | BIT(39) | AT(index.bank>>1,34) | AT(index.bank & 1,50) | AT(index.number,14) |
+         AT(i->dst.bank == BANK_TEMP ? 0 : i->dst.bank == BANK_OUTPUT ? 1 : 2,32) | AT(i->dst.index,21) | BIT(31) | AT(bytes,7) | second_source(base,0);
     return 1;
 }
 
@@ -900,6 +911,7 @@ static int find_form(const Encoder *e, const Instruction *i, uint8_t *layout, ui
     case MOP_TEST: *layout = WORD_TEST; good = encode_test(e,i,&w); break;
     case MOP_SAMPLE: *layout = WORD_SAMPLE; good = encode_sample(e,i,&w); break;
     case MOP_LOAD: case MOP_STORE: *layout = WORD_MEMORY; good = encode_memory(e,i,&w); break;
+    case MOP_ADDRESS: *layout = WORD_ADDRESS; good = encode_address(e,i,&w); break;
     default:
         if (i->op >= MOP_AND && i->op <= MOP_ASR) { *layout = WORD_BIT; good = encode_bit(e,i,&w); }
         else { *layout = WORD_VMUL; good = encode_vmul(e,i,&w); }
@@ -1721,7 +1733,7 @@ static void add_locks(Encoder *e) {
         int lock = i+2 < ws->count && live[i+2];
         unsigned at = 43;
         switch (w->layout) {
-        case WORD_DUAL: continue;
+        case WORD_DUAL: case WORD_ADDRESS: continue;
         case WORD_PACK: case WORD_BIT: case WORD_SAMPLE: case WORD_MEMORY: case WORD_TEST: at = 54; break;
         case WORD_OTHER:
             if (w->bits>>56 == 0xfa) {

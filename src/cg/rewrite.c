@@ -407,7 +407,7 @@ static Item *load_use(Rewrite *r, const Use *u, unsigned width, int flip, unsign
 static Term *kind_of(const Rewrite *r, Term *t) {
     for (uint32_t i = 0; i < r->p->terms.count; ++i) {
         Term *x = r->p->terms.items[i];
-        if (x->kind == TERM_SAMPLE && x->leaf == t->leaf && x->lookup == t->lookup && x->lanes == t->lanes && x->base == t->base && x->part == t->part) return x;
+        if (x->kind == TERM_SAMPLE && x->leaf == t->leaf && x->lookup == t->lookup && x->shadowed == t->shadowed && x->lanes == t->lanes && x->base == t->base && x->part == t->part) return x;
     }
     return t;
 }
@@ -425,7 +425,7 @@ static Item *load_term(Rewrite *r, Term *t) {
         for (unsigned k = 0; k < t->count; ++k) {
             int flip = t->kind == TERM_ADD && k == 1 && t->in[1].negative;
             if (flip) op = ITEM_SUBTRACT;
-            in[k] = load_use(r,t->in+k,t->kind == TERM_SAMPLE && k ? 1 : term_reads(t),flip,t->kind == TERM_SAMPLE ? BASE_FLOAT : (t->kind == TERM_JOIN && t->in[k].of->kind != TERM_LITERAL) || term_is_mask(t->in[k].of) ? t->in[k].of->base : t->base);
+            in[k] = load_use(r,t->in+k,t->kind == TERM_SAMPLE && k ? 1 : term_reads(t),flip,t->kind == TERM_SAMPLE ? BASE_FLOAT : (t->kind == TERM_JOIN && t->in[k].of->kind != TERM_LITERAL) || term_is_mask(t->in[k].of) || t->kind == TERM_SHADOW ? t->in[k].of->base : t->base);
         }
         r->late = t->late*LATE;
         x = new_item(r,op,t->width,in,t->count);
@@ -1785,7 +1785,7 @@ static int single_word(const Rewrite *r, const Item *x) {
     int n = 0;
     if (x->leaf->kind != TERM_INPUT) return -1;
     for (uint32_t i = 0; i <= x->leaf->leaf; ++i) {
-        int single = r->reads[i] == 1 && cg_is_coordinate(r->p->graph->inputs.items[i].semantic);
+        int single = r->reads[i] == 1 && i < r->p->graph->inputs.count && cg_is_coordinate(r->p->graph->inputs.items[i].semantic);
         if (i == x->leaf->leaf) return single ? n : -1;
         n += single;
     }
@@ -2153,7 +2153,7 @@ static Use build_value(Rewrite *r, Item *x) {
         return u;
     }
     default:
-        for (unsigned k = 0; k < x->count; ++k) in[k] = operand(r,x->in[k],x->op == TERM_DOT ? x->in[k]->width : x->op == TERM_SAMPLE ? x->leaf->lanes : x->width);
+        for (unsigned k = 0; k < x->count; ++k) in[k] = operand(r,x->in[k],x->op == TERM_DOT || x->op == TERM_SHADOW ? x->in[k]->width : x->op == TERM_SAMPLE ? x->leaf->lanes : x->width);
         if (x->op == TERM_SAMPLE) {
             Term like = *x->leaf;
             like.place = x->place;
@@ -2162,6 +2162,7 @@ static Use build_value(Rewrite *r, Item *x) {
             return whole(term_sample(r->p,&like,in,x->count));
         }
         if (x->width > 1 && x->op >= TERM_SQRT && x->op <= TERM_EXP) return function_of(r,x,in);
+        if (x->op == TERM_SHADOW) in[1].of->around = in[0].of;
         return made(r,x,(TermKind)x->op,in,x->count);
     }
 }
@@ -3077,6 +3078,7 @@ static void number_in_order(Rewrite *r) {
  * except in the coordinate of a lookup, for which the base is that of a sampler. */
 static void find_texels(Rewrite *r, Item *x, Items *list, Items *samples, unsigned base) {
     if (is_query(x) && x->op == ITEM_LEAF) {
+        if (x->leaf->around) return; /* the lookup gives it */
         if (x->leaf->retyped && base == BASE_FLOAT && r->cg->fragment) return;
         uint32_t k = 0;
         while (k < list->count && list->items[k] != x) ++k;

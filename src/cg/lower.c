@@ -1441,7 +1441,7 @@ static void each_leaf(Lower *l, const Type *t, Name *name, Name *semantic, const
 static void add_input(Lower *l, const Type *t, Name *name, Name *semantic, const Token *at, Lane *lanes, uint32_t *written) {
     (void)written;
     Request r = {OP_INPUT,(Base)t->base,columns(t),0,0,l->graph->inputs.count,0,{{{{0,0,0,0,0,0}}}},at};
-    *PUSH(l->cg,l->graph->inputs) = (Interface){name,semantic,t,at};
+    *PUSH(l->cg,l->graph->inputs) = (Interface){name,semantic,t,at,l->flags};
     Operand v = lower_emit(l,&r);
     memcpy(lanes,v.lane,columns(t)*sizeof(Lane));
 }
@@ -1450,7 +1450,7 @@ static void add_output(Lower *l, const Type *t, Name *name, Name *semantic, cons
     (void)written;
     if (!semantic) cg_fail(l->cg,at,"an output needs a semantic");
     Output *o = PUSH(l->cg,l->graph->outputs);
-    o->io = (Interface){name,semantic,t,at};
+    o->io = (Interface){name,semantic,t,at,l->flags};
     o->assigned = l->output->assigned;
     memcpy(o->value.lane,lanes,columns(t)*sizeof(Lane));
 }
@@ -1595,6 +1595,7 @@ void cg_lower(Cg *cg, Graph *graph, const char *entry) {
         else {
             create(l,p);
             Value v = unset(l,p->type);
+            l->flags = p->flags;
             if (!(p->flags & IS_OUT) || p->flags & IS_IN) each_leaf(l,p->type,p->name,p->semantic,p->at,v.lanes,NULL,add_input);
             store(l,p,NULL,p->type->lanes,v.lanes);
         }
@@ -1618,9 +1619,10 @@ void cg_lower(Cg *cg, Graph *graph, const char *entry) {
     }
     if (l->block == NO_BLOCK) cg_fail(cg,f->at,"the program does not reach its end");
     l->output = l->result;
+    l->flags = 0;
     if (l->result) each_leaf(l,f->result,f->result->base == BASE_STRUCT ? NULL : f->name,f->semantic,f->at,load(l,l->result).lanes,NULL,add_output);
     for (Variable *p = f->parameters; p; p = p->next)
-        if (p->flags & IS_OUT && !(p->flags & IS_UNIFORM)) { l->output = p; each_leaf(l,p->type,p->name,p->semantic,p->at,load(l,p).lanes,NULL,add_output); }
+        if (p->flags & IS_OUT && !(p->flags & IS_UNIFORM)) { l->output = p; l->flags = p->flags; each_leaf(l,p->type,p->name,p->semantic,p->at,load(l,p).lanes,NULL,add_output); }
     remove_trivial_phis(graph);
     if (cg->fragment) settle_rows(graph);
     for (uint32_t i = 0; i < l->arms.count; ++i) *PUSH(cg,graph->arms) = l->arms.items[i];

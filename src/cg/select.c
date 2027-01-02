@@ -172,6 +172,14 @@ static unsigned block_words(const Term *t) {
 static Web *leaf_web(Select *s, Term *t) {
     if (t->web) return t->web;
     int half = t->base == BASE_HALF;
+    if (t->around) { /* they lie behind the texels */
+        Web *of = leaf_web(s,t->around);
+        if (!of->tail) {
+            of->tail = new_web(s,BANK_NONE,2,t);
+            of->tail->half = 1;
+        }
+        return t->web = of->tail;
+    }
     if (t->kind == TERM_SAMPLE && is_guarded(t) && !t->target->web && t->target->jump && !t->shift) { /* the first one of two blocks */
         Term *owner = t->target;
         while (owner->target && !owner->shift && owner->target->kind == TERM_GUARD && owner->target->in[1].of == owner) owner = owner->target; /* later selections change it */
@@ -2147,7 +2155,7 @@ static void place_computed(Select *s, Use *in, unsigned lanes) {
 static unsigned words_read(const Select *s, const Term *x) {
     const Program *p = s->p;
     unsigned lanes = 0;
-    if (!cg_is_coordinate(p->graph->inputs.items[x->leaf].semantic)) return 4;
+    if (x->leaf >= p->graph->inputs.count || !cg_is_coordinate(p->graph->inputs.items[x->leaf].semantic)) return 4;
     for (uint32_t i = 0; i < p->results.count; ++i) for (unsigned l = 0; l < p->results.items[i].width; ++l) {
         const Ref *r = p->results.items[i].lane+l;
         if (r->of->kind == TERM_INPUT && r->of->leaf == x->leaf) lanes |= 1u<<r->lane;
@@ -2320,10 +2328,35 @@ static int stays_float(const Select *s, const Ref *lanes) {
     for (unsigned k = 0; k < t->count; ++k) if (!is_leaf(s,t->in[k].of) && !only_uniforms(t->in[k].of)) return 0;
     return (term_is_pair(t) || t->kind == TERM_MAD) && reads_ready(t,of,&reads) && (reads || of->tested);
 }
+static int merge_halves(Term *t);
 static void add_color(Select *s, const Ref *lanes, unsigned width) {
     unsigned n = 1, whole = 0;
     Ref front[4];
     Ref together[4], packed[4];
+    int uniforms = width == 4 && !s->cg->hints.single, packed_all = 1, alone = 1, numbers = 0;
+    for (unsigned l = 0; l < width; ++l) {
+        uniforms = uniforms && only_uniforms(lanes[l].of);
+        packed_all = packed_all && lanes[l].of->base == BASE_HALF;
+        alone = alone && lanes[l].of == lanes->of;
+        numbers = numbers || lanes[l].of->kind != TERM_LITERAL;
+    }
+    if (uniforms && packed_all && !alone && numbers) { /* the secondary program puts it together */
+        Use u = term_use(s->p,lanes,4);
+        Term *row = NEW(s->cg,Term), *t; /* a product with one, or with the ones of the other parts */
+        (void)merge_halves(u.of);
+        *row = *copy_of(s,&u,4);
+        row->kind = TERM_ONE;
+        row->base = BASE_HALF;
+        row->half = row->formed = row->secondary = 1;
+        u = plain_use(row);
+        t = copy_of(s,&u,4);
+        t->base = BASE_HALF;
+        t->in[0].unified = 1;
+        make_color(t);
+        t->direct = t->whole = 1;
+        add_root(s,t,0,0);
+        return;
+    }
     if (width == 4 && pack_tested(s,lanes,packed)) lanes = packed;
     if (width == 4 && !writes_again(s,lanes)) {
         memcpy(together,lanes,sizeof together);
@@ -2362,7 +2395,16 @@ static void add_color(Select *s, const Ref *lanes, unsigned width) {
         for (unsigned k = 0; k < 3; ++k) {
             Term *x = k ? t->in[k].of : t;
             make_color(x);
-            x->direct = x->whole = 1;
+            x->direct = 1;
+            x->whole = x->width == 4;
+            if (k) x->first = x->shift; /* a part of the lanes */
+            for (unsigned i = 1; i < 3 && k && x->kind == TERM_GUARD; ++i) { /* and what a row is put together from */
+                Term *y = x->in[i].of;
+                make_color(y);
+                y->direct = 1;
+                y->whole = y->width == 4;
+                y->first = y->shift;
+            }
         }
         add_root(s,t,0,0);
         return;
@@ -3446,6 +3488,20 @@ static int leads_product(const Select *s, const Use *u) {
     const Term *x = u->of;
     return x->kind == TERM_MUL && x->width == 4 && x->base == BASE_FLOAT && !x->firm && !is_leaf(s,x) && !only_uniforms(x) && !u->negative && !u->absolute && is_plain(u,3) && !is_even(u,3);
 }
+/* Whether a product of halves is needed beside a sum of halves that reads one lane of it, or the same lanes as others. */
+static int is_needed_half(const Select *s, const Term *t, const Use *u) {
+    const Term *x = u->of;
+    unsigned lanes = 0, n = 0;
+    if (!s->p->cg->fragment || s->early || s->cg->hints.single || t->base != BASE_HALF || x->base != BASE_HALF || x->width < 2) return 0;
+    for (unsigned l = 0; l < t->width; ++l) if (u->lane[l] <= LANE_W) lanes |= 1u<<u->lane[l];
+    for (unsigned l = 0; l < 4; ++l) n += lanes>>l & 1;
+    if (n < 2) return 1;
+    for (uint32_t i = 0; i < x->users.count; ++i) {
+        const Term *y = x->users.items[i];
+        for (unsigned k = 0; k < y->count && y != t; ++k) for (unsigned l = 0; l < term_reads(y) && y->in[k].of == x; ++l) if (y->in[k].lane[l] <= LANE_W && lanes>>y->in[k].lane[l] & 1) return 1;
+    }
+    return 0;
+}
 /* The operand of a sum whose product becomes a part of it, or -1. */
 static int fused_operand(const Select *s, const Term *t) {
     int best = -1, alone = 0;
@@ -3456,6 +3512,7 @@ static int fused_operand(const Select *s, const Term *t) {
         if (s->p->cg->fragment && !s->early && t->base == BASE_FLOAT && t->width == 3 && u->of->base == BASE_HALF && leads_product(s,t->in+!k)) continue;
         int single = uses(u->of) == 1 && !u->of->rooted;
         if (!single && s->p->cg->fragment && !s->early && t->base == BASE_FLOAT && u->of->base == BASE_HALF && u->of->width > 1 && !u->of->secondary) continue; /* halves are not multiplied again */
+        if (!single && is_needed_half(s,t,u)) continue;
         if (!s->p->cg->fragment && !s->early && !single && u->of->width > 2 && term_keeps_lanes(u->of)) continue; /* the other lanes are read from there */
         if (!single && u->of->width == 1 && t->width > 1 && !is_half(t) && s->p->cg->fragment && !s->early) continue; /* one lane for a vector is not computed again */
         if (best >= 0 && single < alone) continue;
@@ -9923,7 +9980,7 @@ static void emit_piece(Select *s, const Term *t, const Piece *q, unsigned shift,
     static const MachineOp ops[] = {
         [TERM_COPY] = MOP_MUL, [TERM_ONE] = MOP_MUL, [TERM_MUL] = MOP_MUL, [TERM_ADD] = MOP_ADD, [TERM_MIN] = MOP_MIN, [TERM_MAX] = MOP_MAX,
         [TERM_MAD] = MOP_MAD, [TERM_DOT] = MOP_DOT, [TERM_FRACTION] = MOP_FRACTION, [TERM_DDX] = MOP_DDX, [TERM_DDY] = MOP_DDY,
-        [TERM_RCP] = MOP_RCP, [TERM_RSQ] = MOP_RSQ, [TERM_LOG] = MOP_LOG, [TERM_EXP] = MOP_EXP,
+        [TERM_RCP] = MOP_RCP, [TERM_RSQ] = MOP_RSQ, [TERM_LOG] = MOP_LOG, [TERM_EXP] = MOP_EXP, [TERM_SHADOW] = MOP_DOT,
         [TERM_IF_EQ] = MOP_CHOOSE, [TERM_IF_NE] = MOP_CHOOSE, [TERM_IF_LT] = MOP_CHOOSE, [TERM_IF_LE] = MOP_CHOOSE,
         [TERM_MASK_EQ] = MOP_TEST, [TERM_MASK_NE] = MOP_TEST, [TERM_MASK_LT] = MOP_TEST, [TERM_MASK_LE] = MOP_TEST, [TERM_MASK_GT] = MOP_TEST, [TERM_MASK_GE] = MOP_TEST};
     static const Piece all = {{0,1,2,3},4};
@@ -9998,7 +10055,7 @@ static void emit_piece(Select *s, const Term *t, const Piece *q, unsigned shift,
             const Settled *y = settled_operand(s,t,k);
             if (y->mask>>q->lane[0] & 1) { copy[k] = y->web; settled |= 1u<<k; }
         }
-    } else if (term_is_pair(t) && !((t->kind == TERM_ADD || t->kind == TERM_MUL) && (inside[0] || inside[1])) &&
+    } else if (term_is_pair(t) && !(is_half(t) && shift) && !((t->kind == TERM_ADD || t->kind == TERM_MUL) && (inside[0] || inside[1])) &&
                !t->in[0].negative && n == 2 && is_register_pair(q) && !is_natural_second(t,1,q,inside[1]) && !is_natural_second(t,0,q,inside[0]) && !inside[1]) {
         const uint8_t *x = t->in[0].lane, *y = t->in[1].lane;
         int first = x[q->lane[0]] == LANE_Y && x[q->lane[1]] == LANE_Z, second = y[q->lane[0]] == LANE_Y && y[q->lane[1]] == LANE_Z;
@@ -10013,6 +10070,31 @@ static void emit_piece(Select *s, const Term *t, const Piece *q, unsigned shift,
             copy[k]->bank = BANK_NONE;
         }
     if (needs_pair(s,t)) copy[1] = doubled_pair(s,t);
+    if (t->kind == TERM_SHADOW) {
+        Term *whole = NEW(s->cg,Term); /* it reads all lanes even when a color takes the result in all of its own */
+        *whole = *t;
+        for (unsigned l = 0; l < 4; ++l) whole->in[0].lane[l] = whole->in[1].lane[l] = (uint8_t)l;
+        memset(whole->in[2].lane,t->in[2].lane[0],4);
+        t = whole;
+        Web *m = new_web(s,BANK_INTERNAL,4,NULL);
+        Step *y = new_step(s,MOP_TEST,t);
+        y->web = m;
+        y->mask = 15;
+        y->relation = REL_GT;
+        y->detail = TEST_COMPARE;
+        read_operand(s,t,0,&all,0,y->in);
+        read_operand(s,t,2,&all,0,y->in+1);
+        y = new_step(s,MOP_DOT,t);
+        y->web = to;
+        y->mask = (uint8_t)mask;
+        y->detail = 4;
+        y->from = y->to = FORMAT_F16;
+        y->in[0].used = 1;
+        y->in[0].web = m;
+        for (unsigned l = 0; l < 4; ++l) y->in[0].lane[l] = (uint8_t)(3-l);
+        read_operand(s,t,1,&all,0,y->in+1);
+        return;
+    }
     Step *x = new_step(s,ops[t->kind],t);
     x->sync = (t->kind == TERM_DDX || t->kind == TERM_DDY) && t->target && t->target->kind == TERM_SLOPES;
     x->web = to;
@@ -10893,8 +10975,15 @@ static void emit_sample(Select *s, const Term *t) {
     x->to = t->base == BASE_HALF ? FORMAT_F16 : FORMAT_F32;
     x->detail = explicit_level ? TEXTURE_LEVEL : t->lookup;
     x->dimension = t->lanes-1u;
+    x->shadow = t->shadowed;
     x->mask = 15;
     x->web = leaf_web(s,(Term *)t);
+    for (uint32_t i = 0; i < s->p->terms.count && t->shadowed; ++i) { /* the weights lie behind the texels, wherever these do */
+        Term *y = s->p->terms.items[i];
+        if (y->around != t) continue;
+        if (y->web) x->web->tail = y->web;
+        else (void)leaf_web(s,y);
+    }
     if (!x->web->bank && !x->web->half && x->web->words < 4) x->web->words = 4; /* it writes all lanes */
     else if (x->web->bank == BANK_PA && !x->web->half && x->web->words < 4) cg_fail(s->cg,NULL,"internal error: a texel does not fit into a variable");
     for (unsigned k = 0; k < t->count; ++k) {
@@ -11633,6 +11722,7 @@ static int is_steady_test(const Term *t) {
     return 1;
 }
 static void emit_value(Select *s, Term *t) {
+    if (t->kind == TERM_SHADOW) for (unsigned k = 0; k < 3; ++k) t->in[k].unified = 1; /* all of them lie in registers */
     if (t->kind == TERM_TEST) {
         for (unsigned k = 0; k < 2; ++k) if (is_leaf(s,t->in[k].of)) t->in[k].unified = !shares_copy(s,t,k);
         for (unsigned k = 0; k < 2; ++k) if (is_leaf(s,t->in[k].of) && !t->in[k].unified) learn_order(s,t,t->in[k].of);
@@ -12111,7 +12201,7 @@ static int is_left_outside(const Select *s, const Term *t) {
     return 0;
 }
 static int can_lie_outside(const Select *s, const Term *t) {
-    return !is_leaf(s,t) && !t->target && !t->rooted && t->base == BASE_FLOAT && (term_is_pair(t) || t->kind == TERM_MAD || (t->width > 1 ? t->kind == TERM_JOIN : is_function(t) || t->kind == TERM_DOT)) && !t->web;
+    return !is_leaf(s,t) && !t->target && !t->rooted && t->base == BASE_FLOAT && (term_is_pair(t) || t->kind == TERM_MAD || (t->width > 1 ? t->kind == TERM_JOIN || (t->kind == TERM_DOT && !s->p->cg->fragment) : is_function(t) || t->kind == TERM_DOT)) && !t->web;
 }
 static void store_values(Select *s) {
     for (uint32_t i = 0; i < s->order.count && s->cg->hints.outside && !s->early; ++i) { /* it lies in registers like a variable, and what reads it loads it */
@@ -12120,6 +12210,10 @@ static void store_values(Select *s) {
         t->stored = t->split = 1;
         t->inside = 0;
         t->half = 0;
+        if (t->kind != TERM_DOT || t->width < 2) continue;
+        t->width = t->live = 1; /* it is one number for all lanes of its readers */
+        for (uint32_t n = 0; n < t->users.count; ++n) for (unsigned k = 0; k < t->users.items[n]->count; ++k) if (t->users.items[n]->in[k].of == t)
+            for (unsigned l = 0; l < 4; ++l) if (t->users.items[n]->in[k].lane[l] <= LANE_W) t->users.items[n]->in[k].lane[l] = LANE_X;
     }
     for (uint32_t p = 0; p < s->order.count; ++p) {
         if (!is_barrier(s->order.items[p])) continue;
@@ -14483,6 +14577,19 @@ static void settle_test(Select *s, Term *t) {
         Term *y = copy_of(s,t->in+k,1);
         t->in[k] = plain_use(y);
     }
+    for (unsigned k = 0; k < 2; ++k) { /* a uniform of halves beside a float is converted in the secondary program */
+        Use *u = t->in+k;
+        const Term *other = t->in[!k].of;
+        if (u->of->kind != TERM_UNIFORM || u->of->base != BASE_HALF || other->base != BASE_FLOAT || other->kind == TERM_LITERAL || holds_half(s,other)) continue;
+        Use plain = *u;
+        plain.negative = plain.absolute = 0;
+        Term *y = copy_of(s,&plain,1);
+        y->base = BASE_FLOAT;
+        y->secondary = y->formed = 1;
+        *PUSH(s->cg,s->widened) = y;
+        u->of = y;
+        u->lane[0] = LANE_X;
+    }
     if (b->of->kind == TERM_LITERAL && b->of->base == BASE_HALF && !is_zero(b)) {
         Term *y;
         if (a->of->base == BASE_FLOAT) { /* the secondary program converts it */
@@ -14500,7 +14607,22 @@ static void settle_test(Select *s, Term *t) {
     }
     if (t->compared == TEST_COMPARE && !is_zero(b)) {
         if (b->negative) { t->compared = TEST_ADD; b->negative = 0; }
-        else if (!b->of->secondary && !a->negative && !is_texel(b->of) && turns_test(s,t)) {
+        else if (!b->of->secondary && !a->negative && !is_texel(b->of) && !(a->lane[0] == LANE_Y && b->lane[0] == LANE_Y && !is_leaf(s,a->of) && holds_half(s,a->of) && b->of->kind == TERM_UNIFORM) && turns_test(s,t)) {
+            Use x = *a;
+            t->compared = TEST_ADD;
+            *a = *b;
+            a->negative = 1;
+            *b = x;
+        }
+    }
+    if (s->p->cg->fragment && t->compared == TEST_COMPARE && is_half_lane(s,a) && a->lane[0] && b->of->kind == TERM_UNIFORM && b->of->base == BASE_HALF && !b->negative && !b->absolute && b->lane[0]) { /* the lanes of halves that no instruction can name together */
+        int upper = a->lane[0] == LANE_Z, odd = b->lane[0] == LANE_Y;
+        if (upper || (odd && a->lane[0] == LANE_W)) *a = moved_half(s,a,1);
+        else if (!odd) {
+            *b = moved_half(s,b,0);
+            b->of->secondary = 1;
+        }
+        if (upper) {
             Use x = *a;
             t->compared = TEST_ADD;
             *a = *b;
@@ -14726,6 +14848,7 @@ static int swap_lanes(Select *s, Term *t) {
     return 1;
 }
 /* The comparison of a selection as one that sets a predicate. */
+static Term *half_copy(Select *s, const Use *u, unsigned width);
 static Term *test_of(Select *s, Term *mask, int first) {
     static const uint8_t relations[] = {REL_EQ,REL_NE,REL_LT,REL_LE,REL_GT,REL_GE};
     Term *test = first ? NULL : mask->guard; /* the first part of a condition is always tested right before the other one */
@@ -14749,6 +14872,15 @@ static Term *test_of(Select *s, Term *mask, int first) {
             test->count = 3;
             test->when = mask->when;
             test->in[2] = plain_use(test_of(s,mask->in[2].of,1));
+            Term *other = test->in[2].of;
+            Use *u = other->in, *v = test->in;
+            if (s->p->cg->fragment && other->count == 2 && !mask->flags && mask->base == BASE_HALF && other->base != BASE_FLOAT && u->of == v->of && u->absolute && v->absolute && !u->negative && !v->negative && u->of->base == BASE_HALF && u->of->width == 2 && !term_is_leaf(u->of) && !only_uniforms(u->of)) { /* one instruction takes the absolute values of two lanes */
+                Use pair = *u;
+                pair.lane[1] = v->lane[0];
+                Term *y = half_copy(s,&pair,2);
+                *u = *v = plain_use(y);
+                v->lane[0] = LANE_Y;
+            }
         }
     }
     note_judged(s,test->in[0].of);
@@ -14795,6 +14927,231 @@ static Term *half_copy(Select *s, const Use *u, unsigned width) {
     y->in[0].unified = 1;
     return y;
 }
+/* Whether nothing but a statement and its condition read a variable of halves. */
+static int is_alone(const Select *s, const Term *leaf, const Term *t, const Term *op, const Term *join, const Term *mask) {
+    if (!is_replaced(leaf,t,op,join,mask)) return 0;
+    for (uint32_t i = 0; i < s->p->results.count; ++i) for (unsigned l = 0; l < s->p->results.items[i].width; ++l) if (s->p->results.items[i].lane[l].of == leaf) return 0;
+    return 1;
+}
+static Term *jump_to(Select *s, Term *t, Term *exit, unsigned when);
+static void leave_term(Term *x, Term *t, unsigned at);
+/* A row of halves from two values is one product: each of them is multiplied by ones in the lanes of the other one. */
+static int merge_halves(Term *t) {
+    Use a = {0}, b = {0};
+    if (t->kind != TERM_JOIN || t->base != BASE_HALF || t->width != 4 || t->web || t->target) return 0;
+    for (unsigned l = 0; l < 4; ++l) if (t->in[l].negative || t->in[l].absolute || t->in[l].of->base != BASE_HALF || t->in[l].of->kind == TERM_LITERAL || t->in[l].lane[0] > LANE_W) return 0;
+    a.of = t->in[0].of;
+    for (unsigned l = 1; l < 4 && !b.of; ++l) if (t->in[l].of != a.of) b.of = t->in[l].of;
+    if (!b.of) return 0;
+    for (unsigned l = 0; l < 4; ++l) {
+        int first = t->in[l].of == a.of;
+        if (!first && t->in[l].of != b.of) return 0;
+        a.lane[l] = first ? t->in[l].lane[0] : LANE_1;
+        b.lane[l] = first ? LANE_1 : t->in[l].lane[0];
+    }
+    t->kind = TERM_MUL;
+    t->count = 2;
+    t->in[0] = b;
+    t->in[1] = a;
+    t->half = t->formed = 1;
+    return 1;
+}
+/* Whether u reads the value that t has in lane l: the lane itself, the operation that gives it, or a value with a factor of one. */
+static int is_lane(const Use *u, unsigned k, const Use *v, unsigned l) { return u->of == v->of && u->lane[k] == v->lane[l] && u->negative == v->negative && u->absolute == v->absolute; }
+static int gives_lane(const Use *u, const Term *t, unsigned l) {
+    const Term *x = u->of;
+    if (x == t) return u->lane[0] == l && !u->negative && !u->absolute;
+    if (t->kind == TERM_JOIN) return t->width > l && is_lane(u,0,t->in+l,0);
+    if (!term_is_pair(t) || t->width <= l) return 0;
+    for (unsigned k = 0; k < 2 && (t->kind == TERM_MUL || t->kind == TERM_ADD); ++k)
+        if (t->in[k].lane[l] == (t->kind == TERM_MUL ? LANE_1 : LANE_0) && !t->in[k].negative && is_lane(u,0,t->in+!k,l)) return 1;
+    if (x->kind != t->kind || u->negative || u->absolute || u->lane[0] >= x->width) return 0;
+    for (unsigned k = 0; k < 2; ++k) if (is_lane(x->in,u->lane[0],t->in+k,l) && is_lane(x->in+1,u->lane[0],t->in+!k,l)) return 1;
+    return 0;
+}
+/* Whether these lanes are the first ones of a row of halves. */
+static int is_row_start(const Select *s, const Use *u, unsigned n) {
+    for (unsigned l = 0; l < n; ++l) if (u->lane[l] != l) return 0;
+    return is_leaf(s,u->of) && u->of->kind == TERM_UNIFORM && u->of->base == BASE_HALF && u->of->width == 4 && !u->negative && !u->absolute;
+}
+/* A lane of halves that is computed alone and as a part of a vector is read from the vector. */
+static void share_lanes(Select *s) {
+    Program *p = s->p;
+    int found = 0;
+    for (uint32_t i = 0; i < p->terms.count; ++i) {
+        Term *t = p->terms.items[i];
+        int ones = 0;
+        if (t->base != BASE_HALF || t->width != 4 || t->kind != TERM_MUL || !t->users.count || only_uniforms(t) || t->in[0].negative || t->in[1].negative || t->in[0].absolute || t->in[1].absolute) continue;
+        for (unsigned k = 0; k < 2; ++k) for (unsigned l = 0; l < 4; ++l) ones |= t->in[k].lane[l] == LANE_1;
+        if (!ones) continue;
+        for (uint32_t n = 0; n < p->terms.count; ++n) {
+            Term *x = p->terms.items[n];
+            const Use u = plain_use(x);
+            unsigned l = 0;
+            if (x == t || x->kind != TERM_MUL || x->base != BASE_HALF || x->width != 1 || !x->users.count) continue;
+            while (l < 4 && !gives_lane(&u,t,l)) ++l;
+            if (l == 4) continue;
+            for (uint32_t m = 0; m < x->users.count; ++m) {
+                Term *y = x->users.items[m];
+                for (unsigned k = 0; k < y->count && y != t; ++k) if (y->in[k].of == x) {
+                    y->in[k].of = t;
+                    for (unsigned c = 0; c < 4; ++c) if (y->in[k].lane[c] <= LANE_W) y->in[k].lane[c] = (uint8_t)l;
+                    found = 1;
+                }
+            }
+            for (uint32_t m = 0; m < p->results.count; ++m) for (unsigned c = 0; c < p->results.items[m].width; ++c) if (p->results.items[m].lane[c].of == x) {
+                p->results.items[m].lane[c].of = t;
+                p->results.items[m].lane[c].lane = (uint8_t)l;
+                found = 1;
+            }
+            if (x->place < t->place) t->place = x->place;
+        }
+    }
+    if (found) count_users(s);
+}
+/* A statement that changes a part of a half vector does its last operation over these lanes. */
+static int change_half(Select *s, Term *t) {
+    Term *mask = t->in[0].of, *join = t->in[1].of, *of = t->in[2].of, *x, *base;
+    unsigned from = 4, to = 0;
+    Ref lanes[4];
+    if (!s->p->cg->fragment || t->base != BASE_HALF || t->width != 4 || !t->body || t->both || s->cg->hints.unguarded || (join->kind != TERM_JOIN && join != of) || (join->kind == TERM_JOIN && join->width != 4) || of->base != BASE_HALF || of->kind == TERM_LITERAL || only_uniforms(of)) return 0;
+    for (unsigned k = 1; k < 3; ++k) if (t->in[k].negative || t->in[k].absolute || ((k > 1 || join != of) && !in_order(t->in+k,4))) return 0;
+    const Term was = *of;
+    if (of->kind == TERM_JOIN && !merge_halves(of)) return 0;
+    unsigned kept = 0;
+    for (unsigned l = 0; l < 4; ++l) { /* a row that has been put together is compared with its parts */
+        if (join == of) { kept |= (unsigned)(t->in[1].lane[l] == l)<<l; continue; } /* the others are constants */
+        kept |= (unsigned)((join->in[l].of == of && gives_lane(join->in+l,of,l)) || gives_lane(join->in+l,&was,l))<<l;
+    }
+#define KEEPS(l) (kept>>(l) & 1)
+    for (unsigned l = 0; l < 4; ++l) if (!KEEPS(l)) { if (from == 4) from = l; to = l+1; }
+    for (unsigned l = from; l < to; ++l) {
+        lanes[l-from] = KEEPS(l) ? (Ref){of,(uint8_t)l,0,0,0,0} : join == of ? term_ref(s->p,t->in+1,l) : term_ref(s->p,join->in+l,0);
+    }
+#undef KEEPS
+    if (from >= to) return 0;
+    Use part = term_use(s->p,lanes,to-from);
+    Term *op = part.of;
+    if (op->kind == TERM_JOIN) return 0;
+    if (op->base != BASE_HALF) { /* floats are converted first */
+        if (op->base != BASE_FLOAT) return 0;
+        Term *y = copy_of(s,&part,to-from);
+        y->base = BASE_HALF;
+        y->half = y->formed = 1;
+        part = plain_use(y);
+        op = y;
+    }
+    int last = (term_is_pair(op) || op->kind == TERM_MAD) && !only_uniforms(op) && op->place >= t->body && op->width == to-from && in_order(&part,to-from) && !part.negative && !part.absolute;
+    for (uint32_t i = 0; i < op->users.count && last; ++i) last = op->users.items[i] == join;
+    if (op->kind == TERM_MAD && (from & 1 || to & 1)) last = 0; /* it writes pairs of lanes */
+    if (!last && s->cg->hints.single && !term_is_chain(mask) && term_is_leaf(of)) return 0; /* a mask selects */
+    if (op->kind == TERM_LITERAL) {
+        uint32_t bits[4];
+        for (unsigned l = 0; l < 4; ++l) bits[l] = op->bits[part.lane[l < from ? 0 : l < to ? l-from : to-from-1]];
+        part = plain_use(term_constants(s->p,BASE_HALF,bits,4));
+        Term *y = half_copy(s,&part,4);
+        y->secondary = 1;
+        part = plain_use(y);
+        for (unsigned l = from; l < to; ++l) part.lane[l-from] = (uint8_t)l;
+    }
+    if (last) {
+        x = NEW(s->cg,Term);
+        *x = *op;
+        x->users.items = NULL;
+        x->users.count = 0;
+        x->half = x->formed = 1;
+    } else x = half_copy(s,&part,to-from);
+    x->live = (uint8_t)((1u<<(to-from))-1);
+    x->shift = (uint8_t)from;
+    x->when = WHEN_P0;
+    Term *test = test_of(s,mask,0);
+    if (!last && !from && to < 4 && !s->cg->hints.single && is_row_start(s,&part,to)) { /* the new row is put together first */
+        Use row = part, old = t->in[2], rest = old;
+        for (unsigned l = 0; l < 4; ++l) row.lane[l] = (uint8_t)(part.lane[0]+l);
+        for (unsigned l = to; l < 4; ++l) rest.lane[l-to] = (uint8_t)l;
+        x = half_copy(s,&rest,4-to);
+        x->shift = (uint8_t)to;
+        x->when = WHEN_P0;
+        base = half_copy(s,&row,4);
+        Term *y = NEW(s->cg,Term);
+        *y = *t;
+        y->users.items = NULL;
+        y->users.count = 0;
+        y->web = NULL;
+        y->kind = TERM_GUARD;
+        y->split = x->split = base->split = 1;
+        y->half = y->formed = 1;
+        y->live = 15;
+        y->in[0] = plain_use(test);
+        y->in[1] = plain_use(base);
+        y->in[2] = plain_use(x);
+        base->target = x->target = y;
+        t->in[1] = plain_use(y);
+        if (!term_is_chain(mask)) return 0;
+        x = half_copy(s,&old,4);
+        x->when = WHEN_NOT_P0;
+        x->target = y->target = t;
+        t->split = x->split = 1;
+        t->half = t->formed = 1;
+        t->kind = TERM_GUARD;
+        t->in[0] = plain_use(test);
+        t->in[2] = plain_use(x);
+        return 1;
+    }
+    int turned = part.of == of; /* its own lanes, which are not overwritten while they are read */
+    int texel = of->kind == TERM_QUERY && !turned && is_alone(s,of,t,op,join,mask) && !s->cg->hints.single; /* a block of its own changes it */
+    if (texel && !(to == 1)) {
+        Term *own = half_copy(s,t->in+2,last ? 4 : 2);
+        own->rewrites = 1;
+        base = half_copy(s,t->in+2,4);
+        t->web = leaf_web(s,of);
+        t->web->held = 15;
+        t->in[0] = plain_use(test);
+        t->exit = jump_to(s,t,NULL,WHEN_ALWAYS);
+        x->when = WHEN_ALWAYS;
+        leave_term(x,t,from);
+        leave_term(own,t,0);
+        base->target = t;
+        base->split = 1;
+        t->in[2] = plain_use(x);
+        if (last && to-from == 3) { /* the other way writes the variable once more */
+            t->other = jump_to(s,t,NULL,WHEN_ALWAYS);
+            t->jump = jump_to(s,t,t->other,WHEN_P0);
+            t->leave = jump_to(s,t,t->exit,WHEN_ALWAYS);
+            t->in[1] = plain_use(own);
+        } else {
+            t->jump = jump_to(s,t,t->exit,WHEN_NOT_P0);
+            t->in[1] = plain_use(base);
+            if (!last) {
+                t->in[3] = t->in[2];
+                t->in[2] = plain_use(own);
+                t->count = 4;
+            }
+        }
+        t->stored = t->split = 1;
+        t->half = t->formed = 1;
+        t->kind = TERM_GUARD;
+        ++s->jumps;
+        count_users(s);
+        return 1;
+    }
+    if (!term_is_leaf(of) && of->kind != TERM_COPY && !turned && is_replaced(of,t,op,join,mask)) base = of;
+    else {
+        base = half_copy(s,t->in+2,4);
+        if (of->kind == TERM_QUERY && !turned && is_alone(s,of,t,op,join,mask)) {
+            t->web = leaf_web(s,of);
+            t->web->held = 15; /* a lane stays when the condition does not hold */
+        }
+    }
+    base->target = x->target = t;
+    t->split = x->split = base->split = 1;
+    t->half = t->formed = 1;
+    t->kind = TERM_GUARD;
+    t->in[0] = plain_use(test);
+    t->in[1] = plain_use(base);
+    t->in[2] = plain_use(x);
+    return 1;
+}
 /* A selection of halves does the operation of one value only when it is selected, over the other one. */
 static int guard_half(Select *s, Term *t) {
     Term *mask = t->in[0].of;
@@ -14808,6 +15165,9 @@ static int guard_half(Select *s, Term *t) {
         return 0;
     }
     const Use *op = triangle ? a ? yes : NULL : b ? no : NULL, *first = op == yes ? no : yes;
+    int moves = !op && term_is_chain(mask) && !t->returned && !s->cg->hints.unguarded; /* the other value is moved over the first one */
+    if (moves && (yes->of->kind == TERM_JOIN || no->of->kind == TERM_JOIN)) cg_fail(s->cg,NULL,"this condition is not supported");
+    if (moves) { op = no; first = yes; }
     if (!op) {
         for (unsigned k = 1; k < 3; ++k) if (arm_of(t,t->in+k) == ARM_CONVERTED) t->in[k] = plain_use(half_copy(s,t->in+k,t->width));
         if (!t->returned) return 0;
@@ -14830,7 +15190,7 @@ static int guard_half(Select *s, Term *t) {
     if (s->cg->hints.unguarded) return 0;
     Use value = unpacked(op), before = *first;
     Term *test = test_of(s,mask,0), *x, *base, *leaf = first->of;
-    if (arm_of(t,op) == ARM_CONVERTED) x = half_copy(s,&value,t->width);
+    if (moves || arm_of(t,op) == ARM_CONVERTED) x = half_copy(s,&value,t->width);
     else {
         x = NEW(s->cg,Term);
         *x = *op->of;
@@ -14862,9 +15222,12 @@ static int guard_half(Select *s, Term *t) {
         base = half_copy(s,&u,4);
         if (leaf->kind == TERM_QUERY && leaf->base == BASE_HALF && in_order(first,4)) {
             int alone = 1;
-            for (uint32_t i = 0; i < leaf->users.count; ++i) alone = alone && (leaf->users.items[i] == t || leaf->users.items[i] == op->of || leaf->users.items[i] == mask);
+            for (uint32_t i = 0; i < leaf->users.count; ++i) alone = alone && (leaf->users.items[i] == t || leaf->users.items[i] == op->of || decides_with(mask,leaf->users.items[i]));
             for (uint32_t i = 0; i < s->p->results.count; ++i) for (unsigned l = 0; l < s->p->results.items[i].width; ++l) alone = alone && s->p->results.items[i].lane[l].of != leaf;
-            if (alone) t->web = leaf_web(s,leaf);
+            if (alone) {
+                t->web = leaf_web(s,leaf);
+                t->web->held = 15; /* it stays when the condition does not hold */
+            }
         }
     }
     base->target = x->target = t;
@@ -16268,6 +16631,7 @@ static void guard(Select *s, Term *t) {
     }
     keep_lanes(s,t);
     if (t->base == BASE_HALF && s->p->cg->fragment && fork_halves(s,t)) return;
+    if (change_half(s,t)) return;
     if (t->base == BASE_HALF && guard_half(s,t)) return;
     Term *mask = t->in[0].of;
     int chain = term_is_chain(mask) || (mask->base != BASE_FLOAT && mask->base != BASE_HALF);
@@ -17092,7 +17456,14 @@ void cg_select(Program *p) {
     count_users(&main);
     if (p->graph->arms.count) walk(&main,part_coordinate);
     count_users(&main);
+    if (p->cg->fragment && !p->cg->hints.single) share_lanes(&main);
     walk(&main,guard);
+    for (uint32_t i = 0; i < p->terms.count; ++i) if (p->terms.items[i]->kind == TERM_SHADOW) for (unsigned k = 0; k < 3; ++k) {
+        Use *u = p->terms.items[i]->in+k;
+        u->unified = 1;
+        if (k == 2 && !term_is_leaf(u->of)) u->of->stored = 1; /* the lookup stands between the number and the comparison */
+        p->terms.items[i]->half = p->terms.items[i]->formed = 1;
+    }
     count_users(&main);
     walk(&main,nest_blocks);
     count_users(&main);
@@ -17141,6 +17512,10 @@ void cg_select(Program *p) {
     walk(&main,forget_users);
     main.tops.count = 0;
     for (uint32_t i = 0; i < p->results.count && p->cg->fragment; ++i) if (!p->results.items[i].test) push_swizzle(&main,p->results.items+i);
+    if (p->cg->native && !p->cg->hints.single) { /* the output register, which no texel has */
+        main.color = new_web(&main,BANK_OUTPUT,2,NULL);
+        main.color->half = main.color->result = 1;
+    }
     for (uint32_t i = 0; i < p->results.count; ++i) {
         const Result *r = p->results.items+i;
         if (r->test) {

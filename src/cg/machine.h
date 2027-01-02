@@ -33,7 +33,8 @@ typedef enum {
     MOP_SAMPLE,     /* coordinate, sampler words, level or gradients */
     MOP_LOAD, MOP_STORE,
     MOP_LABEL,      /* where a branch goes to, no instruction */
-    MOP_EITHER      /* an OR of two registers. MOP_OR is a copy until it is formed */
+    MOP_EITHER,     /* an OR of two registers. MOP_OR is a copy until it is formed */
+    MOP_ADDRESS     /* a short integer times a small number of bytes and an address */
 } MachineOp;
 
 typedef enum { TEST_COMPARE, TEST_ADD, TEST_MUL, TEST_AND, TEST_MIN, TEST_MAX } TestKind;
@@ -71,6 +72,7 @@ typedef struct {
     uint8_t trails;     /* the second half of a uniform color, which does not move in front of a matrix product to join the first one */
     uint8_t dimension;  /* of a SAMPLE: 0 for 1D, 1 for 2D, 2 for cubes */
     uint8_t halved;     /* SAMPLE with a half coordinate */
+    uint8_t shadow;     /* SAMPLE of the four texels around a place and their weights */
     uint8_t width;      /* lanes that a SAMPLE has to deliver */
     uint8_t count;      /* words of a LOAD */
     uint32_t target;    /* of a branch, index of an instruction */
