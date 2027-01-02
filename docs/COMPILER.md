@@ -416,9 +416,24 @@ The outputs of a vertex program are evaluated in the order of their last assignm
 
 A sample of 1,000 random vertex programs, which were not used to find these rules, contains 925 that match complete SDK files. The compiler refuses none of them. In another sample of 1,000 lit programs, whose alphas and light colors also come from uniforms, 849 match. The others have another order of instructions or other registers and were evaluated against the source.
 
+### Effects and simple materials
+
+These rules come from everyday fragment programs that change a texel in a few statements, such as tints, fades, fog, vignettes and waves.
+
+- A single number that only scales the first three lanes of a color, such as `1 - z * k`, comes behind the color when both need the same number of registers. A plain product or sum comes in front of it. Selections such as `step` wait for the color as well. In a sine, the two halves of its series come first, then the color, then the steps that join them.
+- A copy beside an operation on four lanes fills its whole register. A zero that several clamps share gets its register together with the numbers that it clamps. When no internal register is left, clamps of one lane read the constant itself and the last clamp loads it. Behind a discard or a branch a clamp of a color that is not computed there names its constants.
+- When the internal registers are not enough, the variable that was loaded last gives way, and its register counts as taken until the next one is loaded.
+- A product of two texels of halves that is read again is not computed a second time as part of a sum. In an internal register it is a vector of floats for the operations and comparisons that read it.
+- A component that is taken from a lookup itself, such as `tex2D(s, uv).r`, is a value of its own. It is the first factor of `lerp(a, b, t)`, while a component of a variable is the second one. In `1 - a * t` the component of a texel comes first.
+- A uniform number that weighs both values of an interpolation, such as `lerp(c, u, 1 - k)`, is computed for all lanes in the secondary program. So is a constant that scales a color beside a computed alpha.
+- `if (uv.x > k) c *= s` copies the color in front of the comparison when something else reads the compared variable in its first lane, for example the texture coordinate. Otherwise the comparison comes first.
+- In a program with a branch on a varying, every lookup that needs derivatives waits for the other pixels of its quad, also in front of the branch.
+
+Three samples of 1,000 random programs, which were not used to find these rules, contain 900 matching files with one statement, 589 with two and 352 with three. Of the others, 39 are rejected, and the rest were evaluated against the source.
+
 ### Recorded expressions
 
-The `expressions` test compiles 22,000 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 24,564 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
 This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 69, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
