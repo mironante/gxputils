@@ -431,9 +431,24 @@ These rules come from everyday fragment programs that change a texel in a few st
 
 Three samples of 1,000 random programs, which were not used to find these rules, contain 900 matching files with one statement, 589 with two and 352 with three. Of the others, 39 are rejected, and the rest were evaluated against the source.
 
+### Vectors from several textures
+
+These rules come from video conversion programs, which read luma and chroma from two or three textures, and from other programs that put a vector together from several lookups.
+
+- A vector of floats that is constructed only from texels of halves is converted as a whole. When the lanes of the first two textures each lie in one 32-bit word, one word is copied next to the other, and a single instruction converts both. Otherwise every texture is converted straight into its lanes. The copy stands directly in front of the instruction that reads it, behind other loads.
+- A conversion of three lanes leaves them where they are, and the operation that reads them selects them, such as `i0.xzw`. Two lanes may move.
+- Neighbouring lanes of a vector that do the same with two textures, or with two lanes of one value, are computed together, as in `float3(y, u - 0.5, v - 0.5)`. The uniform is the first operand when the other lanes are in order. Different constants for two textures keep them apart.
+- A number that is computed from one half texel and constants is a float in an internal register. Operations on single floats read it there.
+- Two such values that several operations read are evaluated in the order of the source, and their textures are numbered in that order. A float texture comes first when the operations that read it are only needed by those that read the other one.
+- Constants in the pool are ordered by the number of operations that read them. A joined operation counts as two.
+- Dot products into successive lanes name the register of the first one only when their rows begin in even registers.
+- A zero in a vector that is subtracted stays a positive zero, as in `c - float3(0, 0.5, 0.5)`. A unary minus gives a negative one.
+
+Two samples of 300 random video conversion programs, which were not used to find these rules, contain 248 and 239 matching files. The compiler refuses none of them. The others were evaluated against the source.
+
 ### Recorded expressions
 
-The `expressions` test compiles 24,564 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
+The `expressions` test compiles 25,588 expressions with recorded digests of SDK files. It needs no SDK. It also evaluates each file, its decompiled Cg and the output of the ordinary mode against the source. `python tools/compare_expressions.py gxputils psp2cgc` repeats the comparison with the SDK. Add `--add FILE` to record the matching expressions of a text file with one expression per line.
 
 This is not a coverage figure, because only matching expressions are recorded. In random programs of two or three operations on varyings, uniforms and texels, about 97 of 100 files are identical. With a discard in front of the color it is about 84. With an `if` that changes a color it is about 58, and with selections between vectors about half. With a lookup inside of the `if` it is about 85 for uniform conditions and 74 for varying ones. When two or three such statements follow each other it is only about 18, and with statements inside of others about 21. In different random materials with light, fog and several lookups it is about 69, and more than 99 compile. The others compile to correct code with a different schedule or are rejected.
 
