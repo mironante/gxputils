@@ -185,7 +185,9 @@ if(GXP_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/pairs.py" $<TARGET_FILE:gxputils>)
         add_test(NAME expressions COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/expressions.py" $<TARGET_FILE:gxputils>)
-        set_tests_properties(semantics pairs expressions PROPERTIES PROCESSORS 8)
+        add_test(NAME sources COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/sources.py" $<TARGET_FILE:gxputils>)
+        set_tests_properties(semantics pairs expressions sources PROPERTIES PROCESSORS 8)
         add_test(NAME embedded_compare COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded.py" $<TARGET_FILE:gxp_compile_tests> $<TARGET_FILE:gxputils>)
         add_test(NAME cli_workflows COMMAND Python3::Interpreter
