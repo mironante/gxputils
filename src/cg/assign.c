@@ -1065,6 +1065,11 @@ static int blocks_pair(const Step *a, const Step *b, int lanes) {
     return 0;
 }
 static int is_part(const Step *s) { return s->web && lane_count(s->web->lanes) > lane_count(s->mask); }
+/* Whether z copies the last lane of a loaded attribute to another vector, and y writes the first three lanes of its register. */
+static int reads_last(const Assign *a, const Step *z, const Step *y) {
+    return !a->p->cg->fragment && !a->secondary && z->op == MOP_MOVE && z->mask == 8 && z->web && is_inside(z->web) && y->mask == 7 && y->web && z->in[0].web && is_inside(z->in[0].web) && z->in[0].web != y->web && read_mask(z->in) == 8 &&
+        !cells_meet(z->web,15,y->web,15) && !(y->in[0].web == z->web) && !(y->in[1].web == z->web) && !(y->in[2].web == z->web);
+}
 /* Whether z, which copies the last lanes of a vector to an output, leaves the lane alone that y writes into the same register. */
 static int reads_others(const Step *z, const Step *y) {
     return z->op == MOP_MOVE && z->web && z->web->bank == BANK_OUTPUT && y->op == MOP_DOT && y->web && z->in[0].web && is_inside(y->web) && is_inside(z->in[0].web) && z->in[0].web != y->web && !(read_mask(z->in) & y->mask);
@@ -1247,6 +1252,21 @@ static int reads_replaced(const Assign *a) {
 /* Whether z writes the first of two numbers in unified registers and y the second one, which cannot come before it. */
 static int writes_before(const Step *z, const Step *y) {
     return z->web && z->web == y->web && !is_inside(y->web) && y->web->bank != BANK_ANY && y->web->term && is_dot_pair(y->web->term) && z->mask < y->mask;
+}
+/* A reciprocal root that scales the vector of a pair was there before the number that has to lie inside, and takes its register first. */
+static Web *earlier_root(const Assign *a, const Pair *pair) {
+    if (a->p->cg->fragment || a->secondary || !pair->count) return NULL;
+    for (unsigned d = 0; d < 2; ++d) {
+        const Step *s = d ? &pair->second : &pair->first;
+        if (s->op != MOP_MUL || lane_count(s->mask) != 3) continue;
+        for (unsigned k = 0; k < 2; ++k) {
+            Web *w = s->in[k].used ? s->in[k].web : NULL;
+            if (!w || w->bank != BANK_ANY || w->placed || w->words != 1 || !w->term || w->term->kind != TERM_RSQ || w->born >= pair->inside[0]->born) continue;
+            for (unsigned i = 0; i < pair->count; ++i) if (pair->inside[i] == w) return NULL;
+            return w;
+        }
+    }
+    return NULL;
 }
 /* Beside the square of a vector a function reads its operand from an internal register only when that lies behind the one of the vector. */
 static void settle_operand(const Assign *a, const Pair *pair) {
@@ -1837,7 +1857,7 @@ static void find_pairs(Assign *a) {
                     found = 3;
                     continue;
                 }
-                for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : copies_last(a,y) ? crosses_copy(s->items+z,y) : (depends(s->items+z,y) && !(takes_row && reads_others(s->items+z,y))) || writes_before(s->items+z,y);
+                for (uint32_t z = n+1; z < m && !blocked && !reuses; ++z) blocked = down ? depends(x,s->items+z) : copies_last(a,y) ? crosses_copy(s->items+z,y) : (depends(s->items+z,y) && !reads_last(a,s->items+z,y) && !(takes_row && reads_others(s->items+z,y))) || writes_before(s->items+z,y);
                 if (blocked) continue;
                 memcpy(saved,s->items,s->count*sizeof *saved);
                 uint32_t first = n;
@@ -1853,8 +1873,11 @@ static void find_pairs(Assign *a) {
                 }
                 unsigned done = a->p->cg->fragment && !a->secondary && place_encoded(a,&pair,0,down ? NULL : &moved,first) ? pair.count : 0;
                 if (!done && a->p->cg->fragment && !a->secondary && !fits_registers(a,first)) learn_register(a,&pair,down ? NULL : &moved,first);
+                Web *root = earlier_root(a,&pair);
+                if (root && !place_inside(a,root)) root = NULL;
                 while (done < pair.count && (avoid_other_half(a,&pair,pair.inside[done],down ? NULL : x->web), (!down && pair.inside[done] == moved.web && place_beside(a,&moved,s->items[first].time)) || place_inside(a,pair.inside[done]))) ++done;
                 a->avoided = 0;
+                if (root && done < pair.count) { root->bank = BANK_ANY; root->placed = 0; }
                 if (done == pair.count && (!keeps_writers(a,&pair) || (!a->p->cg->fragment && !a->secondary && !encodes(a,s->items+first,s->items+first+1,NULL,0,0)))) { /* also with the registers it has got */
                     while (done > 0) { --done; pair.inside[done]->bank = pair.inside[done]->either ? BANK_NONE : BANK_ANY; pair.inside[done]->placed = 0; }
                     memcpy(s->items,saved,s->count*sizeof *saved);
@@ -2660,6 +2683,15 @@ static int scales_attribute(const Term *a, const Term *t) {
     }
     return attribute && number;
 }
+/* Whether w is a pair that waits for the copies to an output at an odd register, or has two lanes of such an output. */
+static int lies_between(const Assign *a, const Web *w) {
+    if (w->words != 2 || !w->term) return w->words == 2;
+    for (uint32_t i = 0; i < a->steps->count; ++i) {
+        const Step *s = a->steps->items+i;
+        if (s->web == w) return (s->op == MOP_MOVE || s->op == MOP_PACK) && s->mask == 3 && s->in[0].web && s->in[0].web->bank == BANK_OUTPUT && (s->in[0].web->index+s->in[0].lane[0]) & 1;
+    }
+    return 0;
+}
 static void place_webs(Registers *r) {
     Assign *a = r->a;
     unsigned bank = r->bank;
@@ -2826,6 +2858,12 @@ static void place_webs(Registers *r) {
         for (uint32_t i = list.count; i-- > 0;) if (list.items[i]->chained == 1) place_lanes(r,list.items[i],0,list.items[i]->words);
         for (uint32_t i = 0; i < list.count; ++i) if (list.items[i]->chained == 3 && !list.items[i]->placed) place_row(r,list.items+i,list.count-i);
         return;
+    }
+    for (uint32_t i = 1, n = list.count; i < n && !a->secondary && !a->p->cg->fragment; ++i) { /* the pairs in which copies to odd outputs wait take what the rest leaves */
+        Web *w = list.items[i];
+        if (!lies_between(a,w)) continue;
+        memmove(list.items+1,list.items,i*sizeof *list.items);
+        list.items[0] = w;
     }
     for (uint32_t i = 0; i < list.count; ++i) if (list.items[i]->settled == 2) place_lanes(r,list.items[i],0,2);
     for (uint32_t i = list.count; i-- > 0 && !a->secondary && !a->p->cg->fragment;) { /* a group of four with a gap comes before all pairs */

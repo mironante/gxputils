@@ -2482,6 +2482,7 @@ static void fuse_rest(Fusion *f) {
             Use u = m->in[1-n], o = m->in[n];
             if (u.of->kind != TERM_MUL || u.of->firm || term_is_uniform(u.of) || !takes_all(&u,m->width) || is_open_half(m,&u,&o) || (m->base == BASE_HALF && u.of->base != BASE_HALF && u.of->users.count > 1) || !term_same_block(f->p,u.of->place,m->place)) continue;
             if (f->cg->fragment && u.of->width == 1 && m->width > 1 && (u.of->users.count > 1 || is_result(f,u.of))) continue; /* one lane is not computed again for a vector */
+            if (!f->cg->fragment && u.of->width > 2 && u.of->users.count > 1 && term_keeps_lanes(u.of)) continue; /* the other lanes are read from there */
             if (f->cg->fragment && m->base == BASE_FLOAT && m->width == 3 && u.of->base == BASE_HALF && leads_product(&o) && term_same_block(f->p,o.of->place,m->place)) continue;
             m->kind = TERM_MAD;
             m->count = 3;
@@ -3049,10 +3050,54 @@ static void find_texels(Rewrite *r, Item *x, Items *list, Items *samples, unsign
     for (unsigned k = 0; k < x->count; ++k) find_texels(r,x->in[k],list,samples,base);
 }
 
+/* Whether part has the first three lanes of all, each one with a sign when negative is set. */
+static int begins_vector(const Term *all, const Term *part, unsigned negative) {
+    if (part->kind != TERM_JOIN || part->width != 3 || part->base != BASE_FLOAT) return 0;
+    for (unsigned l = 0; l < 3; ++l) {
+        const Use *a = all->in+l, *b = part->in+l;
+        if (a->of != b->of || a->lane[0] != b->lane[0] || a->absolute || b->absolute || a->negative || b->negative != negative) return 0;
+    }
+    return 1;
+}
+/* An attribute of which some lanes have been changed is one vector for all that read it: the first three lanes are those of the vector of all four
+ * lanes, and float4(v, 1) reads the vector of three lanes, where the sign of one that is subtracted belongs to the operand. */
+static void share_changed(Program *p) {
+    for (uint32_t i = 0; i < p->terms.count; ++i) {
+        Term *all = p->terms.items[i];
+        const Term *of = NULL;
+        unsigned kept = 0;
+        if (all->kind != TERM_JOIN || all->width != 4 || all->base != BASE_FLOAT) continue;
+        for (unsigned l = 0; l < 3; ++l) if (all->in[l].of->kind == TERM_INPUT && all->in[l].lane[0] == l) { of = all->in[l].of; ++kept; }
+        int whole = of && all->in[3].of == of && all->in[3].lane[0] == LANE_W, point = all->in[3].of->kind == TERM_LITERAL && all->in[3].of->bits[all->in[3].lane[0]] == 0x3f800000u;
+        if (!kept || kept == 3 || (!whole && !point)) continue;
+        for (uint32_t k = 0; k < p->terms.count; ++k) {
+            Term *part = p->terms.items[k];
+            int negative = !whole && begins_vector(all,part,1);
+            if (!negative && !begins_vector(all,part,0)) continue;
+            for (unsigned l = 0; l < 3; ++l) part->in[l].negative = 0;
+            for (uint32_t n = 0; n < p->terms.count; ++n) for (unsigned j = 0; j < p->terms.items[n]->count && !term_is_leaf(p->terms.items[n]); ++j) {
+                Use *u = p->terms.items[n]->in+j;
+                if (u->of == all && point) { /* the rows of the matrix take the one from the hardware */
+                    u->of = part;
+                    for (unsigned l = 0; l < 4; ++l) if (u->lane[l] == LANE_W) u->lane[l] = LANE_1;
+                } else if (u->of != part) continue;
+                else if (whole) u->of = all;
+                else if (negative && !u->absolute) u->negative ^= 1;
+            }
+            for (uint32_t n = 0; n < p->results.count; ++n) for (unsigned l = 0; l < p->results.items[n].width; ++l) {
+                Ref *lane = p->results.items[n].lane+l;
+                if (lane->of != part) continue;
+                if (whole) lane->of = all;
+                else if (negative && !lane->absolute) lane->negative ^= 1;
+            }
+        }
+    }
+}
 void cg_rewrite(Program *p) {
     Rewrite state = {0}, *r = &state;
     r->p = p;
     r->cg = p->cg;
+    if (!p->cg->fragment && !p->cg->hints.single) share_changed(p);
     for (uint32_t i = 0; i < p->results.count; ++i) {
         Result *q = p->results.items+i;
         Use u = term_use(p,q->lane,q->width);

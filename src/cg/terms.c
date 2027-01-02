@@ -164,6 +164,16 @@ int cg_constant_lane(uint32_t bits) {
     return -1;
 }
 
+/* Whether a product leaves some lanes of a vector as they are, which has a factor of one for them. */
+int term_keeps_lanes(const Term *t) {
+    int one = 0;
+    for (unsigned k = 0; k < 2; ++k) for (unsigned l = 0; l < t->width; ++l) {
+        const Use *u = t->in+k;
+        uint32_t bits = 0;
+        one |= u->lane[l] == LANE_1 || (u->of->kind == TERM_JOIN && u->lane[l] <= LANE_W && term_constant(u->of->in+u->lane[l],0,&bits) && bits == 0x3f800000u);
+    }
+    return one;
+}
 Use term_use(Program *p, const Ref *lanes, unsigned count) {
     Use u = {0};
     const Ref *first = NULL;

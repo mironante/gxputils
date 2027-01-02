@@ -157,6 +157,7 @@ struct Term {
     uint8_t flips;      /* lanes of a row of ones that are negated behind the copy */
     uint8_t replicated; /* a lane that a color repeats and its constant, whose operands repeat their lanes unless they are xyz1 */
     uint8_t weighs;     /* registers of a uniform value when the main program is ordered, see note_weights */
+    uint8_t changes_position; /* a uniform value that is added to an attribute for the position */
     uint32_t readers;   /* operations of both programs that read this value, see note_weights */
     Term *old_product;  /* the product of others that this sum computes again */
     uint8_t numbered;   /* the operations below it have their numbers, see note_needs. The searches there leave no other mark in place */
@@ -543,6 +544,7 @@ Ref term_literal(Program *p, unsigned base, uint32_t bits);
 Term *term_constants(Program *p, unsigned base, const uint32_t *bits, unsigned width);
 /* The value of a literal lane or constant selector. Returns 0 for other lanes. */
 int term_constant(const Use *u, unsigned k, uint32_t *bits);
+int term_keeps_lanes(const Term *t);
 Ref term_ref(Program *p, const Use *u, unsigned k);
 /* An operand for the given lanes. Joins lanes of several terms. */
 Use term_use(Program *p, const Ref *lanes, unsigned count);

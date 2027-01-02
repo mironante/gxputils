@@ -841,6 +841,8 @@ static int dual_try(const Encoder *e, const Instruction *in, const uint8_t *code
 static int encode_dual(const Encoder *e, const Instruction *in, uint64_t *w) {
     uint8_t codes[2][2];
     unsigned counts[2] = {dual_codes(in,codes[0]),dual_codes(in+1,codes[1])};
+    /* Of two internal results, a sum behind a move to a lower register has the slot that only holds such registers, otherwise the first one. */
+    unsigned turned = in[0].op == MOP_MOVE && in[1].op == MOP_ADD && in[0].dst.bank == BANK_INTERNAL && in[1].dst.bank == BANK_INTERNAL && in[0].dst.index < in[1].dst.index;
     for (unsigned n = 0; n < 32; ++n) {
         /* Three lanes first, squares of unusual lanes last. */
         int four = n>>4 & 1, odd = n>>3 & 1, short_dot = 0;
@@ -855,7 +857,7 @@ static int encode_dual(const Encoder *e, const Instruction *in, uint64_t *w) {
             }
             if (strange != odd || code[1] == DUAL_MAD || (four && code[0] > 7)) continue;
             if (dual_sources[code[0]]+dual_sources[code[1]] > 4 && !(dual_sources[code[0]] == 1 && dual_sources[code[1]] == 3)) continue;
-            if (dual_try(e,in,code,four,n>>1 & 3,n & 1,w)) return 1;
+            if (dual_try(e,in,code,four,n>>1 & 3,(n & 1)^turned,w)) return 1;
         }
     }
     return 0;
